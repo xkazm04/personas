@@ -2705,3 +2705,35 @@ fn guarded_alignment_indexes_land_on_the_second_boot() -> Result<(), personas_co
     }
     Ok(())
 }
+
+/// `SessionStatus::Interrupted` (a cancelled n8n transform) could never be
+/// written: the table's status CHECK did not list it. e04 widens the CHECK
+/// from the table's own DDL, keeps its indexes, and does not rebuild again on
+/// replay.
+#[test]
+fn n8n_session_status_check_accepts_interrupted_and_survives_replay(
+) -> Result<(), personas_core::error::AppError> {
+    let pool = crate::init_test_db()?;
+    let conn = pool.get()?;
+    crate::migrations::run(&conn)?;
+    run_incremental(&conn)?;
+    let ddl: String = conn.query_row(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='n8n_transform_sessions'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(ddl.matches("'interrupted'").count(), 1, "{ddl}");
+    for index in [
+        "idx_nts_status",
+        "idx_nts_created",
+        "idx_nts_status_updated",
+    ] {
+        assert!(has_index(&conn, index)?, "{index} lost in the rebuild");
+    }
+    conn.execute(
+        "INSERT INTO n8n_transform_sessions (id, workflow_name, status, raw_workflow_json)
+         VALUES ('s1', 'w', 'interrupted', '{}')",
+        [],
+    )?;
+    Ok(())
+}

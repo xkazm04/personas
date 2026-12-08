@@ -7,26 +7,37 @@
 //! body, moved verbatim. The driver calls these modules in the same order
 //! the statements appeared in, so the executed step sequence is unchanged.
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 use personas_core::error::AppError;
 
 use super::support::*;
 
 pub(super) fn run(conn: &Connection) -> Result<(), AppError> {
-    let migrated = conn
-        .execute(
-            "UPDATE n8n_transform_sessions
-         SET status = 'interrupted', error = NULL
-         WHERE status = 'failed' AND error LIKE '%App closed during transform%'",
+    // `SessionStatus::Interrupted` (a user-cancelled n8n transform, resumable)
+    // was added to the Rust enum without ever reaching the table: the status
+    // CHECK from schema.rs / e01 never listed 'interrupted', so every write of
+    // it failed with a CHECK violation (the cancel path logged and moved on,
+    // leaving the row 'transforming', which boot recovery then relabelled
+    // "App closed during transform"). Widen the CHECK, once, from the table's
+    // own DDL. Postcondition guard: the stored DDL already names the status.
+    let n8n_ddl: Option<String> = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='n8n_transform_sessions'",
             [],
+            |r| r.get(0),
         )
-        .unwrap_or(0);
-    if migrated > 0 {
-        tracing::info!(
-            "Migrated {migrated} interrupted n8n sessions from failed+string to interrupted status"
-        );
+        .optional()?;
+    if n8n_ddl.is_some_and(|sql| !sql.contains("'interrupted'")) {
+        widen_n8n_session_status_with_interrupted(conn)?;
     }
+
+    // A step here used to rewrite `failed` + "App closed during transform" rows
+    // to 'interrupted' on every boot. Under the old CHECK it could never
+    // succeed and its error was discarded (`unwrap_or(0)`), so it never changed
+    // a row. Now that the status exists it would relabel every crash the boot
+    // sweep (`recover_interrupted_sessions`) records one boot later, making a
+    // crash indistinguishable from a cancel. Retired 2026-12-08.
 
     // Cloud webhook relay watermark table
     ddl_step(

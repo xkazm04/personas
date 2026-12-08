@@ -169,9 +169,11 @@ pub fn update(
 }
 
 /// Mark sessions stuck in 'transforming'/'analyzing' as 'failed' and return
-/// the `transform_id`s that were active so the caller can clear in-memory job
-/// state (dead cancellation tokens, expired status channels, etc.).
+/// the `transform_id`s of those and of 'interrupted' sessions so the caller can
+/// clear in-memory job state (dead cancellation tokens, expired status
+/// channels, etc.).
 ///
+/// Sessions in 'interrupted' (a user cancel) keep their status and error.
 /// Sessions in 'awaiting_answers' are preserved -- they have persisted questions
 /// and can resume without re-running the transform.
 /// Called at startup -- their CLI processes died when the app last exited.
@@ -199,19 +201,26 @@ pub fn recover_interrupted_sessions(pool: &DbPool) -> Result<Vec<String>, AppErr
             })
             .collect();
 
+            // Only rows that were genuinely mid-flight when the app exited are
+            // relabelled. An `interrupted` row is a deliberate stop: the cancel
+            // path (`handle_transform_result`, the only production writer of
+            // `Interrupted`) leaves it resumable, and the session list already
+            // offers resume for it. Sweeping it too turned the user's own
+            // cancel into "App closed during transform" after the next restart.
+            // Its transform_id is still returned above: clearing a finished
+            // job's in-memory state is harmless.
             let now = chrono::Utc::now().to_rfc3339();
             conn.execute(
                 "UPDATE n8n_transform_sessions
              SET status = ?1,
                  error = 'App closed during transform -- click Retry to resume',
                  updated_at = ?2
-             WHERE status IN (?3, ?4, ?5)",
+             WHERE status IN (?3, ?4)",
                 params![
                     SessionStatus::Failed,
                     now,
                     SessionStatus::Transforming,
                     SessionStatus::Analyzing,
-                    SessionStatus::Interrupted,
                 ],
             )?;
             Ok(transform_ids)
@@ -316,5 +325,64 @@ mod tests {
         assert!(page.iter().all(|s| s.status != SessionStatus::Confirmed));
         let rest = list_summaries(&pool, Some(50)).unwrap();
         assert_eq!(rest.len(), 3);
+    }
+
+    /// A transform the user cancelled is `Interrupted`; boot recovery must not
+    /// relabel it as a crash. Genuinely mid-flight rows still are.
+    #[test]
+    fn boot_recovery_keeps_a_cancelled_session_and_fails_crashed_ones() -> Result<(), AppError> {
+        let pool = init_test_db()?;
+        let mk = |name: &str, status: SessionStatus, tid: &str| -> Result<String, AppError> {
+            let s = create(
+                &pool,
+                &CreateN8nSessionInput {
+                    workflow_name: name.into(),
+                    raw_workflow_json: r#"{"nodes":[]}"#.into(),
+                    step: "transform".into(),
+                    status: SessionStatus::Draft,
+                },
+            )?;
+            update(
+                &pool,
+                &s.id,
+                &UpdateN8nSessionInput {
+                    status: Some(status),
+                    transform_id: Some(Some(tid.into())),
+                    ..Default::default()
+                },
+            )?;
+            Ok(s.id)
+        };
+        let cancelled = mk("Cancelled", SessionStatus::Interrupted, "t-cancel")?;
+        let crashed = mk("Crashed", SessionStatus::Transforming, "t-crash")?;
+        let analyzing = mk("Analyzing", SessionStatus::Analyzing, "t-analyze")?;
+
+        let ids = recover_interrupted_sessions(&pool)?;
+
+        let c = get(&pool, &cancelled)?;
+        assert_eq!(
+            c.status,
+            SessionStatus::Interrupted,
+            "a cancel stays resumable"
+        );
+        assert!(
+            c.error
+                .as_deref()
+                .map_or(true, |e| !e.contains("App closed")),
+            "a cancel must not read as an app crash: {:?}",
+            c.error
+        );
+        for id in [&crashed, &analyzing] {
+            let s = get(&pool, id)?;
+            assert_eq!(s.status, SessionStatus::Failed);
+            assert_eq!(
+                s.error.as_deref(),
+                Some("App closed during transform -- click Retry to resume")
+            );
+        }
+        for tid in ["t-crash", "t-analyze", "t-cancel"] {
+            assert!(ids.iter().any(|i| i == tid), "{tid} job state is cleared");
+        }
+        Ok(())
     }
 }

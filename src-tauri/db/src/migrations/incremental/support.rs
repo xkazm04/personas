@@ -781,6 +781,70 @@ pub(super) fn legacy_table_alignment(conn: &Connection) -> Result<(), AppError> 
     Ok(())
 }
 
+/// Widen `n8n_transform_sessions.status` with `'interrupted'`, rebuilding the
+/// table from its OWN stored DDL (the
+/// [`widen_kpi_measurement_source_with_ai_compose`] procedure), so the column
+/// set survives whatever a later migration added. The caller guards on the
+/// postcondition (`'interrupted'` already in the DDL).
+pub(super) fn widen_n8n_session_status_with_interrupted(conn: &Connection) -> Result<(), AppError> {
+    // Nothing references this table, but a `DROP TABLE` with foreign_keys=ON
+    // still runs an implicit delete; same guarded procedure as every rebuild.
+    let _fk_guard = crate::FkDisabledGuard::new(conn).map_err(AppError::Database)?;
+
+    let create_sql: String = conn.query_row(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='n8n_transform_sessions'",
+        [],
+        |r| r.get(0),
+    )?;
+    // `'confirmed','failed'` closes the status CHECK list and appears exactly
+    // once. Anything else is a shape this step was not written against.
+    if create_sql.matches("'confirmed','failed'").count() != 1 {
+        return Err(AppError::Validation(
+            "n8n_transform_sessions status CHECK is not in the expected shape — refusing to rebuild"
+                .into(),
+        ));
+    }
+    let widened = create_sql.replacen(
+        "'confirmed','failed'",
+        "'confirmed','failed','interrupted'",
+        1,
+    );
+    // The table name occurs once in its own DDL (no self-reference).
+    let staged = widened.replacen(
+        "n8n_transform_sessions",
+        "n8n_transform_sessions_interrupted_new",
+        1,
+    );
+    let aux_sql: Vec<String> = {
+        let mut stmt = conn.prepare(
+            "SELECT sql FROM sqlite_master
+             WHERE tbl_name='n8n_transform_sessions'
+               AND type IN ('index','trigger')
+               AND sql IS NOT NULL",
+        )?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(AppError::Database)?
+    };
+
+    let mut batch = String::new();
+    batch.push_str("DROP TABLE IF EXISTS n8n_transform_sessions_interrupted_new;\n");
+    batch.push_str(&staged);
+    batch.push_str(";\n");
+    batch.push_str(
+        "INSERT INTO n8n_transform_sessions_interrupted_new SELECT * FROM n8n_transform_sessions;\n",
+    );
+    batch.push_str("DROP TABLE n8n_transform_sessions;\n");
+    batch.push_str(
+        "ALTER TABLE n8n_transform_sessions_interrupted_new RENAME TO n8n_transform_sessions;\n",
+    );
+    for s in &aux_sql {
+        batch.push_str(s);
+        batch.push_str(";\n");
+    }
+    ddl_step(conn, &batch)
+}
+
 /// Widen `dev_kpi_measurements.source` with `'ai-compose'`.
 ///
 /// SQLite cannot alter a CHECK in place, so the table is rebuilt. Unlike the
