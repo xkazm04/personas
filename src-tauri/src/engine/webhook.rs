@@ -496,7 +496,7 @@ async fn process_webhook(
                     accepted: false,
                     event_id: None,
                     error: Some(format!(
-                        "Author '{login}' is not allowed to wake this trigger (set allowed_authors in the trigger config)"
+                        "Author '{login}' is not allowed to wake this trigger (change 'Who can wake it' in the trigger's settings)"
                     )),
                 },
             );

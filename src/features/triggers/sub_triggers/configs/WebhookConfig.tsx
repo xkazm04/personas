@@ -5,6 +5,75 @@ import { useTranslation } from '@/i18n/useTranslation';
 import { useCopyToClipboard } from '@/hooks/utility/interaction/useCopyToClipboard';
 import Button from '@/features/shared/components/buttons/Button';
 import { Tooltip } from '@/features/shared/components/display/Tooltip';
+import { OptionChip } from '@/features/shared/components/forms/OptionChip';
+import type { AuthorPolicy } from '@/lib/utils/platform/triggerConstants';
+
+const POLICY_MODES = ['owner', 'listed', 'anyone'] as const;
+type PolicyMode = (typeof POLICY_MODES)[number];
+
+function draftToPolicy(mode: PolicyMode, logins: string): AuthorPolicy {
+  if (mode === 'listed') return { mode, logins: logins.split(',').map((s) => s.trim()).filter(Boolean) };
+  return { mode };
+}
+
+function samePolicy(a: AuthorPolicy, b: AuthorPolicy): boolean {
+  if (a.mode !== b.mode) return false;
+  if (a.mode !== 'listed' || b.mode !== 'listed') return true;
+  const norm = (l: string[]) => l.map((s) => s.toLowerCase()).join(',');
+  return norm(a.logins) === norm(b.logins);
+}
+
+export interface AuthorPolicyFieldProps {
+  /** The policy stored on the trigger now. */
+  policy: AuthorPolicy;
+  /** Persist a new policy. */
+  onSave: (policy: AuthorPolicy) => void | Promise<void>;
+}
+
+/**
+ * Who may wake a webhook trigger from a signed GitHub/GitLab delivery. Edits a
+ * draft and saves explicitly, so switching to "Listed people" never writes an
+ * empty list (which the engine reads as "nobody") on the way to typing one.
+ */
+export function AuthorPolicyField({ policy, onSave }: AuthorPolicyFieldProps) {
+  const { t } = useTranslation();
+  const g = t.triggers.author_gate;
+  const [mode, setMode] = useState<PolicyMode>(policy.mode);
+  const [logins, setLogins] = useState(policy.mode === 'listed' ? policy.logins.join(', ') : '');
+  const draft = draftToPolicy(mode, logins);
+  const dirty = !samePolicy(draft, policy);
+  const labels: Record<PolicyMode, string> = { owner: g.mode_owner, listed: g.mode_listed, anyone: g.mode_anyone };
+
+  return (
+    <TriggerFieldGroup label={g.label} helpText={g.help}>
+      <div role="radiogroup" aria-label={g.label} className="flex flex-wrap items-center gap-1.5">
+        {POLICY_MODES.map((id) => (
+          <OptionChip key={id} role="radio" selected={mode === id} onSelect={() => setMode(id)}>
+            {labels[id]}
+          </OptionChip>
+        ))}
+      </div>
+      {mode === 'listed' && (
+        <input
+          type="text"
+          value={logins}
+          onChange={(e) => setLogins(e.target.value)}
+          placeholder={g.logins_placeholder}
+          aria-label={g.mode_listed}
+          className="w-full px-3 py-2 bg-background/50 border border-hair rounded-modal text-ink-1 placeholder-ink-3 focus-ring focus-visible:border-primary/40 typo-code"
+        />
+      )}
+      {draft.mode === 'listed' && draft.logins.length === 0 && (
+        <p className="typo-body text-status-warning">{g.listed_empty}</p>
+      )}
+      {dirty && (
+        <Button type="button" variant="secondary" size="sm" onClick={() => void onSave(draft)}>
+          {g.save}
+        </Button>
+      )}
+    </TriggerFieldGroup>
+  );
+}
 
 export interface WebhookConfigProps {
   hmacSecret: string;
