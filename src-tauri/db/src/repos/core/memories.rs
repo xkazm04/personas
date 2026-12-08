@@ -356,6 +356,41 @@ pub fn count_by_execution(pool: &DbPool, execution_id: &str) -> Result<i64, AppE
 
 pub fn create(pool: &DbPool, input: CreatePersonaMemoryInput) -> Result<PersonaMemory, AppError> {
     timed_query!("persona_memories", "persona_memories::create", {
+        let conn = pool.conn("memories::create")?;
+        let (id, inserted) = create_in(&conn, &input)?;
+
+        // Embed-on-write (MEMORY CONTRACT (7)) — fire-and-forget, ml builds
+        // only, never blocks or fails the insert. The dedup early-return in
+        // `create_in` deliberately does NOT re-embed: the survivor's vector
+        // either exists or the backfill pass will index it.
+        if inserted {
+            spawn_embed_memory(
+                id.clone(),
+                memory_embedding_text_parts(
+                    &strip_html_tags(&input.title),
+                    &strip_html_tags(&input.content),
+                ),
+            );
+        }
+
+        get_by_id(pool, &id)
+    })
+}
+
+/// The write half of [`create`] on a caller's connection — pass a
+/// `&Transaction` (it derefs to `Connection`) to make the insert atomic with
+/// the caller's other writes. Validates, strips HTML, applies the write-path
+/// dedup, and inserts. Returns `(id, inserted)`: `inserted == false` means a
+/// normalized duplicate already existed and `id` is that survivor's.
+///
+/// Does NOT embed: an embedding spawned inside a transaction that later rolls
+/// back would index a row that never existed. [`create`] embeds after its
+/// own insert; a transactional caller leaves the row to the backfill pass.
+pub fn create_in(
+    conn: &rusqlite::Connection,
+    input: &CreatePersonaMemoryInput,
+) -> Result<(String, bool), AppError> {
+    {
         let title = strip_html_tags(&input.title);
         let content = strip_html_tags(&input.content);
 
@@ -375,8 +410,6 @@ pub fn create(pool: &DbPool, input: CreatePersonaMemoryInput) -> Result<PersonaM
             Some(v) => validate_importance(v)?,
             None => 3,
         };
-
-        let conn = pool.conn("memories::create")?;
 
         // Write-path semantic dedup (2026-07 — supersedes the old 24h
         // exact-content guard). The original guard only skipped BYTE-identical
@@ -399,7 +432,7 @@ pub fn create(pool: &DbPool, input: CreatePersonaMemoryInput) -> Result<PersonaM
         // personas.
         let normalized = normalize_for_dedup(&content);
         if let Some(existing_id) = find_normalized_duplicate(
-            &conn,
+            conn,
             &input.persona_id,
             &normalized,
             input.use_case_id.as_deref(),
@@ -414,7 +447,7 @@ pub fn create(pool: &DbPool, input: CreatePersonaMemoryInput) -> Result<PersonaM
                 existing_id = %existing_id,
                 "Skipping memory insert — normalized-content duplicate (write-path dedup)"
             );
-            return get_by_id(pool, &existing_id);
+            return Ok((existing_id, false));
         }
 
         conn.execute(
@@ -429,20 +462,14 @@ pub fn create(pool: &DbPool, input: CreatePersonaMemoryInput) -> Result<PersonaM
                 category,
                 input.source_execution_id,
                 importance,
-                normalize_tags(input.tags.map(|j| serde_json::to_string(&j.0).unwrap_or_default())),
+                normalize_tags(input.tags.as_ref().map(|j| serde_json::to_string(&j.0).unwrap_or_default())),
                 now,
                 input.use_case_id,
             ],
         )?;
 
-        // Embed-on-write (MEMORY CONTRACT (7)) — fire-and-forget, ml builds
-        // only, never blocks or fails the insert. The dedup early-return above
-        // deliberately does NOT re-embed: the survivor's vector either exists
-        // or the backfill pass will index it.
-        spawn_embed_memory(id.clone(), memory_embedding_text_parts(&title, &content));
-
-        get_by_id(pool, &id)
-    })
+        Ok((id, true))
+    }
 }
 
 /// Create a synthesized (reflection-derived) memory with provenance.
