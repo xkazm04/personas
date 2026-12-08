@@ -4,8 +4,8 @@
  *
  * The arrows that walk through reviews and decisions and the X on the memory
  * dialogs had no accessible name, so a screen-reader user heard only "button"
- * at the point of approving agent work. The help control removed its keyboard
- * focus ring.
+ * at the point of approving agent work. (The help control whose focus ring was
+ * also asserted here, MetricHelpPopover, was retired unmounted on 2026-12-08.)
  *
  * ReviewFocusFlow is asserted on its source, not mounted: it imports
  * ../libs/workspaceTint.css, deleted in 4068057590, so the module cannot be
@@ -20,7 +20,6 @@ import { preloadSectionsAsync } from '@/i18n/useTranslation';
 import { useOverviewStore } from '@/stores/overviewStore';
 import MemoriesPageGraph from '@/features/overview/sub_memories/components/MemoriesPageGraph';
 import ReviewResultsModal from '@/features/overview/sub_memories/components/ReviewResultsModal';
-import { MetricHelpPopover } from '@/features/overview/components/dashboard/widgets/MetricHelpPopover';
 
 beforeAll(async () => {
   await preloadSectionsAsync('en', ['overview']);
@@ -103,15 +102,5 @@ describe('ReviewResultsModal', () => {
     render(<ReviewResultsModal reviewResult={null} reviewError="The review failed" onClose={onClose} />);
     fireEvent.click(screen.getByRole('button', { name: en.common.close }));
     expect(onClose).toHaveBeenCalled();
-  });
-});
-
-describe('MetricHelpPopover', () => {
-  it('keeps a keyboard focus ring on its button', () => {
-    localStorage.removeItem('dashboard-help-dismissed');
-    render(<MetricHelpPopover metricKey="messages" />);
-    const classes = screen.getByRole('button', { name: /Messages/ }).className.split(/\s+/);
-    expect(classes.some((c) => c.startsWith('focus-visible:ring'))).toBe(true);
-    expect(classes).not.toContain('focus:outline-none');
   });
 });

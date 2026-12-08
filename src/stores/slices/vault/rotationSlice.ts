@@ -80,8 +80,8 @@ export const createRotationSlice: StateCreator<VaultStore, [], [], RotationSlice
 
     // Skip when every credential's status is already cached AND the
     // credential set itself hasn't changed since the last full fetch. This
-    // still avoids the redundant re-fetch on every RotationOverviewPanel
-    // mount (the 2026-05-17 perf-walk observed 25 get_rotation_status calls
+    // still avoids the redundant re-fetch on every caller's mount (the
+    // retired RotationOverviewPanel; the 2026-05-17 perf-walk observed 25 get_rotation_status calls
     // on every Overview landing) while allowing a genuinely new/removed
     // credential to trigger a refresh. Callers that need to force a refresh
     // of unchanged data should clear `rotationStatuses` or use
