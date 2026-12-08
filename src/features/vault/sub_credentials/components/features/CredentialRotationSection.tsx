@@ -31,6 +31,19 @@ function RotationHistorySkeleton() {
   );
 }
 
+/** One status -> tone map for the summary line and the timeline, so they never
+ *  disagree. `skipped` (the engine chose not to rotate) is not a failure: amber. */
+export function rotationStatusTone(status: string): { text: string; dot: string } {
+  switch (status) {
+    case 'success':
+      return { text: 'text-status-success/60', dot: 'bg-status-success text-status-success' };
+    case 'failed':
+      return { text: 'text-status-error/60', dot: 'bg-status-error text-status-error' };
+    default:
+      return { text: 'text-status-warning/60', dot: 'bg-status-warning/60 text-status-warning' };
+  }
+}
+
 interface CredentialRotationSectionProps {
   credentialId: string;
   rotationStatus: RotationStatus | null;
@@ -121,9 +134,10 @@ export function CredentialRotationSection({
         <div className="typo-body text-foreground">
           {tx(t.vault.rotation_section.last_rotated, { time: formatRelativeTime(rotationStatus.last_rotated_at) })}
           {rotationStatus.last_status && (
-            <span className={`ml-1.5 ${
-              rotationStatus.last_status === 'success' ? 'text-status-success/60' : 'text-status-error/60'
-            }`}>
+            <span
+              data-testid="rotation-last-status"
+              className={`ml-1.5 ${rotationStatusTone(rotationStatus.last_status).text}`}
+            >
               ({rotationStatus.last_status})
             </span>
           )}
@@ -160,9 +174,7 @@ export function CredentialRotationSection({
                     transition={animateHistory ? { delay: Math.min(index * 0.03, 0.3), duration: 0.2, ease: 'easeOut' } : undefined}
                   >
                     <span className={`w-1.5 h-1.5 rounded-full mt-1.5 shrink-0 ring-2 ring-current/20 ${
-                      entry.status === 'success' ? 'bg-status-success text-status-success' :
-                      entry.status === 'failed' ? 'bg-status-error text-status-error' :
-                      'bg-status-warning/60 text-status-warning'
+                      rotationStatusTone(entry.status).dot
                     }`} />
                     <div className="flex-1 min-w-0">
                       <span className="text-foreground font-mono">{entry.rotation_type}</span>
