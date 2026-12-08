@@ -16,6 +16,24 @@ use crate::error::AppError;
 use crate::AppState;
 use personas_macros::requires;
 
+/// The name the app's own management-API key is identified by: the settings
+/// list hides every key with this name and `get_or_create_system_api_key`
+/// revokes every enabled one at startup (`engine::management_api`). A user or
+/// paired key carrying it would vanish from the list and stop working after the
+/// next restart, so the user-facing doors refuse it. The internal mint calls
+/// the repo directly and is unaffected.
+const RESERVED_SYSTEM_KEY_NAME: &str = "system";
+
+/// Refuse the reserved internal key name, trimmed and case-insensitively.
+fn reject_reserved_key_name(name: &str) -> Result<(), AppError> {
+    if name.trim().eq_ignore_ascii_case(RESERVED_SYSTEM_KEY_NAME) {
+        return Err(AppError::Validation(format!(
+            "'{RESERVED_SYSTEM_KEY_NAME}' is reserved for the app's internal API key. Choose another name."
+        )));
+    }
+    Ok(())
+}
+
 #[tauri::command]
 #[requires(privileged)]
 pub fn create_external_api_key(
@@ -24,11 +42,22 @@ pub fn create_external_api_key(
     scopes: Vec<String>,
     expires_in_days: Option<u32>,
 ) -> Result<CreateApiKeyResponse, AppError> {
+    create_external_api_key_core(&state.db, &name, scopes, expires_in_days)
+}
+
+/// The body of [`create_external_api_key`], callable without Tauri state.
+fn create_external_api_key_core(
+    db: &crate::db::DbPool,
+    name: &str,
+    scopes: Vec<String>,
+    expires_in_days: Option<u32>,
+) -> Result<CreateApiKeyResponse, AppError> {
+    reject_reserved_key_name(name)?;
     // Server-authoritative expiry: the UI picks a window (7/30/90 days or
     // never); we stamp the absolute timestamp here rather than trust the client
     // clock. Origin-binding stays None until the pairing ceremony (P6).
     let expires_at = repo::expiry_from_days(expires_in_days)?;
-    let resp = repo::create(&state.db, &name, scopes, expires_at, None, None)?;
+    let resp = repo::create(db, name, scopes, expires_at, None, None)?;
     tracing::info!(
         api_key_id = %resp.record.id,
         prefix = %resp.record.key_prefix,
@@ -43,7 +72,7 @@ pub fn create_external_api_key(
     })
     .to_string();
     if let Err(e) = settings_audit_log::insert(
-        &state.db,
+        db,
         "api_keys",
         &resp.record.name,
         "create",
@@ -170,6 +199,11 @@ pub(crate) fn approve_pairing_core(
         AppError::NotFound("pending pairing (expired or already resolved)".into())
     })?;
 
+    // The key is minted under the cloud-supplied app name: one calling itself
+    // "system" would be hidden from the list and revoked at the next start.
+    // Refuse before anything is minted or allowlisted.
+    reject_reserved_key_name(&app_name)?;
+
     // The pending view was already moulded to the pairing lane's ceiling, but
     // this command takes the scope list as an argument: the modal is not its
     // only possible caller, and a list that never passed through `register`
@@ -282,5 +316,46 @@ mod tests {
             .expect("reject_pairing must be audited");
         assert_eq!(row.setting_key, "https://reject.example");
         assert_eq!(row.actor.as_deref(), Some("ui"));
+    }
+
+    /// A user key named "system" would be hidden from the list and revoked by
+    /// the next startup's system-key rotation.
+    #[test]
+    fn creating_a_key_with_the_reserved_system_name_is_refused() {
+        let db = crate::db::init_test_db().expect("test db");
+        for name in ["system", " System ", "SYSTEM"] {
+            let err = create_external_api_key_core(&db, name, vec![], None)
+                .err()
+                .unwrap_or_else(|| panic!("'{name}' must be refused"));
+            assert!(matches!(err, AppError::Validation(_)), "got {err:?}");
+        }
+        assert!(repo::list(&db).unwrap().is_empty(), "nothing may be minted");
+        // An ordinary name still works.
+        let ok = create_external_api_key_core(&db, "system-monitor", vec![], None)
+            .expect("a name merely containing the word is fine");
+        assert_eq!(ok.record.name, "system-monitor");
+    }
+
+    /// A cloud app calling itself "system" must not get a key minted under
+    /// that name, nor its origin added to the allowlist.
+    #[test]
+    fn approving_a_pairing_whose_app_is_named_system_is_refused() {
+        let db = crate::db::init_test_db().expect("test db");
+        let nonce = "nonce-reserved-name-0123456789abcdef";
+        pairing::register("https://system-name.example", vec![], nonce, "System").unwrap();
+
+        let err = approve_pairing_core(&db, nonce, vec![], None, "ui")
+            .expect_err("a pairing named 'system' must be refused");
+        assert!(matches!(err, AppError::Validation(_)), "got {err:?}");
+        assert!(repo::list(&db).unwrap().is_empty(), "no key may be minted");
+        pairing::set_rejected(nonce);
+    }
+
+    /// The internal mint goes through the repo, not these doors.
+    #[test]
+    fn the_system_key_is_still_minted() {
+        let db = crate::db::init_test_db().expect("test db");
+        let key = management_api::get_or_create_system_api_key(&db).expect("system key");
+        assert!(!key.is_empty());
     }
 }
