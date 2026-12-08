@@ -7,6 +7,7 @@ import { classifyErrorFull } from '@/lib/errors/errorPipeline';
 import { applyErrorAction, isGlobalErrorAction } from '@/lib/errors/errorActionNav';
 import { useTranslation } from '@/i18n/useTranslation';
 import { resolveErrorTranslated, friendlySeverityTranslated } from '@/i18n/useTranslatedError';
+import { Z_INDEX_TOAST } from '@/lib/ui/BaseModal';
 import { useToastTimer } from './useToastTimer';
 
 // ---------------------------------------------------------------------------
@@ -259,6 +260,8 @@ function HealingToastItem({ toast, onDismiss }: { toast: HealingToast; onDismiss
 // Unified toast stack
 // ---------------------------------------------------------------------------
 
+const TOAST_STACK_STYLE: CSSProperties = { zIndex: Z_INDEX_TOAST };
+
 export function ToastContainer() {
   const { t, tx } = useTranslation();
   const toasts = useToastStore((s) => s.toasts);
@@ -284,9 +287,15 @@ export function ToastContainer() {
   const exit = reduceMotion ? { opacity: 0 } : { opacity: 0, x: '100%' };
   const transition = { duration: 0.2, ease: 'easeIn' as const };
 
+  // The stack paints above every portal modal (Z_INDEX_TOAST, derived from BaseModal's
+  // tier) - at z-50 a toast raised from inside a modal sat behind its backdrop and
+  // expired unseen. The container is not portalled: its only DOM ancestor (the App
+  // root) forms no stacking context once fonts are ready, so the z-index reaches the
+  // document's root stacking context where the body-portalled modals live.
   return (
     <div
-      className="fixed bottom-4 right-4 z-50 flex flex-col-reverse gap-2 pointer-events-none max-w-sm"
+      className="fixed bottom-4 right-4 flex flex-col-reverse gap-2 pointer-events-none max-w-sm"
+      style={TOAST_STACK_STYLE}
       role="status"
       aria-live="polite"
       aria-relevant="additions removals"

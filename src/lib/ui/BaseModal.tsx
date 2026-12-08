@@ -6,8 +6,21 @@ import { useAppKeyboard } from '@/lib/keyboard/AppKeyboardProvider';
 import { useModalStackPosition } from '@/lib/ui/ModalStackContext';
 
 const Z_INDEX_BASE = 50;
-const Z_INDEX_PORTAL_BASE = 10000;
-const Z_INDEX_PER_DEPTH = 10;
+export const Z_INDEX_PORTAL_BASE = 10000;
+export const Z_INDEX_PER_DEPTH = 10;
+/**
+ * Depth headroom reserved above the portal modal tier for the toast stack. A portal
+ * modal at depth d paints at `Z_INDEX_PORTAL_BASE + d * Z_INDEX_PER_DEPTH`, and the
+ * hand-tuned overlays riding on that tier top out at `z-[10500]` (a preview modal over
+ * nested portals), so 100 depths (11000) clears every modal and overlay in the tree.
+ */
+const TOAST_DEPTH_HEADROOM = 100;
+/**
+ * The toast stack's z-index: the top tier. A toast raised from inside a portal modal
+ * (a failed save, a `toastCatch`) must paint above the modal's backdrop, or it expires
+ * unseen behind it while the button that raised it appears to have done nothing.
+ */
+export const Z_INDEX_TOAST = Z_INDEX_PORTAL_BASE + TOAST_DEPTH_HEADROOM * Z_INDEX_PER_DEPTH;
 
 const SIZE_CLASSES = {
   sm: 'max-w-md',
