@@ -31,7 +31,10 @@ describe('buildSignedCurlSample', () => {
     const sample = buildSignedCurlSample('https://hooks.example.com/webhook/trg-123', SECRET);
     // engine/webhook.rs accepts x-hub-signature-256 carrying `sha256=<hex>`.
     expect(sample).toContain('x-hub-signature-256: sha256=$SIG');
-    expect(sample).toContain(`-hmac '${SECRET}'`);
+    // The secret rides in a SECRET shell variable so the drawer's later sample
+    // (placeholder secret) is the same script.
+    expect(sample).toContain(`SECRET='${SECRET}'`);
+    expect(sample).toContain('-hmac "$SECRET"');
     expect(sample).toContain('https://hooks.example.com/webhook/trg-123');
   });
 });

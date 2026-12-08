@@ -3,6 +3,7 @@ import type { DryRunResult } from '@/api/pipeline/triggers';
 import type { PersonaExecution } from '@/lib/bindings/PersonaExecution';
 import { useTriggerOperations } from './useTriggerOperations';
 import { getWebhookUrl } from '@/lib/utils/platform/triggerConstants';
+import { buildSignedCurlSample } from '@/features/triggers/sub_triggers/webhookCurlSample';
 import { toastCatch } from '@/lib/silentCatch';
 import { useCopyToClipboard } from '@/hooks/utility/interaction/useCopyToClipboard';
 import { useTranslation } from '@/i18n/useTranslation';
@@ -174,9 +175,10 @@ export function useTriggerDetail(triggerId: string, personaId: string) {
 
   const copyCurlCommand = useCallback((e: React.MouseEvent) => {
     e.stopPropagation();
-    const url = getWebhookUrl(triggerId);
-    const cmd = `curl -X POST ${url} \\\n  -H "Content-Type: application/json" \\\n  -d '{"test": true}'`;
-    copyCurl(cmd);
+    // The receiver rejects an unsigned request (401), so the sample is the same
+    // signed script the creation sheet shows. The secret is encrypted at rest and
+    // not readable here, so the script carries a placeholder; never a real secret.
+    copyCurl(buildSignedCurlSample(getWebhookUrl(triggerId)));
   }, [triggerId, copyCurl]);
 
   const clearDryRunResult = useCallback(() => setDryRunResult(null), []);
