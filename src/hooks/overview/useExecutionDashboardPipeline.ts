@@ -21,7 +21,7 @@ import { extractMessage } from '@/lib/silentCatch';
  *
  * `toolUsage` is deliberately NOT fetched here. Its only consumer is the
  * unrouted Observability dashboard, and even there the tool table
- * (ToolPerformancePanel) self-fetches an independent command. Fetching it on
+ * (`useToolPerformance`) self-fetches an independent command. Fetching it on
  * every dashboard refresh was pure waste, so it's left on-demand — any surface
  * that genuinely needs the store's toolUsage calls fetchToolUsage itself.
  *
