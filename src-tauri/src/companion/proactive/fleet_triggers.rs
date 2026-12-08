@@ -7,7 +7,8 @@
 //!   * `fleet_failed`   — a session exited with a non-zero code
 //!     within the last `FAILURE_WINDOW`.
 //!   * `fleet_stale`    — a session reached the `Stale` state (no
-//!     activity for the fleet staleness cutoff, currently 5 min).
+//!     activity for the fleet staleness cutoff: 6 min by default,
+//!     operator-tunable; the message quotes the effective value).
 //!
 //! `AwaitingInput` sessions are deliberately NOT nudged here. In
 //! autonomous mode — the only mode this evaluator runs in — they are
@@ -60,9 +61,10 @@ pub fn fleet_attention() -> Vec<Nudge> {
                 out.push(Nudge {
                     trigger_kind: "fleet_stale".into(),
                     trigger_ref: Some(s.id.clone()),
-                    message: format!(
-                        "Fleet session `{}` ({}) has gone stale — no activity for 5+ minutes. Pick it back up or close it out?",
-                        id_prefix, label,
+                    message: stale_message(
+                        id_prefix,
+                        &label,
+                        crate::commands::fleet::stale::effective_stale_secs(),
                     ),
                 });
             }
@@ -114,4 +116,54 @@ pub fn fleet_attention() -> Vec<Nudge> {
         }
     }
     out
+}
+
+/// The stale nudge, quoting the cutoff the fleet actually applied (default
+/// 6 minutes, operator-tunable from 1 to 60), never a number of its own.
+fn stale_message(id_prefix: &str, label: &str, stale_secs: i64) -> String {
+    let quiet_for = if stale_secs >= 60 {
+        let mins = stale_secs / 60;
+        format!("{mins}+ minute{}", if mins == 1 { "" } else { "s" })
+    } else {
+        // Only the env test knob reaches below a minute.
+        format!("{}+ seconds", stale_secs.max(1))
+    };
+    format!(
+        "Fleet session `{id_prefix}` ({label}) has gone stale — no activity for {quiet_for}. Pick it back up or close it out?",
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stale_message;
+    use crate::commands::fleet::stale::{
+        effective_stale_secs, reset_state_cutoffs, set_state_cutoffs,
+    };
+
+    #[test]
+    fn stale_message_quotes_the_given_cutoff() {
+        assert!(stale_message("abc", "proj", 6 * 60).contains("no activity for 6+ minutes"));
+        assert!(stale_message("abc", "proj", 60).contains("no activity for 1+ minute."));
+        assert!(stale_message("abc", "proj", 90).contains("no activity for 1+ minute."));
+        assert!(stale_message("abc", "proj", 5).contains("no activity for 5+ seconds"));
+    }
+
+    /// The defect: the nudge said "5+ minutes" whatever the fleet used. With
+    /// the operator's override at 30 minutes it must say 30, and with no
+    /// override the default 6. One test, because the override is process-global.
+    #[test]
+    fn stale_nudge_follows_the_effective_fleet_cutoff() {
+        if std::env::var("PERSONAS_FLEET_STALE_SECS").is_ok() {
+            return; // the env knob outranks both; nothing to assert here
+        }
+        reset_state_cutoffs();
+        assert!(
+            stale_message("abc", "proj", effective_stale_secs()).contains("for 6+ minutes"),
+            "default cutoff"
+        );
+        set_state_cutoffs(30 * 60, 120);
+        let msg = stale_message("abc", "proj", effective_stale_secs());
+        reset_state_cutoffs();
+        assert!(msg.contains("for 30+ minutes"), "{msg}");
+    }
 }

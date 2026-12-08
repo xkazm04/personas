@@ -59,7 +59,8 @@ fn silent_since_map() -> &'static Mutex<HashMap<String, i64>> {
 }
 
 /// A session that hasn't seen activity in this long is flagged Stale.
-/// 5 minutes — long enough that a thoughtful user typing slowly doesn't
+/// 6 minutes by default (the operator can tune it, see
+/// [`effective_stale_secs`]) — long enough that a thoughtful user typing slowly doesn't
 /// trip it, short enough that a forgotten window is flagged before the
 /// user circles back.
 pub const STALE_AFTER_SECS: i64 = 6 * 60;
@@ -200,6 +201,26 @@ fn effective_secs(env_key: &str, override_atomic: &AtomicU64, default: i64) -> i
     let user = override_atomic.load(Ordering::Relaxed);
     let base = if user > 0 { user as i64 } else { default };
     env_secs(env_key, base)
+}
+
+/// The staleness cutoff the ticker applies right now, in seconds: the env test
+/// knob, else the operator's Fleet → Settings override, else
+/// [`STALE_AFTER_SECS`]. Public so anything that STATES the cutoff (Athena's
+/// stale nudge) quotes the number the fleet actually uses.
+pub fn effective_stale_secs() -> i64 {
+    effective_secs(
+        "PERSONAS_FLEET_STALE_SECS",
+        &STALE_OVERRIDE_SECS,
+        STALE_AFTER_SECS,
+    )
+}
+
+/// Test-only: drop both user overrides back to "use the default", so a test
+/// that tunes them leaves the process-global state as it found it.
+#[cfg(test)]
+pub(crate) fn reset_state_cutoffs() {
+    STALE_OVERRIDE_SECS.store(0, Ordering::Relaxed);
+    STALLED_OVERRIDE_SECS.store(0, Ordering::Relaxed);
 }
 
 /// How long an OVERNIGHT-dispatched session may sit in `AwaitingInput` before
@@ -516,11 +537,7 @@ fn tick_once(app: &AppHandle) {
     // construction: a repo whose HEAD has not moved is not re-hashed.
     crate::commands::infrastructure::dev_tools::council_ingest::sweep_pending_council_ingests(app);
     let now = now_ms();
-    let stale_secs = effective_secs(
-        "PERSONAS_FLEET_STALE_SECS",
-        &STALE_OVERRIDE_SECS,
-        STALE_AFTER_SECS,
-    );
+    let stale_secs = effective_stale_secs();
     let cutoff_ms = stale_secs * 1000;
     let never_attached_ms =
         env_secs("PERSONAS_FLEET_NEVER_ATTACHED_SECS", NEVER_ATTACHED_SECS) * 1000;
