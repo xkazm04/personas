@@ -402,7 +402,8 @@
     "process_resume_failed": "Could not resume. No transcript for that folder?",
     "tab_sessions": "Sessions",
     "tab_activity": "Activity",
-    "tab_settings": "Settings"
+    "tab_settings": "Settings",
+    "hooks_check_failed": "Could not check the hooks"
   },
   "title": "Plugins",
   "subtitle": "Extend your workspace with plugins. Toggle to show or hide from the sidebar.",

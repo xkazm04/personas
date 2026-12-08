@@ -13,4 +13,9 @@ policy_type: string | null, anomaly_detected: boolean, consecutive_failures: num
  * not be deserialized. The UI should show a corruption warning instead of
  * a misleading zero-anomaly score.
  */
-healthcheck_corrupted: boolean, };
+healthcheck_corrupted: boolean, 
+/**
+ * Whether the active policy opted in to anomaly-driven automatic
+ * rotation (`rotate_credential_on_anomaly`). Off unless a person set it.
+ */
+auto_rotate_on_anomaly: boolean, };

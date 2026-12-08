@@ -2746,6 +2746,8 @@ export type Translations = {
     palette_section_navigation: string;
     palette_agent_updated: string;
     palette_update_failed: string;
+    cli_unverified_title: string;
+    cli_unverified_detail: string;
   };
   sidebar: {
     home: string;
@@ -7771,6 +7773,9 @@ export type Translations = {
       countdown_days_hours: string;
       countdown_hours_minutes: string;
       countdown_minutes: string;
+      auto_rotate_on_anomaly: string;
+      auto_rotate_on_anomaly_hint: string;
+      auto_rotate_on_anomaly_failed: string;
     };
     event_config: {
       event_triggers: string;
@@ -17297,6 +17302,7 @@ export type Translations = {
       tab_sessions: string;
       tab_activity: string;
       tab_settings: string;
+      hooks_check_failed: string;
     };
     title: string;
     subtitle: string;

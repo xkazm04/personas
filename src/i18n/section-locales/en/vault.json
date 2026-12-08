@@ -1017,7 +1017,10 @@
     "countdown_due_now": "Due now",
     "countdown_days_hours": "{days}d {hours}h",
     "countdown_hours_minutes": "{hours}h {minutes}m",
-    "countdown_minutes": "{minutes}m"
+    "countdown_minutes": "{minutes}m",
+    "auto_rotate_on_anomaly": "Rotate automatically on anomalies",
+    "auto_rotate_on_anomaly_hint": "Off: an anomaly only notifies you.",
+    "auto_rotate_on_anomaly_failed": "Could not change automatic rotation: {error}"
   },
   "event_config": {
     "event_triggers": "Event Triggers",

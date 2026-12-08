@@ -2739,7 +2739,9 @@
     "palette_section_automations": "Automations",
     "palette_section_navigation": "Navigation",
     "palette_agent_updated": "Agent updated",
-    "palette_update_failed": "Failed to update agent"
+    "palette_update_failed": "Failed to update agent",
+    "cli_unverified_title": "Could not check the Claude CLI",
+    "cli_unverified_detail": "The check did not finish, so Personas cannot tell whether the CLI is ready. Try again."
   },
   "sidebar": {
     "home": "Home",
@@ -7764,7 +7766,10 @@
       "countdown_due_now": "Due now",
       "countdown_days_hours": "{days}d {hours}h",
       "countdown_hours_minutes": "{hours}h {minutes}m",
-      "countdown_minutes": "{minutes}m"
+      "countdown_minutes": "{minutes}m",
+      "auto_rotate_on_anomaly": "Rotate automatically on anomalies",
+      "auto_rotate_on_anomaly_hint": "Off: an anomaly only notifies you.",
+      "auto_rotate_on_anomaly_failed": "Could not change automatic rotation: {error}"
     },
     "event_config": {
       "event_triggers": "Event Triggers",
@@ -17290,7 +17295,8 @@
       "process_resume_failed": "Could not resume. No transcript for that folder?",
       "tab_sessions": "Sessions",
       "tab_activity": "Activity",
-      "tab_settings": "Settings"
+      "tab_settings": "Settings",
+      "hooks_check_failed": "Could not check the hooks"
     },
     "title": "Plugins",
     "subtitle": "Extend your workspace with plugins. Toggle to show or hide from the sidebar.",
