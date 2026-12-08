@@ -13,8 +13,11 @@ import { classifyCliProbeFailure, useCliReadiness } from '../useCliReadiness';
 //  - engine/src/cli_process.rs  -> spawn_temp: "Failed to spawn CLI: {io error}"
 //  - engine/src/cli_capabilities.rs -> "probe: CLI exited before emitting an
 //    init event" / "probe: timed out waiting for CLI init event"
-// The first means the binary is not there; the rest mean it started and then
-// produced no session.
+//  - engine/src/cli_capabilities.rs -> "probe: failed to capture CLI stdout"
+//  - engine/src/cli_process.rs  -> spawn_temp: "Failed to create temp dir: {e}"
+// A failed spawn means the binary is not there; an exit before init means it
+// started and produced no session; anything else means the check did not
+// complete, which is NOT evidence of a sign-out.
 describe('classifyCliProbeFailure', () => {
   it('reads a failed spawn as a missing binary', () => {
     expect(
@@ -25,13 +28,18 @@ describe('classifyCliProbeFailure', () => {
 
   it('reads a started-but-sessionless probe as signed out', () => {
     expect(classifyCliProbeFailure({ error: 'probe: CLI exited before emitting an init event' })).toBe('no_session');
-    expect(classifyCliProbeFailure({ error: 'probe: timed out waiting for CLI init event' })).toBe('no_session');
+    expect(classifyCliProbeFailure('Invalid API key · Please run /login')).toBe('no_session');
   });
 
-  it('defaults an unrecognised failure to signed out rather than to install', () => {
-    // Guessing "install Node" at a stranger is the worse of the two wrong
-    // answers: it asks for a change to the machine instead of a sign-in.
-    expect(classifyCliProbeFailure(null)).toBe('no_session');
+  it('does not tell a signed-in user on a slow machine that they are signed out', () => {
+    expect(classifyCliProbeFailure({ error: 'probe: timed out waiting for CLI init event' })).not.toBe('no_session');
+    expect(classifyCliProbeFailure({ error: 'probe: timed out waiting for CLI init event' })).toBe('unverified');
+  });
+
+  it('reads an internal probe failure as unverified, not as signed out or not installed', () => {
+    expect(classifyCliProbeFailure({ error: 'probe: failed to capture CLI stdout' })).toBe('unverified');
+    expect(classifyCliProbeFailure({ error: 'Failed to create temp dir: Access is denied. (os error 5)' })).toBe('unverified');
+    expect(classifyCliProbeFailure(null)).toBe('unverified');
   });
 });
 
@@ -72,5 +80,18 @@ describe('useCliReadiness', () => {
     const signedOut = renderHook(() => useCliReadiness());
     await runDeferredProbe();
     expect(signedOut.result.current.status).toBe('no_session');
+  });
+
+  it('reports a timed-out probe as unverified, and a retry can still land ready', async () => {
+    probeCliCapabilities.mockRejectedValueOnce({ error: 'probe: timed out waiting for CLI init event' });
+    const { result } = renderHook(() => useCliReadiness());
+    await runDeferredProbe();
+    expect(result.current.status).toBe('unverified');
+
+    probeCliCapabilities.mockResolvedValueOnce({ served_from_cache: false });
+    await act(async () => {
+      await result.current.retry();
+    });
+    expect(result.current.status).toBe('ready');
   });
 });

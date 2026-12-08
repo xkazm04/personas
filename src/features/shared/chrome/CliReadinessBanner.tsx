@@ -15,17 +15,22 @@ import { useCliReadiness } from '@/hooks/utility/data/useCliReadiness';
  * The two failures carry DIFFERENT guidance: a missing binary has to be
  * installed, a signed-out CLI has to be signed in. They used to share one
  * install-and-sign-in wall, which sent a signed-out user to install software
- * they already had.
+ * they already had. A probe that could not complete (a timeout on a slow
+ * machine) is a third answer, "could not check", with a Retry.
  */
 export default function CliReadinessBanner() {
   const { t } = useTranslation();
   const { status, dismissed, retry, dismiss } = useCliReadiness();
 
-  if ((status !== 'missing_binary' && status !== 'no_session') || dismissed) return null;
+  if (status === 'checking' || status === 'ready' || dismissed) return null;
 
+  // `unverified` is an honest "the check did not finish": it asks for a retry
+  // and never tells a possibly signed-in user to sign in or install.
   const copy = status === 'missing_binary'
     ? { title: t.chrome.cli_missing_title, detail: t.chrome.cli_missing_detail }
-    : { title: t.chrome.cli_signed_out_title, detail: t.chrome.cli_signed_out_detail };
+    : status === 'no_session'
+      ? { title: t.chrome.cli_signed_out_title, detail: t.chrome.cli_signed_out_detail }
+      : { title: t.chrome.cli_unverified_title, detail: t.chrome.cli_unverified_detail };
 
   return (
     <div className="animate-fade-slide-in overflow-hidden" data-testid="cli-readiness-banner" data-cli-status={status}>
