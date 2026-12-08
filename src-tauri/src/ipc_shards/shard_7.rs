@@ -39,8 +39,6 @@ pub(super) fn shard(
         commands::infrastructure::twin::twin_delete_channel,
         // Twin plugin -- AI bio generation
         commands::infrastructure::twin::twin_generate_bio,
-        // Twin plugin -- Training Studio: twin-simulated answer drafting
-        commands::infrastructure::twin::twin_simulate_answer,
         // Twin plugin -- setup plan (spark twin-setup-plan): the planned,
         // durable guided setup; every command returns the whole snapshot
         commands::infrastructure::twin_setup::twin_setup_get,
@@ -69,11 +67,6 @@ pub(super) fn shard(
         commands::infrastructure::twin::twin_draft_reply,
         // Twin plugin -- Browser toolbar: draft a page comment in the twin's voice
         commands::infrastructure::twin::twin_draft_for_page,
-        // Twin plugin -- Training Studio: background batch generation
-        commands::infrastructure::twin::twin_studio_generate_questions,
-        commands::infrastructure::twin::twin_studio_generate_answers,
-        commands::infrastructure::twin::twin_studio_get_batch,
-        commands::infrastructure::twin::twin_studio_cancel,
         // Twin plugin -- Second-brain build-out (P6)
         commands::infrastructure::twin::twin_ingest_url,
         commands::infrastructure::twin::twin_compile_wiki,

@@ -2,20 +2,17 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager, State};
-use tokio_util::sync::CancellationToken;
+use tauri::{AppHandle, Manager, State};
 use ts_rs::TS;
 
-use crate::background_job::BackgroundJobManager;
 use crate::db::models::{
     TwinChannel, TwinCommunication, TwinContact, TwinDistilledFact, TwinPageContext, TwinPageDraft,
     TwinPendingMemory, TwinProfile, TwinReflection, TwinSteer, TwinTone, TwinVoiceProfile,
 };
 use crate::db::repos::twin as repo;
-use crate::engine::event_registry::event_name;
 use crate::engine::twin_prompt::compile::CONSTRAINT_CHARS;
 use crate::engine::twin_prompt::input::json_strings;
-use crate::engine::twin_prompt::{compile_twin_core, TwinPromptInput, DEFAULT_CHANNEL};
+use crate::engine::twin_prompt::{compile_twin_core, TwinPromptInput};
 use crate::engine::twin_setup::llm::{spawn_claude_logged, TwinCall};
 use crate::error::AppError;
 use crate::ipc_auth::{require_auth, require_auth_sync};
@@ -750,27 +747,12 @@ pub async fn twin_generate_bio(
 }
 
 // ----------------------------------------------------------------------------
-// twin_simulate_answer — Training Studio "twin simulation" side
-//
-// Drafts an interview answer *as the twin*, grounded in the same material a
-// persona adopting the twin sees at runtime (bio + generic tone + top
-// distilled self-facts). This is the answer half of the Training Studio: the
-// user reviews/edits the draft before it is saved as a memory. `directions`
-// carries the user's steering or critique on a regenerate ("too formal, add
-// the 2019 story"). Uses the shared spawn_claude_logged envelope rather
-// than abusing twin_generate_bio's bio-framed prompt.
-// ----------------------------------------------------------------------------
-
-/// Number of top distilled facts to ground a simulated answer. Matches the
-/// grounding window the training session previously read client-side.
-const SIMULATE_ANSWER_FACTS_LIMIT: i32 = 12;
-
-// ----------------------------------------------------------------------------
 // Bound knowledge-base retrieval for twin generation (D3: twin-retrieval-fires)
 //
 // `twin_bind_knowledge_base` + `twin_ingest_doctrine_docs` let a twin carry a
-// RAG brain, but `twin_simulate_answer` / `twin_draft_reply` never searched it —
-// the bound KB was write-only. These helpers wire retrieval into both: embed the
+// RAG brain, but the drafting lanes (`twin_draft_reply`, `twin_draft_for_page`)
+// never searched it — the bound KB was write-only. These helpers wire retrieval
+// into them: embed the
 // incoming message, KNN over the bound KB, distance-filter, and inject the top
 // chunks (token-budgeted, with doc provenance) into the grounding block.
 //
@@ -943,7 +925,7 @@ async fn retrieve_bound_kb_context(
 /// Resolve the bound-KB grounding block for a twin generation, or an empty
 /// string when there is nothing to inject (unbound, ml-off, or a clean miss).
 /// Centralizes the "unbound → byte-identical prior behavior" guard shared by
-/// `twin_simulate_answer` and `twin_draft_reply`.
+/// `twin_draft_reply` and `twin_draft_for_page`.
 #[cfg(feature = "ml")]
 async fn twin_kb_block(state: &AppState, profile: &TwinProfile, query: &str) -> String {
     let Some(kb_id) = profile
@@ -970,35 +952,6 @@ async fn twin_kb_block(_state: &AppState, _profile: &TwinProfile, _query: &str) 
     String::new()
 }
 
-#[tauri::command]
-pub async fn twin_simulate_answer(
-    state: State<'_, Arc<AppState>>,
-    twin_id: String,
-    question: String,
-    directions: Option<String>,
-) -> Result<String, AppError> {
-    require_auth(&state).await?;
-
-    let question = question.trim();
-    if question.is_empty() {
-        return Err(AppError::Internal(
-            "twin_simulate_answer: question is empty".into(),
-        ));
-    }
-
-    let profile = repo::get_profile_by_id(&state.db, &twin_id)?;
-    let input = TwinPromptInput::from_profile(&state.db, &profile, DEFAULT_CHANNEL)?;
-
-    // D3: ground the answer in the twin's bound knowledge base (empty string —
-    // byte-identical prior prompt — when unbound, ml-off, or a clean miss).
-    let kb_block = twin_kb_block(&state, &profile, question).await;
-
-    let prompt_text = build_answer_prompt(&input, question, directions.as_deref(), &kb_block);
-    let raw =
-        spawn_claude_logged(&state.db, TwinCall::legacy("simulate_answer"), prompt_text).await?;
-    Ok(raw.trim().trim_matches('"').trim().to_string())
-}
-
 // ----------------------------------------------------------------------------
 // twin_draft_reply — Channels "outbox" side
 //
@@ -1006,9 +959,9 @@ pub async fn twin_simulate_answer(
 // same recall shelves a persona adopting the twin sees (the `twin_recall`
 // path): the contact's distilled facts + self-facts, recent communications
 // with that contact, and the channel's tone profile (falling back to the
-// generic tone). Mirrors `twin_simulate_answer`'s persona-invocation envelope
-// (spawn_claude_logged) but frames the prompt as a reply-in-conversation
-// rather than an interview answer. Returns the draft PROSE; the human reviews/
+// generic tone). Runs through the shared persona-invocation envelope
+// (spawn_claude_logged) and frames the prompt as a reply-in-conversation.
+// Returns the draft PROSE; the human reviews/
 // edits it in the Channels atelier outbox and, on approve, persists it as an
 // outbound communication via the existing `twin_record_interaction`. Nothing
 // is sent over any channel here — draft + review only.
@@ -1478,485 +1431,6 @@ fn build_reply_prompt(
         prompt.push_str(&format!("\n\nApply this steering the user asked for: {d}"));
     }
     prompt
-}
-
-/// Build the "answer as the twin" prompt shared by `twin_simulate_answer` and
-/// the Training Studio batch job: the twin core (who they are, their default
-/// voice, what they have confirmed), then the interview framing and the
-/// question.
-fn build_answer_prompt(
-    input: &TwinPromptInput,
-    question: &str,
-    directions: Option<&str>,
-    kb_block: &str,
-) -> String {
-    let name = input.identity.name.trim();
-    let mut prompt = compile_twin_core(input);
-    prompt.push_str(&format!(
-        "\n\n{name} is answering an interview question to help build a faithful digital twin of themselves. \
-         Answer in the FIRST PERSON, in {name}'s own voice: concrete, personal and specific rather than generic. \
-         Draw on everything given here; where it doesn't cover something, answer plausibly and stay consistent, but never invent verifiable specifics (named dates, numbers, places, people) that aren't grounded here. \
-         Keep it to 2-5 sentences unless the voice above says otherwise. \
-         Output ONLY the answer prose: no preamble, no surrounding quotes, no \"As {name}, ...\" framing."
-    ));
-    prompt.push_str(kb_block);
-    if let Some(d) = directions.map(str::trim).filter(|s| !s.is_empty()) {
-        prompt.push_str(&format!("\n\nApply this revision the user asked for: {d}"));
-    }
-    prompt.push_str(&format!("\n\nInterview question:\n{}", question.trim()));
-    prompt
-}
-
-/// Combine a twin's persistent training directives (D5) with the call-time
-/// directions (the Studio's Directions box or a regenerate comment). The
-/// persistent style guide applies to every generation; the call-time note
-/// layers on top for this specific request.
-fn merge_directions(persistent: Option<&str>, call: Option<&str>) -> Option<String> {
-    let p = persistent.map(str::trim).filter(|s| !s.is_empty());
-    let c = call.map(str::trim).filter(|s| !s.is_empty());
-    match (p, c) {
-        (Some(p), Some(c)) => Some(format!("{p}\nFor this request specifically: {c}")),
-        (Some(p), None) => Some(p.to_string()),
-        (None, Some(c)) => Some(c.to_string()),
-        (None, None) => None,
-    }
-}
-
-// ============================================================================
-// Training Studio — background batch generation (questions + answers)
-//
-// The Studio lets the user gather a large batch of training material in one go
-// while the Claude CLI works in the background. Both passes run as a tracked
-// BackgroundJobManager job so the UI stays responsive, the sidebar shows a
-// progress dot, and an OS notification fires on completion — the same pattern
-// as the codebase context scan. Results live
-// in the job's `extra` (in-memory, 30-min TTL); the frontend hydrates from
-// events and can re-fetch the full batch via twin_studio_get_batch.
-// ============================================================================
-
-/// One question (and optionally a drafted answer) in a Studio batch.
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export)]
-#[serde(rename_all = "camelCase")]
-pub struct TwinStudioItem {
-    pub id: String,
-    pub question: String,
-    pub answer: Option<String>,
-    /// Provenance: `true` when this answer was drafted with grounding retrieved
-    /// from the twin's bound knowledge base (the twin's own brain informed it).
-    /// `false` for ungrounded answers (unbound KB, ml-off, or a clean miss) and
-    /// for question-phase items that carry no answer yet.
-    #[serde(default)]
-    pub kb_grounded: bool,
-}
-
-/// Seed question passed to the answer-drafting batch.
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export)]
-#[serde(rename_all = "camelCase")]
-pub struct TwinStudioSeed {
-    pub id: String,
-    pub question: String,
-}
-
-/// Snapshot of a Studio batch job (status + accumulated items), returned by
-/// `twin_studio_get_batch` so the frontend can hydrate even if it missed
-/// in-flight events (e.g. it was on a different route while the job ran).
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export)]
-#[serde(rename_all = "camelCase")]
-pub struct TwinStudioBatch {
-    pub batch_id: String,
-    pub status: String,
-    pub phase: String,
-    pub completed: u32,
-    pub total: u32,
-    pub items: Vec<TwinStudioItem>,
-    pub error: Option<String>,
-}
-
-#[derive(Clone, Default)]
-struct TwinStudioExtra {
-    phase: String,
-    completed: u32,
-    total: u32,
-    items: Vec<TwinStudioItem>,
-}
-
-static TWIN_STUDIO_JOBS: BackgroundJobManager<TwinStudioExtra> = BackgroundJobManager::new(
-    "twin-studio lock poisoned",
-    event_name::TWIN_STUDIO_STATUS,
-    event_name::TWIN_STUDIO_OUTPUT,
-);
-
-/// Progress event payload (drives the sidebar dot + studio progress bar).
-#[derive(Clone, Serialize)]
-struct TwinStudioProgress {
-    batch_id: String,
-    phase: String,
-    completed: u32,
-    total: u32,
-}
-
-/// Completion event payload. The frontend re-fetches the full batch via
-/// `twin_studio_get_batch` for robustness; this just signals done + outcome.
-#[derive(Clone, Serialize)]
-struct TwinStudioCompletePayload {
-    batch_id: String,
-    status: String,
-    phase: String,
-    item_count: u32,
-}
-
-fn emit_studio_progress(app: &AppHandle, batch_id: &str, phase: &str, completed: u32, total: u32) {
-    let _ = app.emit(
-        event_name::TWIN_STUDIO_PROGRESS,
-        TwinStudioProgress {
-            batch_id: batch_id.to_string(),
-            phase: phase.to_string(),
-            completed,
-            total,
-        },
-    );
-}
-
-fn emit_studio_complete(
-    app: &AppHandle,
-    batch_id: &str,
-    status: &str,
-    phase: &str,
-    item_count: u32,
-) {
-    let _ = app.emit(
-        event_name::TWIN_STUDIO_COMPLETE,
-        TwinStudioCompletePayload {
-            batch_id: batch_id.to_string(),
-            status: status.to_string(),
-            phase: phase.to_string(),
-            item_count,
-        },
-    );
-}
-
-/// Hard caps so a runaway request can't spawn an unbounded batch of CLI calls.
-const STUDIO_QUESTION_MAX: u32 = 12;
-const STUDIO_ANSWER_MAX: usize = 24;
-
-/// Build the questions-generation prompt for the Studio batch. Proper
-/// question-shaped instructions (no longer wrapped inside a bio prompt).
-fn build_questions_prompt(
-    profile: &TwinProfile,
-    facts: &[TwinDistilledFact],
-    topic: &str,
-    directions: Option<&str>,
-    count: u32,
-) -> String {
-    let role_part = profile
-        .role
-        .as_ref()
-        .map(|r| r.trim())
-        .filter(|s| !s.is_empty())
-        .map(|r| format!(", role: {r}"))
-        .unwrap_or_default();
-    let bio_part = profile
-        .bio
-        .as_ref()
-        .map(|b| b.trim())
-        .filter(|s| !s.is_empty())
-        .map(|b| format!(" Bio: {b}."))
-        .unwrap_or_default();
-    let grounding = if facts.is_empty() {
-        String::new()
-    } else {
-        let lines = facts
-            .iter()
-            .map(|f| format!("- {}", f.content.trim()))
-            .collect::<Vec<_>>()
-            .join("\n");
-        format!("\n\nAlready known about them (do NOT re-ask these — build on or around them):\n{lines}")
-    };
-    let directions_block = directions
-        .map(|d| d.trim())
-        .filter(|s| !s.is_empty())
-        .map(|d| format!("\n\nThe user's directions for these questions (follow them): {d}"))
-        .unwrap_or_default();
-    format!(
-        "You are interviewing \"{name}\"{role_part} to build a faithful digital twin of them.{bio_part}\n\nTopic: {topic}{grounding}{directions_block}\n\nGenerate exactly {count} interview questions. Each question must:\n- Be specific and conversational, not generic\n- Draw out their unique perspective, voice, opinions, and concrete stories\n- Build on what's already known — never duplicate it\n\nOutput ONLY the questions, one per line, numbered 1-{count}. No preamble, no commentary.",
-        name = profile.name,
-    )
-}
-
-/// Parse the CLI's numbered question list into clean question strings.
-fn parse_questions(raw: &str, max: usize) -> Vec<String> {
-    raw.lines()
-        .map(|line| {
-            let t = line.trim();
-            let bytes = t.as_bytes();
-            let mut i = 0;
-            while i < bytes.len() && bytes[i].is_ascii_digit() {
-                i += 1;
-            }
-            if i > 0 && i < bytes.len() && (bytes[i] == b'.' || bytes[i] == b')') {
-                t[i + 1..].trim().to_string()
-            } else {
-                t.trim_start_matches(['-', '*', '•']).trim().to_string()
-            }
-        })
-        .filter(|l| l.len() > 10)
-        .take(max)
-        .collect()
-}
-
-/// Start a background job that generates a batch of interview questions.
-/// Returns the `batch_id` immediately; progress arrives via TWIN_STUDIO_PROGRESS
-/// and the final set via TWIN_STUDIO_COMPLETE (+ get_batch).
-#[tauri::command]
-pub async fn twin_studio_generate_questions(
-    state: State<'_, Arc<AppState>>,
-    app: AppHandle,
-    twin_id: String,
-    topic: String,
-    directions: Option<String>,
-    count: Option<u32>,
-) -> Result<String, AppError> {
-    require_auth(&state).await?;
-
-    let profile = repo::get_profile_by_id(&state.db, &twin_id)?;
-    let facts = repo::top_distilled_facts_for_recall(
-        &state.db,
-        &twin_id,
-        None,
-        SIMULATE_ANSWER_FACTS_LIMIT,
-    )?;
-    let count = count.unwrap_or(8).clamp(1, STUDIO_QUESTION_MAX);
-
-    let batch_id = uuid::Uuid::new_v4().to_string();
-    let cancel_token = CancellationToken::new();
-    TWIN_STUDIO_JOBS.insert_running(
-        batch_id.clone(),
-        cancel_token.clone(),
-        TwinStudioExtra {
-            phase: "questions".into(),
-            completed: 0,
-            total: count,
-            items: Vec::new(),
-        },
-    )?;
-    TWIN_STUDIO_JOBS.set_status(&app, &batch_id, "running", None);
-    emit_studio_progress(&app, &batch_id, "questions", 0, count);
-
-    let effective = merge_directions(
-        profile.training_directives.as_deref(),
-        directions.as_deref(),
-    );
-    let prompt_text = build_questions_prompt(&profile, &facts, &topic, effective.as_deref(), count);
-    let app_handle = app.clone();
-    let batch_for_task = batch_id.clone();
-    let twin_name = profile.name.clone();
-
-    let pool = state.db.clone();
-    tokio::spawn(async move {
-        let result = tokio::select! {
-            _ = cancel_token.cancelled() => Err(AppError::Internal("Cancelled by user".into())),
-            res = spawn_claude_logged(&pool, TwinCall::legacy("studio_questions"), prompt_text) => res,
-        };
-        match result {
-            Ok(raw) => {
-                let items: Vec<TwinStudioItem> = parse_questions(&raw, count as usize)
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, q)| TwinStudioItem {
-                        id: format!("{batch_for_task}-q{i}"),
-                        question: q,
-                        answer: None,
-                        kb_grounded: false,
-                    })
-                    .collect();
-                let n = items.len() as u32;
-                TWIN_STUDIO_JOBS.update_extra(&batch_for_task, |e| {
-                    e.completed = n;
-                    e.total = n;
-                    e.items = items;
-                });
-                TWIN_STUDIO_JOBS.set_status(&app_handle, &batch_for_task, "completed", None);
-                emit_studio_progress(&app_handle, &batch_for_task, "questions", n, n);
-                emit_studio_complete(&app_handle, &batch_for_task, "completed", "questions", n);
-                crate::notifications::send(
-                    &app_handle,
-                    "Training questions ready",
-                    &format!(
-                        "{twin_name}: {n} questions drafted — review them in the Training Studio."
-                    ),
-                );
-            }
-            Err(e) => {
-                let msg = format!("{e}");
-                TWIN_STUDIO_JOBS.set_status(
-                    &app_handle,
-                    &batch_for_task,
-                    "failed",
-                    Some(msg.clone()),
-                );
-                emit_studio_complete(&app_handle, &batch_for_task, "failed", "questions", 0);
-                if !msg.contains("Cancelled") {
-                    crate::notifications::send(
-                        &app_handle,
-                        "Training questions failed",
-                        &format!("{twin_name}: {msg}"),
-                    );
-                }
-            }
-        }
-    });
-
-    Ok(batch_id)
-}
-
-/// Start a background job that drafts an answer (as the twin) for each seed
-/// question. This is the long-running pass — N sequential CLI calls — so it is
-/// the one that most benefits from running in the background with a completion
-/// notification.
-#[tauri::command]
-pub async fn twin_studio_generate_answers(
-    state: State<'_, Arc<AppState>>,
-    app: AppHandle,
-    twin_id: String,
-    items: Vec<TwinStudioSeed>,
-    directions: Option<String>,
-) -> Result<String, AppError> {
-    require_auth(&state).await?;
-
-    if items.is_empty() {
-        return Err(AppError::Validation(
-            "twin_studio_generate_answers: no questions provided".into(),
-        ));
-    }
-    let items: Vec<TwinStudioSeed> = items.into_iter().take(STUDIO_ANSWER_MAX).collect();
-    let total = items.len() as u32;
-
-    let profile = repo::get_profile_by_id(&state.db, &twin_id)?;
-    let input = TwinPromptInput::from_profile(&state.db, &profile, DEFAULT_CHANNEL)?;
-
-    let batch_id = uuid::Uuid::new_v4().to_string();
-    let cancel_token = CancellationToken::new();
-    TWIN_STUDIO_JOBS.insert_running(
-        batch_id.clone(),
-        cancel_token.clone(),
-        TwinStudioExtra {
-            phase: "answers".into(),
-            completed: 0,
-            total,
-            items: Vec::new(),
-        },
-    )?;
-    TWIN_STUDIO_JOBS.set_status(&app, &batch_id, "running", None);
-    emit_studio_progress(&app, &batch_id, "answers", 0, total);
-
-    let app_handle = app.clone();
-    let batch_for_task = batch_id.clone();
-    let twin_name = profile.name.clone();
-    // The twin's standing directions ride in the core; only the call's own
-    // directions are added per answer.
-    let directions_owned = directions;
-    // The Studio batch runs in a detached task, so we hold an owned handle to the
-    // AppState rather than the borrowed Tauri `State`; this is what lets each
-    // answer retrieve from the twin's bound KB via the shared `twin_kb_block`.
-    let app_state = Arc::clone(state.inner());
-
-    tokio::spawn(async move {
-        let mut completed: u32 = 0;
-        let mut cancelled = false;
-        for seed in &items {
-            if cancel_token.is_cancelled() {
-                cancelled = true;
-                break;
-            }
-            // Ground each batch answer on the twin's bound KB using the SAME
-            // retrieval helper the interactive `twin_simulate_answer` /
-            // `twin_draft_reply` paths use — one retrieval per question. Returns
-            // an empty block (→ byte-identical prior prompt) when the twin is
-            // unbound, ml is off, or the question has no near chunk, so the
-            // clean-skip contract is preserved. `kb_grounded` records provenance:
-            // whether the twin's own brain informed this specific answer.
-            let kb_block = twin_kb_block(&app_state, &profile, &seed.question).await;
-            let kb_grounded = !kb_block.is_empty();
-            let prompt = build_answer_prompt(
-                &input,
-                &seed.question,
-                directions_owned.as_deref(),
-                &kb_block,
-            );
-            let answer = tokio::select! {
-                _ = cancel_token.cancelled() => { cancelled = true; break; }
-                res = spawn_claude_logged(&app_state.db, TwinCall::legacy("studio_answers"), prompt) => res.ok(),
-            };
-            let item = TwinStudioItem {
-                id: seed.id.clone(),
-                question: seed.question.clone(),
-                answer: answer.map(|a| a.trim().trim_matches('"').trim().to_string()),
-                kb_grounded,
-            };
-            completed += 1;
-            TWIN_STUDIO_JOBS.update_extra(&batch_for_task, |e| {
-                e.completed = completed;
-                e.items.push(item);
-            });
-            emit_studio_progress(&app_handle, &batch_for_task, "answers", completed, total);
-        }
-
-        let status = if cancelled { "failed" } else { "completed" };
-        TWIN_STUDIO_JOBS.set_status(
-            &app_handle,
-            &batch_for_task,
-            status,
-            cancelled.then(|| "Cancelled by user".to_string()),
-        );
-        emit_studio_complete(&app_handle, &batch_for_task, status, "answers", completed);
-        if !cancelled {
-            crate::notifications::send(
-                &app_handle,
-                "Twin drafts ready",
-                &format!("{twin_name}: {completed} answers drafted — review & edit them in the Training Studio."),
-            );
-        }
-    });
-
-    Ok(batch_id)
-}
-
-/// Fetch the current state of a Studio batch (status + accumulated items).
-#[tauri::command]
-pub fn twin_studio_get_batch(
-    state: State<'_, Arc<AppState>>,
-    batch_id: String,
-) -> Result<Option<TwinStudioBatch>, AppError> {
-    require_auth_sync(&state)?;
-    Ok(
-        TWIN_STUDIO_JOBS.get_snapshot_with(&batch_id, |id, job| TwinStudioBatch {
-            batch_id: id.to_string(),
-            status: if job.status.is_empty() {
-                "idle".into()
-            } else {
-                job.status.clone()
-            },
-            phase: job.extra.phase.clone(),
-            completed: job.extra.completed,
-            total: job.extra.total,
-            items: job.extra.items.clone(),
-            error: job.error.clone(),
-        }),
-    )
-}
-
-/// Cancel a running Studio batch.
-#[tauri::command]
-pub fn twin_studio_cancel(
-    state: State<'_, Arc<AppState>>,
-    app: AppHandle,
-    batch_id: String,
-) -> Result<(), AppError> {
-    require_auth_sync(&state)?;
-    TWIN_STUDIO_JOBS.cancel(&app, &batch_id)
 }
 
 // ============================================================================
@@ -2810,7 +2284,14 @@ mod kb_grounding_tests {
     use super::*;
 
     fn test_input() -> TwinPromptInput {
-        TwinPromptInput::from_rows(&test_profile(), &[], &[], &[], &[], DEFAULT_CHANNEL)
+        TwinPromptInput::from_rows(
+            &test_profile(),
+            &[],
+            &[],
+            &[],
+            &[],
+            crate::engine::twin_prompt::DEFAULT_CHANNEL,
+        )
     }
 
     fn test_profile() -> TwinProfile {
@@ -2872,20 +2353,13 @@ mod kb_grounding_tests {
     }
 
     #[test]
-    fn bound_kb_fact_reaches_both_generation_prompts() {
+    fn bound_kb_fact_reaches_the_draft_reply_prompt() {
         let input = test_input();
         let kb_block = format_kb_grounding(&[(
             "Kazimi ships Rust desktop apps with Tauri.".into(),
             Some("stack.md".into()),
         )])
         .unwrap();
-
-        let answer = build_answer_prompt(&input, "What do you build?", None, &kb_block);
-        assert!(
-            answer.contains("Kazimi ships Rust desktop apps"),
-            "bound-KB fact must reach the simulate-answer prompt"
-        );
-        assert!(answer.contains("stack.md"), "provenance reaches the prompt");
 
         let reply = build_reply_prompt(
             &input,
@@ -2901,6 +2375,7 @@ mod kb_grounding_tests {
             reply.contains("Kazimi ships Rust desktop apps"),
             "bound-KB fact must reach the draft-reply prompt"
         );
+        assert!(reply.contains("stack.md"), "provenance reaches the prompt");
     }
 
     #[test]
@@ -2943,49 +2418,8 @@ mod kb_grounding_tests {
     fn empty_kb_block_yields_prior_prompt_shape() {
         // Unbound / clean-miss path passes an empty block: the prompt must be
         // byte-identical to what it was before D3 (no dangling KB header).
-        let with = build_answer_prompt(&test_input(), "q", None, "");
+        let with = build_reply_prompt(&test_input(), &[], &[], "email", None, Some("q"), None, "");
         assert!(!with.contains("From your knowledge base"));
-    }
-
-    /// Studio batch grounding: the batch answer loop builds each per-question
-    /// prompt with `build_answer_prompt(.., &twin_kb_block(..))` and derives
-    /// `kb_grounded = !kb_block.is_empty()`. The CLI (`spawn_claude_logged`)
-    /// is the opaque boundary, so this pins the last observable seam before it —
-    /// a seeded KB fact reaches the exact prompt handed to the CLI, and the
-    /// provenance flag records that the bound brain informed the answer.
-    #[test]
-    fn studio_batch_answer_grounds_on_bound_kb_fact() {
-        let input = test_input();
-        // Mock the retrieval boundary: a seeded KB fact rendered into the block
-        // `twin_kb_block` would return for this question.
-        let kb_block = format_kb_grounding(&[(
-            "Kazimi runs the release build with cargo tauri:build:stable.".into(),
-            Some("release.md".into()),
-        )])
-        .unwrap();
-
-        // Exact prompt-construction call the batch loop makes per seed question.
-        let question = "How do you cut a release?";
-        let prompt = build_answer_prompt(&input, question, None, &kb_block);
-        assert!(
-            prompt.contains("cargo tauri:build:stable"),
-            "seeded KB fact must reach the studio batch answer prompt (CLI boundary)"
-        );
-        assert!(
-            prompt.contains("release.md"),
-            "provenance reaches the prompt"
-        );
-
-        // Provenance flag the batch records on the resulting item.
-        let kb_grounded = !kb_block.is_empty();
-        assert!(kb_grounded, "a grounded answer is marked kb_grounded=true");
-
-        // Clean-skip: an unbound / ml-off / clean-miss question yields an empty
-        // block → byte-identical prior prompt and kb_grounded=false.
-        let empty = String::new();
-        let ungrounded = build_answer_prompt(&input, question, None, &empty);
-        assert!(!ungrounded.contains("From your knowledge base"));
-        assert!(empty.is_empty(), "empty block marks kb_grounded=false");
     }
 }
 
@@ -3577,17 +3011,6 @@ mod lane_prompt_tests {
     }
 
     #[test]
-    fn the_answer_lane_embeds_the_core_before_the_question() {
-        let pool = crate::db::init_test_db().unwrap();
-        let twin = fixture::seed_marek(&pool);
-        let input = TwinPromptInput::from_db(&pool, &twin, DEFAULT_CHANNEL).unwrap();
-        let prompt = build_answer_prompt(&input, "How do you handle a slipped deadline?", None, "");
-        assert!(prompt.starts_with(&compile_twin_core(&input)));
-        assert!(prompt.ends_with("Interview question:\nHow do you handle a slipped deadline?"));
-        golden("answer", &prompt, GOLDEN_ANSWER);
-    }
-
-    #[test]
     fn an_examples_only_tone_reaches_every_lane() {
         let pool = crate::db::init_test_db().unwrap();
         let profile = repo::create_profile(&pool, "Ada", None, None, None, None).expect("profile");
@@ -3619,13 +3042,7 @@ mod lane_prompt_tests {
             "",
             NONCE,
         );
-        let answer = build_answer_prompt(
-            &TwinPromptInput::from_db(&pool, &profile.id, DEFAULT_CHANNEL).unwrap(),
-            "q?",
-            None,
-            "",
-        );
-        for (lane, prompt) in [("reply", reply), ("page", page), ("answer", answer)] {
+        for (lane, prompt) in [("reply", reply), ("page", page)] {
             assert!(
                 prompt.contains("\n---\nsure, thursday works\n---"),
                 "{lane}"
@@ -3742,43 +3159,6 @@ source: untrusted page text from news.example.org
 <</page:earlier comments:0123456789abcdef>>
 
 You are writing the comment Marek Dvořák would post into the input labelled «Add a comment» on the page «Why compilers are slow» (news.example.org). Output ONLY the comment text: no preamble, no quotes, no sign-off unless Marek Dvořák would."#;
-
-    const GOLDEN_ANSWER: &str = r#"You are writing as Marek Dvořák, Engineering lead.
-Runs the desktop team, ships weekly, mentors two juniors. Writes short, direct messages and uses humour sparingly.
-Use masculine grammatical forms when Marek Dvořák refers to themselves.
-
-Marek Dvořák writes in Czech (cs) and English (en). Reply in the language of the message being answered unless told otherwise.
-
-Standing directions from Marek Dvořák, for every draft:
-Never promise a date I do not control. Answer the question asked first.
-
-How Marek Dvořák writes:
-Plain and direct. Leads with the answer, adds one reason, stops.
-Length: One or two sentences
-Messages Marek Dvořák actually wrote. Match their register, length and habits, but never copy them:
----
-shipping thursday unless QA finds something. will confirm by noon
----
-who's blocked and on what? let's take it to a thread, not the channel
----
-Do and don't:
-- No exclamation marks
-- Never open with a greeting in a reply thread
-
-What Marek Dvořák has confirmed about themselves. Stay consistent with it, and state nothing verifiable that neither this nor the material you are given supports:
-- Leads a team of five on the desktop app.
-- Prefers async updates over status meetings.
-- Ships the desktop app every week on Thursday.
-
-Write the way a thoughtful person types to someone they know: plain words, short sentences, contractions where they'd use them. Say the thing directly and stop. Keep praise, thanks and recaps of what was just said out of it, and don't group things in threes for rhythm.
-Leave out the words and constructions people now read as machine-written: "delve", "tapestry", "testament", "vibrant", "seamless", "leverage", "elevate", "unlock", "journey", "realm", "crucial", "navigate", "not just x, but y".
-Never open with filler that carries nothing, like "great", "awesome", "perfect", "love that", "love it", "nice", "got it", "thank you", "wonderful", "fantastic", "amazing", "absolutely", "that's great", "that's helpful", "that helps", "interesting", "excellent", "cool", "okay", "ok", "understood".
-Join clauses with commas and full stops rather than dashes.
-
-Marek Dvořák is answering an interview question to help build a faithful digital twin of themselves. Answer in the FIRST PERSON, in Marek Dvořák's own voice: concrete, personal and specific rather than generic. Draw on everything given here; where it doesn't cover something, answer plausibly and stay consistent, but never invent verifiable specifics (named dates, numbers, places, people) that aren't grounded here. Keep it to 2-5 sentences unless the voice above says otherwise. Output ONLY the answer prose: no preamble, no surrounding quotes, no "As Marek Dvořák, ..." framing.
-
-Interview question:
-How do you handle a slipped deadline?"#;
 }
 
 #[cfg(test)]

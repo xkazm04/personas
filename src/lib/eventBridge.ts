@@ -522,8 +522,8 @@ const registry: EventRegistration[] = [
   // -- Factory "Improve" background processes (deploy + context scan) ---------
   // The project-readiness matrix (Teams › Factory) fires golden-standard upgrades:
   // a Claude-Code deploy task (createTask→executeTask) or a context scan. Both
-  // dispatch detached on the Rust side, so — exactly like the Twin Studio and
-  // Obsidian Revitalize listeners below — their global activity-dock entry is
+  // dispatch detached on the Rust side, so — exactly like the
+  // Obsidian Revitalize listener below — their global activity-dock entry is
   // resolved (and a completion notification raised) HERE, NOT in the page that
   // started them, so the user can switch across modules and still learn when the
   // LLM finished. ProjectsLayer registers these under the `factory_deploy` /
@@ -1139,30 +1139,6 @@ const registry: EventRegistration[] = [
           });
         },
       );
-      return [unlisten];
-    },
-  },
-
-  // -- Twin Training Studio batch progress / completion ---------------------
-  // Registered globally so the sidebar progress dots (L1 plugins, L2 Twin,
-  // L3 Training) stay accurate while the user navigates away during a
-  // long-running batch. The OS notification on completion is fired
-  // authoritatively by the Rust side, so this only settles in-app state.
-  {
-    event: EventName.TWIN_STUDIO_PROGRESS,
-    setup: async () => {
-      const unlisten = await typedListen(EventName.TWIN_STUDIO_PROGRESS, (payload) => {
-        useSystemStore.getState().onStudioProgress(payload);
-      });
-      return [unlisten];
-    },
-  },
-  {
-    event: EventName.TWIN_STUDIO_COMPLETE,
-    setup: async () => {
-      const unlisten = await typedListen(EventName.TWIN_STUDIO_COMPLETE, (payload) => {
-        useSystemStore.getState().onStudioComplete(payload);
-      });
       return [unlisten];
     },
   },

@@ -54,8 +54,6 @@ SCHEMA_PROPOSAL_STATUS  # JOB-STREAM PAIR (credentials/schema_proposal.rs:37); s
 TEMPLATE_ADOPT_OUTPUT  # JOB-STREAM PAIR (design/template_adopt.rs:78); only reference is the CLI stream e2e fixture, which is a test
 TEMPLATE_ADOPT_STATUS  # JOB-STREAM PAIR (design/template_adopt.rs:77); only reference is the CLI stream e2e fixture, which is a test
 TEMPLATE_GENERATE_STATUS  # JOB-STREAM PAIR (design/template_adopt.rs:1327); the gallery listens to TEMPLATE_GENERATE_OUTPUT but never to the status half
-TWIN_STUDIO_OUTPUT  # JOB-STREAM PAIR (infrastructure/twin.rs:1334); the studio panel is driven by TWIN_STUDIO_PROGRESS / TWIN_STUDIO_COMPLETE
-TWIN_STUDIO_STATUS  # JOB-STREAM PAIR (infrastructure/twin.rs:1333); the studio panel is driven by TWIN_STUDIO_PROGRESS / TWIN_STUDIO_COMPLETE
 USE_CASE_SCAN_OUTPUT  # JOB-STREAM PAIR (infrastructure/use_case_scan.rs:42); no use-case-scan progress surface exists
 USE_CASE_SCAN_STATUS  # JOB-STREAM PAIR (infrastructure/use_case_scan.rs:41); no use-case-scan progress surface exists
 

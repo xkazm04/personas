@@ -37,7 +37,6 @@ export default function SidebarLevel1({
     sidebarSection,
     contextScanActive,
     contextScanComplete,
-    studioJobActive,
     obsidianRevitalizeRunning,
     obsidianRevitalizeJustCompleted,
   } = useSystemStore(
@@ -45,7 +44,6 @@ export default function SidebarLevel1({
       sidebarSection: s.sidebarSection,
       contextScanActive: s.contextScanActive,
       contextScanComplete: s.contextScanComplete,
-      studioJobActive: s.studioJobActive,
       obsidianRevitalizeRunning: s.obsidianRevitalizeRunning,
       obsidianRevitalizeJustCompleted: s.obsidianRevitalizeJustCompleted,
     }))
@@ -133,15 +131,6 @@ export default function SidebarLevel1({
       // Templates: no indicators — adoption creates a draft, visible via Agents
       plugins: [
         {
-          id: 'twin-studio-active',
-          priority: 2,
-          active: studioJobActive,
-          label: 'Twin training studio in progress',
-          variant: 'pulse',
-          color: 'bg-violet-500 border-violet-600/50',
-          pingColor: 'bg-violet-500/40',
-        },
-        {
           id: 'context-scan-active',
           priority: 5,
           active: contextScanActive,
@@ -183,7 +172,7 @@ export default function SidebarLevel1({
   }, [
     pendingReviewCount, unreadReportCount,
     contextScanActive, contextScanComplete, factoryRunning,
-    setContextScanComplete, studioJobActive,
+    setContextScanComplete,
     obsidianRevitalizeRunning, obsidianRevitalizeJustCompleted,
     clearObsidianRevitalizeCompletion,
     whatsNewUpdate, dismissWhatsNew, t, tx,
