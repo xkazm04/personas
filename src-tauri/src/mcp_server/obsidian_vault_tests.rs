@@ -168,17 +168,108 @@ fn a_quoted_title_round_trips_through_the_frontmatter() {
         .collect();
     assert!(leftovers.is_empty(), "temp file left in the vault");
 
-    // A second write of the same title replaces it atomically rather than
-    // leaving a truncated file.
+    // A second write of the same title with new content no longer replaces
+    // the first note (F1 mcp-vault-note-clobber): the first note keeps its
+    // bytes and the second lands beside it, at the path the tool reports.
     let res = call_tool(
         "obsidian_vault_write_note",
         &json!({ "title": title, "content": "second body" }),
         &pool,
     );
     assert!(!is_error(&res), "rewrite failed: {}", text(&res));
-    let body = std::fs::read_to_string(&full).expect("the note still exists");
-    assert!(body.contains("second body"));
-    assert!(!body.is_empty());
+    let first = std::fs::read_to_string(&full).expect("the note still exists");
+    assert!(first.contains("body text"), "the first note was replaced");
+    let second = std::fs::read_to_string(written_path(&vault, &res)).unwrap();
+    assert!(second.contains("second body"));
+
+    let _ = std::fs::remove_dir_all(&vault);
+    let _ = std::fs::remove_file(&db_path);
+}
+
+/// The vault-relative path a successful write reports, resolved on disk.
+fn written_path(vault: &Path, res: &serde_json::Value) -> PathBuf {
+    let rel = text(res)
+        .strip_prefix("Wrote note to ")
+        .unwrap_or_else(|| panic!("unexpected result: {}", text(res)))
+        .to_string();
+    vault.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR))
+}
+
+fn write(pool: &McpDbPool, title: &str, content: &str) -> serde_json::Value {
+    let res = call_tool(
+        "obsidian_vault_write_note",
+        &json!({ "title": title, "content": content }),
+        pool,
+    );
+    assert!(!is_error(&res), "write failed: {}", text(&res));
+    res
+}
+
+/// F1: "Plan: Q4" and "Plan Q4" slug to the same filename. The second write
+/// used to replace the first; the vault has no undo, so both must survive.
+#[test]
+fn titles_that_slug_alike_do_not_clobber_each_other() {
+    let vault = unique("obs_mcp_vault_collide");
+    std::fs::create_dir_all(&vault).unwrap();
+    let (db_path, pool) = setup_db(&vault, true);
+
+    let a = write(&pool, "Plan: Q4", "first plan body");
+    let b = write(&pool, "Plan Q4", "second plan body");
+
+    let pa = written_path(&vault, &a);
+    let pb = written_path(&vault, &b);
+    assert_ne!(pa, pb, "both notes were reported at the same path");
+    assert!(pb.ends_with("plan-q4-2.md"), "got {}", pb.display());
+    assert!(std::fs::read_to_string(&pa)
+        .unwrap()
+        .contains("first plan body"));
+    assert!(std::fs::read_to_string(&pb)
+        .unwrap()
+        .contains("second plan body"));
+
+    let _ = std::fs::remove_dir_all(&vault);
+    let _ = std::fs::remove_file(&db_path);
+}
+
+/// F1: a file at the target path that the tool did not write (the operator's
+/// own note, no `type: athena_note` frontmatter) is never replaced.
+#[test]
+fn an_operator_note_at_the_target_path_is_never_replaced() {
+    let vault = unique("obs_mcp_vault_operator");
+    std::fs::create_dir_all(vault.join("Athena")).unwrap();
+    let mine = vault.join("Athena").join("weekly-review.md");
+    let original = "# Weekly review\n\nHand-written by the operator.\n";
+    std::fs::write(&mine, original).unwrap();
+    let (db_path, pool) = setup_db(&vault, true);
+
+    let res = write(&pool, "Weekly Review", "agent analysis");
+
+    assert_eq!(std::fs::read_to_string(&mine).unwrap(), original);
+    let p = written_path(&vault, &res);
+    assert_ne!(p, mine);
+    assert!(std::fs::read_to_string(&p)
+        .unwrap()
+        .contains("agent analysis"));
+
+    let _ = std::fs::remove_dir_all(&vault);
+    let _ = std::fs::remove_file(&db_path);
+}
+
+/// F1: re-sending the identical title and content is idempotent - no `-2`.
+#[test]
+fn an_identical_rewrite_is_idempotent() {
+    let vault = unique("obs_mcp_vault_idem");
+    std::fs::create_dir_all(&vault).unwrap();
+    let (db_path, pool) = setup_db(&vault, true);
+
+    let a = write(&pool, "Same Note", "same body");
+    let b = write(&pool, "Same Note", "same body");
+    assert_eq!(written_path(&vault, &a), written_path(&vault, &b));
+    let names: Vec<String> = std::fs::read_dir(vault.join("Athena"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, vec!["same-note.md".to_string()], "got {names:?}");
 
     let _ = std::fs::remove_dir_all(&vault);
     let _ = std::fs::remove_file(&db_path);

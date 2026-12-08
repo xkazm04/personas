@@ -1093,7 +1093,7 @@ pub fn list_tools(_pool: &McpDbPool) -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "title": { "type": "string", "description": "Note title (becomes the filename)" },
+                    "title": { "type": "string", "description": "Note title (becomes the filename). An existing note is never replaced: if the filename is taken by different content the note is saved as <name>-2.md, <name>-3.md, ...; the result names the path actually written. Re-sending the same title and content is a no-op." },
                     "content": { "type": "string", "description": "Markdown body" }
                 },
                 "required": ["title", "content"]
@@ -1493,11 +1493,8 @@ fn handle_obsidian_vault_write_note(args: &Value, pool: &McpDbPool) -> Result<St
     if slug.is_empty() {
         return Err("title produced an empty filename".into());
     }
-    let rel = format!("{athena_folder}/{slug}.md");
-    let full = Path::new(&vault_path).join(&rel);
-    if let Some(parent) = full.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("create dir: {e}"))?;
-    }
+    let folder = Path::new(&vault_path).join(&athena_folder);
+    std::fs::create_dir_all(&folder).map_err(|e| format!("create dir: {e}"))?;
     // Frontmatter is emitted with the SAME escaper the Brain's own vault
     // writers use: replacing `"` with `'` silently rewrote the operator's
     // title (`Acme "Pro"` came back as `Acme 'Pro'`), and a title carrying a
@@ -1507,12 +1504,74 @@ fn handle_obsidian_vault_write_note(args: &Value, pool: &McpDbPool) -> Result<St
         crate::commands::obsidian_brain::markdown::yaml_quote(title),
         content,
     );
-    // Temp-file + rename, not a truncating write: a kill mid-write used to
-    // leave a zero-byte note in the operator's vault, and a vault has no undo.
-    // The destination now holds either the old bytes or all the new ones.
-    crate::commands::obsidian_brain::atomic_write(&full, body.as_bytes())
-        .map_err(|e| format!("write {}: {e}", full.display()))?;
-    Ok(format!("Wrote note to {rel}"))
+    // Never replace a file that is already there. The vault has no undo, and
+    // `slugify` folds "Plan: Q4" and "Plan Q4" (and a note the operator edited
+    // by hand) onto one filename, so the old write-over-whatever silently
+    // destroyed the earlier note. Walk `<slug>.md`, `<slug>-2.md`, ... and
+    // take the first free name; a candidate that already holds these exact
+    // bytes means this note was written before, so the call is idempotent.
+    for n in 1..=MAX_NOTE_SUFFIX {
+        let name = if n == 1 {
+            format!("{slug}.md")
+        } else {
+            format!("{slug}-{n}.md")
+        };
+        let rel = format!("{athena_folder}/{name}");
+        let full = folder.join(&name);
+        match std::fs::read(&full) {
+            Ok(existing) if existing == body.as_bytes() => {
+                return Ok(format!("Wrote note to {rel}"));
+            }
+            Ok(_) => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            // Something is at this path that we cannot read (a directory, a
+            // locked or unreadable file): it is not ours to judge, step past.
+            Err(_) => continue,
+        }
+        match write_note_if_absent(&full, body.as_bytes()) {
+            Ok(true) => return Ok(format!("Wrote note to {rel}")),
+            // Lost a race: another writer created this name since we looked.
+            Ok(false) => continue,
+            Err(e) => return Err(format!("write {}: {e}", full.display())),
+        }
+    }
+    Err(format!(
+        "no free filename for \"{slug}\" after {MAX_NOTE_SUFFIX} attempts; nothing was written"
+    ))
+}
+
+/// Upper bound on `<slug>-N.md` candidates before the write gives up.
+const MAX_NOTE_SUFFIX: u32 = 1000;
+
+/// Write `bytes` to `path` only if nothing exists there, and never leave a
+/// partial note: the bytes go to a hidden temp file first, which is then
+/// hard-linked into place (`hard_link` refuses an existing destination, so a
+/// file created between our probe and this call is never replaced).
+/// Returns `Ok(false)` when the destination is taken.
+fn write_note_if_absent(path: &Path, bytes: &[u8]) -> std::io::Result<bool> {
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("note");
+    let tmp = path.with_file_name(format!(".{file_name}.{}.tmp", uuid::Uuid::new_v4()));
+    std::fs::write(&tmp, bytes)?;
+    let placed = match std::fs::hard_link(&tmp, path) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        // A filesystem without hard links: fall back to a probe + rename.
+        // The probe-to-rename window is the only place a racing writer could
+        // still lose its file, and it is a few microseconds wide.
+        Err(_) => {
+            if path.exists() {
+                Ok(false)
+            } else {
+                std::fs::rename(&tmp, path).map(|()| true)
+            }
+        }
+    };
+    if tmp.exists() {
+        if let Err(e) = std::fs::remove_file(&tmp) {
+            tracing::warn!(path = %tmp.display(), error = %e, "obsidian note temp file left behind");
+        }
+    }
+    placed
 }
 
 /// Lowercase, hyphenate non-alphanumerics, collapse repeats. Filesystem-safe.
