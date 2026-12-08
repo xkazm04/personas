@@ -13,6 +13,10 @@ use personas_core::error::AppError;
 
 // -- Pending trigger fires (the `approval` unattended-mode hold, UAT P5) ------
 
+/// The columns `row_to_pending_fire` reads, named next to the mapping.
+const PENDING_FIRE_COLUMNS: &str =
+    "id, trigger_id, persona_id, event_type, payload, use_case_id, status, created_at, resolved_at";
+
 fn row_to_pending_fire(row: &rusqlite::Row) -> rusqlite::Result<crate::models::PendingTriggerFire> {
     Ok(crate::models::PendingTriggerFire {
         id: row.get("id")?,
@@ -144,7 +148,7 @@ fn get_pending_fire_in(
     id: &str,
 ) -> Result<crate::models::PendingTriggerFire, AppError> {
     conn.query_row(
-        "SELECT * FROM pending_trigger_fires WHERE id = ?1",
+        &format!("SELECT {PENDING_FIRE_COLUMNS} FROM pending_trigger_fires WHERE id = ?1"),
         params![id],
         row_to_pending_fire,
     )

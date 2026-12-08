@@ -6,6 +6,10 @@ use crate::DbPool;
 use crate::PoolExt;
 use personas_core::error::AppError;
 
+/// The columns `row_to_knowledge` reads, named so the projection and the
+/// mapping live together and an added column cannot shift a read.
+const KNOWLEDGE_COLUMNS: &str = "id, persona_id, use_case_id, knowledge_type, pattern_key,     pattern_data, success_count, failure_count, avg_cost_usd, avg_duration_ms, confidence,     last_execution_id, created_at, updated_at, scope_type, scope_id, annotation_text,     annotation_source, is_verified";
+
 fn row_to_knowledge(row: &Row) -> rusqlite::Result<ExecutionKnowledge> {
     Ok(ExecutionKnowledge {
         id: row.get("id")?,
@@ -481,8 +485,8 @@ pub fn get_injection_guidance(
             let cutoff = (chrono::Utc::now()
                 - chrono::Duration::days(FAILURE_PATTERN_RECENCY_DAYS))
             .to_rfc3339();
-            let mut stmt = conn.prepare(
-                "SELECT * FROM execution_knowledge
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {KNOWLEDGE_COLUMNS} FROM execution_knowledge
              WHERE persona_id = ?1
                AND (use_case_id IS NULL OR use_case_id = ?2)
                AND knowledge_type = 'failure_pattern'
@@ -490,7 +494,7 @@ pub fn get_injection_guidance(
                AND updated_at >= ?4
              ORDER BY failure_count DESC, updated_at DESC
              LIMIT ?5",
-            )?;
+            ))?;
             let failures = stmt
                 .query_map(
                     params![
