@@ -1819,6 +1819,65 @@ pub fn clear_webhook_request_logs(
     webhook_log_repo::delete_by_trigger(&state.db, &trigger_id)
 }
 
+/// Undo `process_webhook`'s wrap of a non-JSON body (`{"raw": "<text>"}`) so a
+/// replay sends the text the sender sent. Re-posting either form publishes the
+/// same payload (the receiver wraps the text again), so a genuine JSON body that
+/// happens to be `{"raw": "..."}` is not harmed by the unwrap.
+fn replay_body_from_event_payload(payload: &str) -> String {
+    if let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(payload) {
+        if map.len() == 1 {
+            if let Some(serde_json::Value::String(raw)) = map.get("raw") {
+                if serde_json::from_str::<serde_json::Value>(raw).is_err() {
+                    return raw.clone();
+                }
+            }
+        }
+    }
+    payload.to_string()
+}
+
+/// The body a logged webhook request carried, read back from the encrypted
+/// `persona_events` row it published. The request log itself only holds a
+/// redaction marker (`engine/webhook.rs` `handle_webhook`), so this is the one
+/// honest source. `Ok(None)` means the original body was empty.
+///
+/// A row with no `event_id` was rejected before publish, so its body was never
+/// retained: that is a typed refusal, never a replay of the marker.
+fn recover_logged_webhook_body(
+    pool: &crate::db::DbPool,
+    log_entry: &WebhookRequestLog,
+) -> Result<Option<String>, AppError> {
+    let Some(event_id) = log_entry.event_id.as_deref() else {
+        return Err(AppError::Validation(
+            "This request was not accepted, so its body was never kept and it cannot be replayed."
+                .into(),
+        ));
+    };
+    let event = event_repo::get_by_id(pool, event_id).map_err(|e| match e {
+        AppError::NotFound(_) => AppError::NotFound(format!(
+            "The event {event_id} this request published has been removed, so its body is no longer available to replay."
+        )),
+        other => other,
+    })?;
+    if event.source_type != "webhook" || event.source_id.as_deref() != Some(&log_entry.trigger_id) {
+        return Err(AppError::Validation(format!(
+            "Event {event_id} was not published by this webhook trigger; refusing to replay it."
+        )));
+    }
+    match (event.payload, log_entry.body.as_deref()) {
+        (Some(payload), _) => Ok(Some(replay_body_from_event_payload(&payload))),
+        // The request carried no body, so the event has no payload either.
+        (None, None) => Ok(None),
+        (None, Some(_)) => Err(AppError::Validation(format!(
+            "The body of event {event_id} could not be read back{}; refusing to replay it.",
+            event
+                .error_message
+                .map(|m| format!(" ({m})"))
+                .unwrap_or_default()
+        ))),
+    }
+}
+
 /// Replay a previously captured webhook request by re-posting its payload to the webhook endpoint.
 #[tauri::command]
 pub async fn replay_webhook_request(
@@ -1836,7 +1895,9 @@ pub async fn replay_webhook_request(
         _ => None,
     };
 
-    let body_bytes = log_entry.body.unwrap_or_default();
+    // The log column holds a redaction marker, never the body: read the real
+    // body back from the event this request published, or refuse.
+    let body_bytes = recover_logged_webhook_body(&state.db, &log_entry)?.unwrap_or_default();
     let url = format!(
         "{}/webhook/{}",
         local_webhook_base_url(),
@@ -1893,47 +1954,69 @@ pub fn webhook_request_to_curl(
 ) -> Result<String, AppError> {
     require_auth_sync(&state)?;
     let log_entry = webhook_log_repo::get_by_id(&state.db, &log_id)?;
-
+    // Same source as Replay: the body the event carried, never the log's
+    // redaction marker. A rejected row refuses here exactly as Replay does.
+    let body = recover_logged_webhook_body(&state.db, &log_entry)?;
     let url = format!(
         "{}/webhook/{}",
         local_webhook_base_url(),
         log_entry.trigger_id
     );
-    let mut parts = vec![format!("curl -X {} '{}'", log_entry.method, url)];
+    Ok(build_logged_request_curl(
+        &log_entry.method,
+        &url,
+        log_entry.headers.as_deref(),
+        body.as_deref().unwrap_or_default(),
+    ))
+}
 
-    // Add headers (skip content-length and host as curl handles them)
-    if let Some(ref headers_json) = log_entry.headers {
+/// The cURL script for a logged request: the recovered body, re-signed from a
+/// `SECRET` shell variable (the stored secret is never read back into the
+/// clipboard), in the shape `webhookCurlSample.ts` `buildSignedCurlSample` uses.
+/// Logged headers whose value was redacted (`webhook_ingest::headers_for_log`:
+/// signatures, tokens, auth, cookies) are dropped; they could not authenticate
+/// anyway and the fresh signature replaces them.
+fn build_logged_request_curl(
+    method: &str,
+    url: &str,
+    headers_json: Option<&str>,
+    body: &str,
+) -> String {
+    fn sq(s: &str) -> String {
+        s.replace('\'', "'\\''")
+    }
+    let mut lines = vec![
+        "# Replace the placeholder with the secret shown once when this trigger was created."
+            .to_string(),
+        "SECRET='<your webhook secret>'".to_string(),
+        format!("BODY='{}'", sq(body)),
+        "SIG=$(printf '%s' \"$BODY\" | openssl dgst -sha256 -hmac \"$SECRET\" | sed 's/^.* //')"
+            .to_string(),
+    ];
+    let mut parts = vec![format!("curl -X {} '{}'", sq(method), sq(url))];
+    parts.push("  -H 'Content-Type: application/json'".to_string());
+    parts.push("  -H \"x-hub-signature-256: sha256=$SIG\"".to_string());
+    if let Some(headers_json) = headers_json {
         if let Ok(headers) =
             serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(headers_json)
         {
             for (key, value) in &headers {
                 let k = key.to_lowercase();
-                if k == "content-length" || k == "host" {
+                if k == "content-length" || k == "host" || k == "content-type" {
                     continue;
                 }
                 if let Some(v) = value.as_str() {
-                    // Escape single quotes in header key/value for shell safety
-                    // (same treatment as the body below — header values are
-                    // logged inbound webhook data and may contain arbitrary
-                    // characters, including `'`).
-                    let key_escaped = key.replace('\'', "'\\''");
-                    let v_escaped = v.replace('\'', "'\\''");
-                    parts.push(format!("  -H '{key_escaped}: {v_escaped}'"));
+                    if v == personas_engine::webhook_ingest::REDACTED_HEADER_VALUE {
+                        continue;
+                    }
+                    parts.push(format!("  -H '{}: {}'", sq(key), sq(v)));
                 }
             }
         }
     }
-
-    // Add body
-    if let Some(ref body) = log_entry.body {
-        if !body.is_empty() {
-            // Escape single quotes in body for shell safety
-            let escaped = body.replace('\'', "'\\''");
-            parts.push(format!("  -d '{}'", escaped));
-        }
-    }
-
-    Ok(parts.join(" \\\n"))
+    parts.push("  -d \"$BODY\"".to_string());
+    lines.push(parts.join(" \\\n"));
+    lines.join("\n")
 }
 
 // =============================================================================
@@ -2054,4 +2137,150 @@ pub fn get_composite_partial_match(
 ) -> Result<Option<crate::engine::composite::PartialMatchResult>, AppError> {
     require_auth_sync(&state)?;
     Ok(state.composite_state.get_partial_match_for(&trigger_id))
+}
+
+#[cfg(test)]
+mod webhook_replay_tests {
+    use super::*;
+    use crate::db::init_test_db;
+    use crate::db::models::webhook_log::CreateWebhookRequestLogInput;
+
+    const MARKER: &str = "[redacted: see encrypted persona_event payload]";
+
+    fn seed_trigger(pool: &crate::db::DbPool) -> Result<(), AppError> {
+        let conn = pool.get()?;
+        conn.execute(
+            "INSERT INTO personas (id, name, system_prompt, created_at, updated_at)
+             VALUES ('p1', 'P', 'sp', datetime('now'), datetime('now'))",
+            [],
+        )?;
+        conn.execute(
+            "INSERT INTO persona_triggers (id, persona_id, trigger_type, config, enabled, created_at, updated_at)
+             VALUES ('t1', 'p1', 'webhook', '{}', 1, datetime('now'), datetime('now'))",
+            [],
+        )?;
+        Ok(())
+    }
+
+    /// What `handle_webhook` writes: the marker in `body`, the event id when accepted.
+    fn log_row(
+        pool: &crate::db::DbPool,
+        body: Option<&str>,
+        event_id: Option<String>,
+    ) -> Result<WebhookRequestLog, AppError> {
+        webhook_log_repo::create(
+            pool,
+            CreateWebhookRequestLogInput {
+                trigger_id: "t1".into(),
+                method: "POST".into(),
+                headers: Some(
+                    r#"{"content-type":"application/json","x-hub-signature-256":"[redacted]","x-github-event":"push"}"#
+                        .into(),
+                ),
+                body: body.map(|_| MARKER.to_string()),
+                status_code: if event_id.is_some() { 200 } else { 401 },
+                response_body: None,
+                event_id,
+                error_message: None,
+            },
+        )
+    }
+
+    fn publish_webhook_event(
+        pool: &crate::db::DbPool,
+        payload: Option<&str>,
+    ) -> Result<String, AppError> {
+        Ok(event_repo::publish(
+            pool,
+            CreatePersonaEventInput {
+                event_type: "webhook_received".into(),
+                source_type: "webhook".into(),
+                source_id: Some("t1".into()),
+                target_persona_id: Some("p1".into()),
+                project_id: None,
+                payload: payload.map(str::to_string),
+                use_case_id: None,
+            },
+        )?
+        .id)
+    }
+
+    #[test]
+    fn replay_body_is_the_published_payload_not_the_marker() -> Result<(), AppError> {
+        let pool = init_test_db()?;
+        seed_trigger(&pool)?;
+        let event_id = publish_webhook_event(&pool, Some(r#"{"a":1}"#))?;
+        let log = log_row(&pool, Some(r#"{"a":1}"#), Some(event_id))?;
+        assert_eq!(log.body.as_deref(), Some(MARKER), "fixture logs the marker");
+
+        let body = recover_logged_webhook_body(&pool, &log)?;
+        assert_eq!(body.as_deref(), Some(r#"{"a":1}"#));
+        assert!(!body.unwrap_or_default().contains("redacted"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_rejected_row_refuses_instead_of_replaying_the_marker() -> Result<(), AppError> {
+        let pool = init_test_db()?;
+        seed_trigger(&pool)?;
+        let log = log_row(&pool, Some("anything"), None)?;
+        assert!(matches!(
+            recover_logged_webhook_body(&pool, &log),
+            Err(AppError::Validation(_))
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn a_pruned_event_is_not_found() -> Result<(), AppError> {
+        let pool = init_test_db()?;
+        seed_trigger(&pool)?;
+        let log = log_row(&pool, Some("x"), Some("gone".into()))?;
+        assert!(matches!(
+            recover_logged_webhook_body(&pool, &log),
+            Err(AppError::NotFound(_))
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn an_empty_body_replays_empty() -> Result<(), AppError> {
+        let pool = init_test_db()?;
+        seed_trigger(&pool)?;
+        let event_id = publish_webhook_event(&pool, None)?;
+        let log = log_row(&pool, None, Some(event_id))?;
+        assert_eq!(recover_logged_webhook_body(&pool, &log)?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_raw_wrapped_text_body_is_unwrapped() {
+        assert_eq!(
+            replay_body_from_event_payload(r#"{"raw":"hello there"}"#),
+            "hello there"
+        );
+        assert_eq!(replay_body_from_event_payload(r#"{"a":1}"#), r#"{"a":1}"#);
+        // A raw string that is itself JSON was a real JSON body; keep it whole.
+        assert_eq!(
+            replay_body_from_event_payload(r#"{"raw":"{}"}"#),
+            r#"{"raw":"{}"}"#
+        );
+    }
+
+    #[test]
+    fn curl_carries_the_body_and_a_secret_signature_and_no_redacted_header() {
+        let curl = build_logged_request_curl(
+            "POST",
+            "http://127.0.0.1:9420/webhook/t1",
+            Some(
+                r#"{"content-type":"application/json","x-hub-signature-256":"[redacted]","x-github-event":"push"}"#,
+            ),
+            r#"{"it's":1}"#,
+        );
+        assert!(curl.contains(r#"BODY='{"it'\''s":1}'"#), "{curl}");
+        assert!(curl.contains("x-hub-signature-256: sha256=$SIG"));
+        assert!(curl.contains("SECRET='<your webhook secret>'"));
+        assert!(curl.contains("-H 'x-github-event: push'"));
+        assert!(!curl.contains("redacted"), "{curl}");
+    }
 }

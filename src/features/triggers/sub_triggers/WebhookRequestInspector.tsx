@@ -67,6 +67,10 @@ interface RequestRowProps {
 
 function RequestRow({ entry, isExpanded, onToggle, onReplay, onCopyCurl, isReplaying, replayResult, copiedCurl }: RequestRowProps) {
   const { t } = useTranslation();
+  // The log keeps only a redaction marker for the body; Replay and cURL read the
+  // real body back from the event the request published. A request that was
+  // not accepted published no event, so its body was never kept.
+  const replayable = !!entry.eventId;
   return (
     <div className="rounded-modal bg-background/30 border border-hair overflow-hidden">
       <Button
@@ -125,7 +129,7 @@ function RequestRow({ entry, isExpanded, onToggle, onReplay, onCopyCurl, isRepla
                 <Button
                   type="button"
                   onClick={(e) => { e.stopPropagation(); onReplay(); }}
-                  disabled={isReplaying}
+                  disabled={isReplaying || !replayable}
                   tooltip={t.triggers.replay_label}
                   variant="secondary"
                   size="sm"
@@ -133,6 +137,7 @@ function RequestRow({ entry, isExpanded, onToggle, onReplay, onCopyCurl, isRepla
                 >{isReplaying ? t.triggers.replaying_label : t.triggers.replay_label}</Button>
                 <CopyButton
                   copied={copiedCurl}
+                  disabled={!replayable}
                   onCopy={() => { onCopyCurl(); }}
                   label="Copy as cURL"
                   copiedLabel="Copied!"
@@ -147,6 +152,9 @@ function RequestRow({ entry, isExpanded, onToggle, onReplay, onCopyCurl, isRepla
                   </span>
                 )}
               </div>
+              {!replayable && (
+                <div className="typo-caption text-ink-2">{t.triggers.replay_unavailable_not_kept}</div>
+              )}
             </div>
           </div>
         )}
@@ -219,7 +227,12 @@ export function WebhookRequestInspector({ triggerId }: WebhookRequestInspectorPr
     try {
       const curl = await webhookRequestToCurl(logId);
       copy(logId, curl);
-    } catch (err) { silentCatch("features/triggers/sub_triggers/WebhookRequestInspector:catch1")(err); }
+    } catch (err) {
+      // A pruned event makes the body unrecoverable; say so on the row
+      // instead of copying nothing in silence.
+      silentCatch("features/triggers/sub_triggers/WebhookRequestInspector:catch1")(err);
+      setReplayResult({ id: logId, success: false, message: err instanceof Error ? err.message : String(err) });
+    }
   };
 
   const handleClear = async () => {
