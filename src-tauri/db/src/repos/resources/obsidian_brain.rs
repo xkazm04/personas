@@ -144,7 +144,7 @@ pub fn list_sync_log(pool: &DbPool, limit: i64) -> Result<Vec<SyncLogEntry>, App
     timed_query!("obsidian_sync_log", "obsidian_sync::list_sync_log", {
         let conn = pool.get()?;
         let mut stmt = conn.prepare(&format!(
-            "SELECT {SYNC_LOG_COLUMNS} FROM obsidian_sync_log ORDER BY created_at DESC LIMIT ?1"
+            "SELECT {SYNC_LOG_COLUMNS} FROM obsidian_sync_log ORDER BY created_at DESC, id DESC LIMIT ?1"
         ))?;
         let rows = stmt
             .query_map(params![limit], row_to_sync_log)?
@@ -153,8 +153,9 @@ pub fn list_sync_log(pool: &DbPool, limit: i64) -> Result<Vec<SyncLogEntry>, App
     })
 }
 
-/// Keep only the newest `keep` sync-log rows (by `created_at`, the order
-/// `list_sync_log` shows them in). Returns the number of rows removed.
+/// Keep only the newest `keep` sync-log rows (by `created_at` then `id`, the
+/// order `list_sync_log` shows them in, so a same-second tie cannot prune a row
+/// the Sync tab is showing). Returns the number of rows removed.
 ///
 /// The log had no bound at all: every sync run appended rows forever while the
 /// Sync tab shows the newest 50.
@@ -163,7 +164,7 @@ pub fn prune_sync_log(pool: &DbPool, keep: i64) -> Result<usize, AppError> {
         let conn = pool.get()?;
         let removed = conn.execute(
             "DELETE FROM obsidian_sync_log WHERE id NOT IN (
-                 SELECT id FROM obsidian_sync_log ORDER BY created_at DESC LIMIT ?1
+                 SELECT id FROM obsidian_sync_log ORDER BY created_at DESC, id DESC LIMIT ?1
              )",
             params![keep.max(0)],
         )?;
