@@ -102,6 +102,52 @@ export interface AdapterResult {
 const MAX_NAME_LEN = MAX_LENGTHS.workflowName;
 const MAX_LABEL_LEN = MAX_LENGTHS.nodeName;
 
+// -- Tool guidance -----------------------------------------------
+
+const TOOL_GUIDANCE_PREFIX = 'Use the following tools in sequence: ';
+const TOOL_GUIDANCE_NONE = 'No specific tools required.';
+
+/** The slug half of a tool name: `${service}_${toolSlug(label)}`. */
+function toolSlug(label: string): string {
+  return label.toLowerCase().replace(/\s+/g, '_').replace(/[^a-z0-9_]/g, '');
+}
+
+/** `structured_prompt.toolGuidance` for an ordered list of action-node labels. */
+export function buildToolGuidance(labels: readonly string[]): string {
+  return labels.length > 0
+    ? `${TOOL_GUIDANCE_PREFIX}${labels.join(', ')}.`
+    : TOOL_GUIDANCE_NONE;
+}
+
+/**
+ * Recover the action-node label behind each tool from a guidance line this
+ * pipeline wrote, index-aligned with `toolNames` (the parse's
+ * `suggested_tools`). A label may itself contain ", ", so the split is
+ * re-joined until each piece slugs to its own tool's name. Returns null when
+ * the guidance is not this pipeline's shape or does not align with the tools
+ * (a parse from another source), so the caller can fall back.
+ */
+export function toolGuidanceLabels(guidance: string, toolNames: readonly string[]): string[] | null {
+  if (toolNames.length === 0) return guidance === TOOL_GUIDANCE_NONE ? [] : null;
+  if (!guidance.startsWith(TOOL_GUIDANCE_PREFIX) || !guidance.endsWith('.')) return null;
+  const parts = guidance.slice(TOOL_GUIDANCE_PREFIX.length, -1).split(', ');
+  const dead = new Set<string>();
+  const align = (p: number, t: number): string[] | null => {
+    if (t === toolNames.length) return p === parts.length ? [] : null;
+    const key = `${p}:${t}`;
+    if (dead.has(key)) return null;
+    for (let end = p + 1; end <= parts.length - (toolNames.length - t - 1); end += 1) {
+      const label = parts.slice(p, end).join(', ');
+      if (!toolNames[t]!.endsWith(`_${toolSlug(label)}`)) continue;
+      const rest = align(end, t + 1);
+      if (rest) return [label, ...rest];
+    }
+    dead.add(key);
+    return null;
+  };
+  return align(0, 0);
+}
+
 /**
  * Run the shared extraction pipeline on an adapter result.
  *
@@ -185,8 +231,7 @@ export function runExtractionPipeline(adapter: AdapterResult): AgentIR {
   // Build tool names, keeping each tool's owning service alongside it.
   const tools = actionNodes.map((node) => {
     services.add(node.service);
-    const safeName = node.label.toLowerCase().replace(/\s+/g, '_').replace(/[^a-z0-9_]/g, '');
-    return { service: node.service, name: `${node.service}_${safeName}` };
+    return { service: node.service, name: `${node.service}_${toolSlug(node.label)}` };
   });
   const toolNames = tools.map((t) => t.name);
 
@@ -226,9 +271,7 @@ export function runExtractionPipeline(adapter: AdapterResult): AgentIR {
     structured_prompt: {
       identity: `You are an AI agent that orchestrates the "${workflowName}" workflow, originally designed in ${platformLabel}.`,
       instructions: `Execute the following workflow steps in order:\n${stepList}\n\nFollow the data flow between steps, passing outputs from each step as inputs to the next.`,
-      toolGuidance: actionNodes.length > 0
-        ? `Use the following tools in sequence: ${actionNodes.map((n) => n.label).join(', ')}.`
-        : 'No specific tools required.',
+      toolGuidance: buildToolGuidance(actionNodes.map((n) => n.label)),
       examples: '',
       errorHandling: 'If any step fails, log the error and attempt to continue with the remaining steps. Report all failures in your final output.',
       customSections: [],

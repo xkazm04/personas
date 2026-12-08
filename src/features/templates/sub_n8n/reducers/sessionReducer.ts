@@ -2,6 +2,7 @@ import type { AgentIR } from '@/lib/types/designTypes';
 import type { WorkflowPlatform } from '@/lib/personas/parsers/workflowDetector';
 import type { N8nImportAction, N8nImportState } from '../hooks/useN8nImportReducer';
 import { normalizeDraftFromUnknown } from '../hooks/n8nTypes';
+import { buildToolGuidance, toolGuidanceLabels } from '@/lib/personas/parsers/workflowPipeline';
 import { checkStepPrecondition } from './navigationReducer';
 
 // -- Session / Upload State Slice --
@@ -63,24 +64,99 @@ export function initSelectionsFromResult(result: AgentIR): {
   };
 }
 
+/** What the user unticked, named so the build can tell it apart from the raw workflow preview. */
+export interface ExcludedByUser {
+  tools: string[];
+  triggers: string[];
+  connectors: string[];
+}
+
+/** The handoff parse: the AgentIR plus, when anything was unticked, what was. */
+export type SelectedImportResult = AgentIR & { excluded_by_user?: ExcludedByUser };
+
 /**
  * The parse narrowed to what the user left ticked on the analyze step. The
  * checkboxes, the "N selected for import" summary and the ledger's
  * "deselected" line all promise that an unticked tool, trigger or connector
  * stays behind; the handoff to the build must carry only the confirmed subset.
+ *
+ * Narrowing the three arrays is not enough on its own: a surviving connector's
+ * `related_triggers` are positional indexes into the UNFILTERED trigger array
+ * (so they are remapped), its `related_tools` may name an unticked tool, and
+ * `toolGuidance` lists every action node's label. The build also sees the raw
+ * workflow JSON, which still shows every node, so the unticked items are named
+ * in `excluded_by_user` (the parse is pasted into the build prompt as JSON).
+ * With everything ticked the result is the parse unchanged.
  */
 export function applySelectionsToResult(
   result: AgentIR,
   selection: Pick<SessionState, 'selectedToolIndices' | 'selectedTriggerIndices' | 'selectedConnectorNames'>,
-): AgentIR {
+): SelectedImportResult {
+  const keepTool = (i: number) => selection.selectedToolIndices.has(i);
+  const keepTrigger = (i: number) => selection.selectedTriggerIndices.has(i);
+  const connectors = result.suggested_connectors ?? [];
+  const excluded: ExcludedByUser = {
+    tools: result.suggested_tools.filter((_, i) => !keepTool(i)),
+    triggers: result.suggested_triggers.filter((_, i) => !keepTrigger(i)).map((tr) => tr.description),
+    connectors: connectors.filter((c) => !selection.selectedConnectorNames.has(c.name)).map((c) => c.name),
+  };
+  const nothingExcluded =
+    excluded.tools.length === 0 && excluded.triggers.length === 0 && excluded.connectors.length === 0;
+  if (nothingExcluded) return { ...result };
+
+  const keptTools = result.suggested_tools.filter((_, i) => keepTool(i));
+  const keptToolNames = new Set(keptTools);
+  // Old trigger index -> its index in the filtered array.
+  const triggerIndex = new Map<number, number>();
+  result.suggested_triggers.forEach((_, i) => {
+    if (keepTrigger(i)) triggerIndex.set(i, triggerIndex.size);
+  });
+
   return {
     ...result,
-    suggested_tools: result.suggested_tools.filter((_, i) => selection.selectedToolIndices.has(i)),
-    suggested_triggers: result.suggested_triggers.filter((_, i) => selection.selectedTriggerIndices.has(i)),
-    ...(result.suggested_connectors
-      ? { suggested_connectors: result.suggested_connectors.filter((c) => selection.selectedConnectorNames.has(c.name)) }
+    // A parse restored from elsewhere may carry no structured prompt; do not invent one.
+    ...(result.structured_prompt
+      ? {
+        structured_prompt: {
+          ...result.structured_prompt,
+          toolGuidance: narrowToolGuidance(result, keepTool, keptTools),
+        },
+      }
       : {}),
+    suggested_tools: keptTools,
+    suggested_triggers: result.suggested_triggers.filter((_, i) => keepTrigger(i)),
+    ...(result.suggested_connectors
+      ? {
+        suggested_connectors: result.suggested_connectors
+          .filter((c) => selection.selectedConnectorNames.has(c.name))
+          .map((c) => ({
+            ...c,
+            ...(c.related_tools
+              ? { related_tools: c.related_tools.filter((name) => keptToolNames.has(name)) }
+              : {}),
+            ...(c.related_triggers
+              ? {
+                related_triggers: c.related_triggers
+                  .filter((i) => triggerIndex.has(i))
+                  .map((i) => triggerIndex.get(i)!),
+              }
+              : {}),
+          })),
+      }
+      : {}),
+    excluded_by_user: excluded,
   };
+}
+
+/**
+ * `toolGuidance` without the unticked tools. When the line is the parser's
+ * own (labels recoverable per tool) the kept labels are re-listed; otherwise
+ * the kept tool names are, so an unticked label never survives either way.
+ */
+function narrowToolGuidance(result: AgentIR, keepTool: (i: number) => boolean, keptTools: string[]): string {
+  const guidance = result.structured_prompt.toolGuidance ?? '';
+  const labels = toolGuidanceLabels(guidance, result.suggested_tools);
+  return buildToolGuidance(labels ? labels.filter((_, i) => keepTool(i)) : keptTools);
 }
 
 // -- Reducer --
