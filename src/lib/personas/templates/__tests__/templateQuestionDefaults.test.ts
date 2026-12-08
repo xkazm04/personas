@@ -47,6 +47,12 @@ interface QuestionLike {
   allow_custom?: unknown;
 }
 
+/** The select kinds this gate checks, each with how its default splits into option values. */
+const DEFAULT_PARTS: Record<string, (def: string) => string[]> = {
+  select: (def) => [def],
+  multi_select: (def) => def.split(',').map((s) => s.trim()),
+};
+
 /** Every pre-filled default of a closed select that is not among its options. */
 function defaultsOutsideOptions(template: unknown): Array<{ id: string; default: string }> {
   // A template JSON is authored data: read the one field this check needs
@@ -55,13 +61,13 @@ function defaultsOutsideOptions(template: unknown): Array<{ id: string; default:
   const questions = Array.isArray(payload?.adoption_questions) ? (payload.adoption_questions as QuestionLike[]) : [];
   const out: Array<{ id: string; default: string }> = [];
   for (const q of questions) {
-    if (q.type !== 'select' && q.type !== 'multi_select') continue;
+    const toParts = DEFAULT_PARTS[String(q.type)];
+    if (!toParts) continue;
     if (!Array.isArray(q.options) || q.options.length === 0 || q.dynamic_source || q.allow_custom) continue;
     if (q.default == null || q.default === '') continue;
     const options = new Set(q.options.map(String));
     const def = String(q.default);
-    const parts = q.type === 'multi_select' ? def.split(',').map((s) => s.trim()) : [def];
-    if (!parts.every((p) => options.has(p))) out.push({ id: String(q.id), default: def });
+    if (!toParts(def).every((p) => options.has(p))) out.push({ id: String(q.id), default: def });
   }
   return out;
 }
