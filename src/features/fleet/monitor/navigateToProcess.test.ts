@@ -10,8 +10,13 @@ const system = {
   setTeamsTab: vi.fn(),
   setTemplateTab: vi.fn(),
 };
-const agent = { selectPersona: vi.fn(), restoreChatSession: vi.fn(() => Promise.resolve()) };
+const agent: { selectPersona: ReturnType<typeof vi.fn>; backgroundChats: Record<string, { sourceMessageId: string }> } = {
+  selectPersona: vi.fn(),
+  backgroundChats: {},
+};
 const silent = vi.fn();
+const openFeedbackReport = vi.fn();
+vi.mock('@/features/overview/sub_reports/libs/feedbackReply', () => ({ openFeedbackReport }));
 
 vi.mock('@/stores/systemStore', () => ({ useSystemStore: { getState: () => system } }));
 vi.mock('@/stores/agentStore', () => ({ useAgentStore: { getState: () => agent } }));
@@ -64,9 +69,22 @@ describe('navigateToProcess', () => {
     expect(silent).toHaveBeenCalled();
   });
 
-  it('restores a chat session only for the chat tab', () => {
-    navigateToProcess(proc({ section: 'personas', tab: 'chat', personaId: 'p1', chatSessionId: 's1' }), vi.fn());
-    expect(agent.selectPersona).toHaveBeenCalledWith('p1');
-    expect(agent.restoreChatSession).toHaveBeenCalledWith('p1', 's1');
+  it('opens the report a feedback chat answered, never the removed chat tab', () => {
+    const dismiss = vi.fn();
+    agent.backgroundChats = { fb1: { sourceMessageId: 'rep-7' } };
+    // A process persisted by an older build still points at personas#chat.
+    navigateToProcess(
+      { ...proc({ section: 'personas', tab: 'chat', personaId: 'p1', chatSessionId: 's1' }), domain: 'feedback-chat', runId: 'fb1' },
+      dismiss,
+    );
+    expect(openFeedbackReport).toHaveBeenCalledWith('rep-7');
+    expect(system.setEditorTab).not.toHaveBeenCalled();
+    expect(dismiss).toHaveBeenCalled();
+  });
+
+  it('lands a feedback chat whose slot is gone on the Reports list', () => {
+    agent.backgroundChats = {};
+    navigateToProcess({ ...proc({ section: 'overview', tab: 'messages' }), domain: 'feedback-chat', runId: 'gone' }, vi.fn());
+    expect(openFeedbackReport).toHaveBeenCalledWith(undefined);
   });
 });

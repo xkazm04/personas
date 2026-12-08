@@ -192,6 +192,44 @@ describe('background feedback chat on the one Rust turn', () => {
     expectNoDirectWrites();
   });
 
+  // The persona chat tab is gone: a feedback reply is shown on the report that
+  // asked, so every door this turn opens leads there, never to `personas#chat`.
+  it('a completed reply keeps its full text and leads to the report that asked', async () => {
+    const h = harness();
+    const id = await h.get().startFeedbackChat({
+      personaId: 'p1', personaName: 'Digest', sourceMessageId: 'r1', instruction: INSTRUCTION, title: TITLE,
+    });
+    expect(processStarted).toHaveBeenCalledWith(
+      'feedback-chat', id, TITLE, { section: 'overview', tab: 'messages' },
+    );
+    await listenersReady();
+    await emit('execution-output', { execution_id: 'exec-1', line: 'First line.' });
+    await emit('execution-output', { execution_id: 'exec-1', line: 'Second line.' });
+    await emit('execution-status', { execution_id: 'exec-1', status: 'completed' });
+
+    await vi.waitFor(() => expect(h.get().backgroundChats[id].status).toBe('completed'));
+    expect(h.get().backgroundChats[id].assistantReply).toBe('First line.\nSecond line.');
+    expect(addProcessNotification).toHaveBeenCalledWith(
+      expect.objectContaining({ redirectSection: 'overview', redirectTab: 'messages', reportId: 'r1' }),
+    );
+    expect(addProcessNotification).not.toHaveBeenCalledWith(expect.objectContaining({ redirectTab: 'chat' }));
+  });
+
+  it('a failed reply leads to the same report and records how the run ended', async () => {
+    const h = harness();
+    const id = await h.get().startFeedbackChat({
+      personaId: 'p1', sourceMessageId: 'r1', instruction: INSTRUCTION, title: TITLE,
+    });
+    await listenersReady();
+    await emit('execution-status', { execution_id: 'exec-1', status: 'failed' });
+
+    await vi.waitFor(() => expect(h.get().backgroundChats[id].status).toBe('failed'));
+    expect(h.get().backgroundChats[id].terminalStatus).toBe('failed');
+    expect(addProcessNotification).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'failed', redirectSection: 'overview', redirectTab: 'messages', reportId: 'r1' }),
+    );
+  });
+
   it('a refused turn marks the slot failed', async () => {
     startChatTurn.mockRejectedValue(new Error("Project 'X' is turned off"));
     const h = harness();

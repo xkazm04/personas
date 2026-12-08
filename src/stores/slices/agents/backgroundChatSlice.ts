@@ -56,8 +56,20 @@ export interface BackgroundChatState {
   startedAt: number;
   completedAt?: number;
   assistantReplyPreview?: string;
+  /** The whole reply as streamed, so the report that asked can show it the
+   *  moment the run ends - before the Rust completion hook's row lands. */
+  assistantReply?: string;
+  /** The run's terminal status when it ended without a reply. */
+  terminalStatus?: string;
   errorMessage?: string;
 }
+
+/**
+ * Where a feedback chat's activity row and notifications lead: the report that
+ * asked, on Overview > Reports, whose feedback section shows the reply inline.
+ * The persona editor's chat tab these used to name no longer exists.
+ */
+export const FEEDBACK_CHAT_DESTINATION = { section: "overview", tab: "messages" } as const;
 
 export interface StartFeedbackChatOpts {
   personaId: string;
@@ -183,12 +195,7 @@ export const createBackgroundChatSlice: StateCreator<
         "feedback-chat",
         feedbackId,
         title,
-        {
-          section: "personas",
-          tab: "chat",
-          personaId,
-          chatSessionId: sessionId,
-        },
+        { ...FEEDBACK_CHAT_DESTINATION },
       );
     } catch (err) { silentCatch("stores/slices/agents/backgroundChatSlice:catch2")(err); }
 
@@ -377,6 +384,8 @@ function setupBackgroundExecListeners(
                 status: succeeded ? "completed" : "failed",
                 completedAt: Date.now(),
                 assistantReplyPreview: succeeded ? firstLine(fullResponse) : undefined,
+                assistantReply: succeeded ? fullResponse : undefined,
+                terminalStatus: succeeded ? undefined : terminalStatus,
                 errorMessage: succeeded ? undefined : `Execution ended: ${terminalStatus}`,
               },
             },
@@ -396,6 +405,15 @@ function setupBackgroundExecListeners(
         // Fire notifications — OS only if app unfocused, bell always.
         const cur = get().backgroundChats[feedbackId];
         const personaName = cur?.personaName ?? "Agent";
+        // Both outcomes open the report that asked: its feedback section
+        // shows the reply (or the failure) inline, read back from the
+        // session's chat rows after a restart.
+        const destination = {
+          redirectSection: FEEDBACK_CHAT_DESTINATION.section,
+          redirectTab: FEEDBACK_CHAT_DESTINATION.tab,
+          reportId: cur?.sourceMessageId,
+          chatSessionId: sessionId,
+        };
         if (succeeded) {
           const title = `${personaName} replied to your feedback`;
           const body = firstLine(fullResponse);
@@ -407,9 +425,7 @@ function setupBackgroundExecListeners(
             status: "success",
             title,
             summary: body,
-            redirectSection: "personas",
-            redirectTab: "chat",
-            chatSessionId: sessionId,
+            ...destination,
           });
         } else {
           const title = `Feedback chat failed`;
@@ -422,9 +438,7 @@ function setupBackgroundExecListeners(
             status: "failed",
             title,
             summary: body,
-            redirectSection: "personas",
-            redirectTab: "chat",
-            chatSessionId: sessionId,
+            ...destination,
           });
         }
 

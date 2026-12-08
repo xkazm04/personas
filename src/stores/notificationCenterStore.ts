@@ -48,6 +48,9 @@ export interface PipelineNotification {
    *  redirect can open the matching ExecutionDetailModal on Overview ›
    *  Activity instead of dumping the user on the Personas list. */
   executionId?: string;
+  /** Optional report id - used by feedback-chat notifications so the redirect
+   *  opens the report that asked, whose feedback section shows the reply. */
+  reportId?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -108,6 +111,9 @@ interface NotificationCenterStore {
     /** When present, clicking the redirect will open this specific execution's
      *  detail modal on Overview › Activity. */
     executionId?: string;
+    /** When present, clicking the redirect opens this report's detail on
+     *  Overview › Reports (the feedback-chat reply lives there). */
+    reportId?: string;
   }) => void;
   markRead: (id: string) => void;
   markAllRead: () => void;
@@ -162,6 +168,7 @@ export const useNotificationCenterStore = create<NotificationCenterStore>((set, 
         ...(n.chatSessionId ? { chatSessionId: n.chatSessionId } : {}),
         ...(n.personaId ? { personaId: n.personaId } : {}),
         ...(n.executionId ? { executionId: n.executionId } : {}),
+        ...(n.reportId ? { reportId: n.reportId } : {}),
       };
       const updated = [notification, ...get().notifications].slice(0, MAX_NOTIFICATIONS);
       commit(updated);
