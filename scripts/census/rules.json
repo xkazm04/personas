@@ -441,8 +441,8 @@
         }
       ],
       "baseline": {
-        "files": 32,
-        "matches": 48
+        "files": 31,
+        "matches": 46
       },
       "floor": 4000
     },
@@ -541,8 +541,8 @@
         "description": "a piped child process spawned with no `.kill_on_drop(true)` anywhere between `Command::new(` and `.spawn()` — so when a `tokio::select!` cancel arm, a `tokio::time::timeout`, or a `JoinHandle::abort` drops the owning future, tokio DETACHES the child instead of killing it and the work the user just cancelled keeps running (and, for CLI children, keeps billing)"
       },
       "baseline": {
-        "files": 8,
-        "matches": 8
+        "files": 7,
+        "matches": 7
       },
       "floor": 900
     },
@@ -750,7 +750,7 @@
       },
       "baseline": {
         "files": 54,
-        "matches": 136
+        "matches": 135
       },
       "floor": 200
     },
@@ -1135,8 +1135,8 @@
         "description": "a tracing macro whose FIRST argument is the message string (so no structured field precedes it) and whose message contains a format placeholder, meaning the record's variable content is interpolated into the message text rather than attached as a field. PROXY FOR the stack-free condition: a log record's whole identifying content is baked into a per-occurrence string, so N occurrences of one event become N distinct messages that can be neither grouped by event nor filtered by value. Measured 2026-08-14 at HEAD: 288 matches across 67 of 963 .rs files. TWO INDEPENDENT IMPLEMENTATIONS RECONCILE EXACTLY - this regex and a paren-matching argument splitter that tokenizes strings/comments and classifies each call's arguments both report 288 matches in the same 67 files with ZERO disagreeing files, so precision on the condition is 288/288. The compliant sibling form is used 2,118 times in the same tree (1,724 with a constant message plus fields, 394 with fields but a still-interpolated message), so this is a minority deviation from an established in-repo convention, not a migration. The optional (target|name|parent): prefix is load-bearing: without it the pattern misses exactly 5 sites, all of them tracing's pseudo-arguments (src/lib.rs:514-516 is the WebView console bridge re-emitting every frontend console line as a fully opaque \"{}\" passthrough; src/engine/mcp_tools.rs:2108 does the same for MCP server stderr). The fill class excludes the double-quote and the newline so a match can never run past the end of its own string literal into surrounding code - the cost is a false NEGATIVE for a placeholder sitting on a backslash-continued second line, which makes the count a floor rather than an estimate. {{ is excluded by the negative lookahead because an escaped literal brace is not interpolation. Zero matches sit in a test or build.rs file, so no exclude entry exists and no stale exemption can accumulate. PRECONDITION (must be re-derived per repo): this repo logs through the tracing crate, whose macros take structured key-value fields BEFORE the message, so 'field or no field' is a positional property a regex can see. A repo using a logger whose call is log.warn({persona_id}, 'msg') or logger.warn('msg', {ctx}) has the SAME condition wearing markup where position carries no meaning, and this pattern scores ZERO against it while the condition is present - personas-cloud is exactly that repo (194 pino-style logger.<level>( calls, zero tracing macros). A repo whose logger accepts only a formatted string has the condition designed in and needs a different instrument entirely. LEGAL FIX: move each interpolated value out of the message and into a field, leaving the message a constant - tracing::warn!(\"Failed to store master key: {}\", e) becomes tracing::warn!(error = %e, \"Failed to store master key\"). Use % for Display and ? for Debug. src-tauri/db/src/backup.rs:107 is the shape to copy. Do NOT silence a match by deleting the log call, and do NOT silence it by moving the interpolation into a format! argument - both trade this condition for a worse one."
       },
       "baseline": {
-        "files": 78,
-        "matches": 254
+        "files": 77,
+        "matches": 253
       },
       "floor": 700
     },
@@ -1158,7 +1158,7 @@
       },
       "baseline": {
         "files": 34,
-        "matches": 70
+        "matches": 69
       },
       "floor": 100
     },
@@ -1381,8 +1381,8 @@
         "description": "an INSERT that resolves conflicts with SQLite's statement-wide `OR IGNORE` / `OR REPLACE` clause (or a bare `REPLACE INTO`) rather than with a targeted `ON CONFLICT(<uniqueness key>) DO UPDATE|NOTHING`. PROXY FOR the stack-free condition: an insert-or-update declares WHAT TO DO on conflict without declaring WHICH conflict, so the store applies behaviours the author never asked for and no machine can check that the author's intent matches the schema. VERIFIED BEHAVIOURALLY against SQLite (node:sqlite, 2026-08-14), not inferred - each claim was run: (1) `INSERT OR IGNORE` silently swallows NOT NULL and CHECK violations as well as the uniqueness one (changes=0, no error, row gone), where the SAME statement written `ON CONFLICT(pk) DO NOTHING` dedups the duplicate but still RAISES `NOT NULL constraint failed` and `CHECK constraint failed` - the targeted form is strictly narrower; (2) `INSERT OR REPLACE` DELETEs the conflicting row before inserting, so with `PRAGMA foreign_keys = ON` (this repo's every pooled connection, db/src/lib.rs:201 STANDARD_PRAGMAS) it fires ON DELETE CASCADE and takes child rows with it (child count 1 -> 0), and it resets every column the statement does not list to that column's DEFAULT (`note` 'important' -> 'kept'), while `ON CONFLICT(id) DO UPDATE` preserved both; (3) `INSERT OR REPLACE` also churns identity - replacing on a UNIQUE(a,b) with a freshly minted primary key rewrote id-A to id-B and reset created_at, which is exactly the shape of src/commands/core/data_portability.rs:9471; (4) by contrast SQLite REJECTS `ON CONFLICT(<not-a-unique-key>)` at prepare time with `ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint`, which is why all 72 targeted conflict clauses in this tree resolve to a real uniqueness constraint - that is the engine checking, not the authors being careful. Measured 2026-08-14 at HEAD: 71 matches across 40 of 963 .rs files (68 `INSERT OR IGNORE`, 3 `INSERT OR REPLACE`, 0 bare `REPLACE INTO`), reconciled EXACTLY with an independent Rust string-literal + SQL-statement parser that classified all 143 conflict-handling INSERTs in src-tauri. commentMatchesSkipped 0 - and the `INTO\\s+<table>` requirement is what makes prose unmatchable, so the 29 comment lines in this tree that discuss `INSERT OR IGNORE` / `INSERT OR REPLACE` without an INTO are excluded BY CONSTRUCTION rather than by the comment filter or an allowlist. NOT EVERY MATCH IS A LIVE BUG and the rule does not claim so: `OR IGNORE` is a defensible spelling of \"ensure this row exists\" (11 of the 68 carry only key columns). It is a RATCHET on an unverifiable construction - every one of the 71 has an exact targeted equivalent that is strictly narrower and schema-checked, which is what makes them migratable rather than noise. Live consequences in this tree: db/src/repos/resources/mcp_gateways.rs:48 add_member runs `INSERT OR IGNORE` and then returns the freshly minted uuid unconditionally, so a duplicate add hands the IPC caller an id that is not in the database and silently drops the new display_name and sort_order; src/commands/infrastructure/skill_usage.rs:459 inserts into skill_usage_events, whose `event` and `source` columns carry CHECK constraints, and counts `events_added` from a statement that reports 0 for a rejected row and a duplicate row alike; src/engine/slack_poller.rs:1114 drops an inbound message whose NOT NULL persona_id/credential_id is missing and reports success. PRECONDITION (must be re-derived per repo): this repo speaks SQLite and writes its SQL as Rust string literals, so both the legacy and the targeted form are visible as text. Postgres has no `INSERT OR IGNORE`/`INSERT OR REPLACE` at all - the whole condition is unrepresentable there and this pattern scores a structural zero, as it does against brainiac. A repo whose ORM emits the statement (Prisma `upsert`, Drizzle `onConflictDoUpdate`) has the same decision wearing markup this pattern cannot see. LEGAL FIX: replace with `ON CONFLICT(<the exact columns of the uniqueness constraint>) DO NOTHING` when the intent is \"skip if present\", or `DO UPDATE SET <only the columns that should move>` when the intent is \"insert or update\" - db/src/repos/resources/credential_recipes.rs:63 is the shape to copy (targeted conflict, COALESCE/NULLIF merge guards so a stub cannot clobber a richer row, RETURNING * so the caller gets the row either way), and db/src/repos/lab/ratings.rs:39 is the shape for preserving id and created_at across a conflict. Do NOT silence a match by widening the uniqueness constraint or by dropping the conflict handling - that trades this condition for a duplicate-row condition."
       },
       "baseline": {
-        "files": 46,
-        "matches": 64
+        "files": 45,
+        "matches": 63
       },
       "floor": 900
     },
@@ -1522,7 +1522,7 @@
       },
       "baseline": {
         "files": 1,
-        "matches": 3
+        "matches": 2
       },
       "floor": 100
     },
@@ -2251,7 +2251,7 @@
       },
       "baseline": {
         "files": 6,
-        "matches": 17
+        "matches": 16
       },
       "floor": 4000
     },
@@ -2473,8 +2473,8 @@
       },
       "exclude": [],
       "baseline": {
-        "files": 3,
-        "matches": 3
+        "files": 2,
+        "matches": 2
       },
       "floor": 900
     },
@@ -3052,8 +3052,8 @@
         "description": "An outbound-URL affordance routed through a door this build does not implement: `target=\"_blank\"` and `window.open()` are both suppressed because no `on_new_window` handler is installed (wry-0.55.1 src/webview2/mod.rs:781 sets SetHandled(true) with no new window; measured live: window.open -> null), and `@tauri-apps/plugin-shell` has no Rust crate in Cargo.lock and no `shell:` permission in capabilities/. The only wired doors are the `open_external_url` / `open_local_path` IPC commands."
       },
       "baseline": {
-        "files": 29,
-        "matches": 33
+        "files": 28,
+        "matches": 32
       },
       "floor": 4000
     },
@@ -3099,7 +3099,7 @@
       "exclude": [],
       "baseline": {
         "files": 26,
-        "matches": 51
+        "matches": 48
       },
       "floor": 3000
     },
@@ -3234,8 +3234,8 @@
         "description": "`let _ = <path>::<fn>(..)` where the called function's own name ends in a sync-watermark noun (cursor / sync_state / watermark / checkpoint / high_water / synced_at). PROXY FOR the stack-free condition: the only durable record of what two copies last agreed on is written for its side effect alone, so if the write fails nothing observes it, and the NEXT reconciliation runs against a base it believes is current - a silent persistence failure laundered into a confident wrong answer about whether the two sides diverged. THIS IS NOT 'AN ERROR WAS SWALLOWED': a watermark is the one fact in a sync that cannot be re-derived from either side, because it is the memory of the agreement itself. MEASURED 2026-08-16 at 2a874e692: 11 matches across 4 of 963 .rs files, ALL ELEVEN OPENED AND CONFIRMED (precision 11/11), commentMatchesSkipped 0. Population and partition: 29 production watermark-writer call sites exist in the tree (set_cursor, write_cursor, touch_cursor, update_cursor, upsert_sync_state, set_watermark, seed_watermark_to_newest), enumerated by hand; this pattern's anchor sees 30 statements (11 dropped + 19 propagated, the extra 1 being reads of the same watermark) and the writer-only split is 11 violating / 18 compliant - so 38% of this repo's watermark writes discard the verdict and 62% do not, and the discipline is NOT evenly spread: every poller and relay propagates, and 8 of the 11 discards are one function family. THE 11: commands/obsidian_brain/mod.rs:651,741,820,955,1013,1043,1241,1687 (`let _ = sync_repo::upsert_sync_state(..)`) - these are the sharpest, because that file's three_way_compare (commands/obsidian_brain/conflict.rs:36) compares the CURRENT app and vault hashes against the stored base, so a base hash that failed to persist makes the next pass see both sides as changed and report a ConvergedConflict to the user that did not happen; three sites in the SAME FILE (:364, :1305, :1376) use `?`, so this is drift inside one module and not a house style. cloud/sync/mod.rs:393 (`let _ = cursor::set_cursor(pool, \"tombstones\", &tick_start)`) - two defects in one line: the value is a WALL-CLOCK read (tick_start = now_rfc3339() at :374) and the same file's :272-281 carries a nine-line comment explaining why that is wrong and was fixed for the table path at :281, plus the Result is dropped. engine/shared_event_relay.rs:170 and engine/src/shared_event_local_relay.rs:96 (`let _ = repo::update_cursor(..)`) - the team event relay's per-subscription cursor; :96's own comment three lines above says 'Hold the cursor at the last successful seq so ordering is preserved', which is exactly the invariant the dropped Result cannot guarantee. ZERO MATCHES INSIDE #[cfg(test)], verified by BRACE-MATCHED RANGE against all four files (never a line threshold): obsidian_brain/mod.rs's only #[cfg(test)] is a `mod mirror_tests;` DECLARATION at :10 while every match is at :651-:1687; cloud/sync/mod.rs's test module opens at :484 (match at :393); shared_event_relay.rs's at :245 (match at :170); shared_event_local_relay.rs has no test module at all and its match is at :96 of 99, inside run_once. DOES NOT OVERLAP `unverified-effect-dispatch`, which is the nearest neighbour and the one to check: that rule is `let _ = .. .emit(..)` / emit_event(..) at 60 files / 162 matches, anchored on the EMIT, and no line in the tree matches both patterns - the distinction is semantic and load-bearing, because a notification is re-derivable from the state it announces and a watermark is not. Nor `discarded-guard-verdict` (anchored on a `.execute(\"UPDATE .. WHERE id = ?N .. AND ..\")` SQL literal at the call site; all 11 here go through repository functions and carry no SQL). Nor `blind-identity-write` (scoped to src-tauri/db/src/repos; all 11 are outside that root, and it keys on the CALLEE's signature where this keys on the CALLER's statement). Nor `unfenced-work-outcome-write`, `optional-store-handle`, `unkeyed-billable-spawn`. No rule in the 116-rule registry targets src-tauri/src/cloud/**, a PostgREST-shaped write, or a watermark. ONE DISCLOSED RECALL GAP, and it is the most damaging instance in the repo: cloud/sync/cursor.rs:110 `let _ = settings::set(pool, settings_keys::CLOUD_SYNC_DEVICE_ID, &new_id)` persists the REPLICA IDENTITY through a generic settings setter whose name carries no watermark noun, so it is invisible here - and its failure mode is worse than any match (resolve_device_id is an unguarded read-then-write with three concurrent entry points, so a loser stamps an entire sync pass with an id that was never stored and pending_commands?target_device_id=eq.<id> then matches nothing). Widening the noun list to settings::set takes the count from 11 to ~200 and destroys precision; that site must be fixed by hand. PRECONDITION (must be re-derived per repo): this repo spells the drop as Rust's `let _ =` and names its watermark writers with a noun in the function name. A TypeScript repo spells the identical condition `void saveCursor(x)` or `saveCursor(x).catch(() => {})` and scores a structural zero against this pattern while having the condition. LEGAL FIX, one character each: change `let _ =` to a bound value and propagate with `?`. The compliant form is in the same files - commands/obsidian_brain/mod.rs:1305 and cloud/sync/mod.rs:282. Do NOT silence a match by wrapping in `.ok()` (discards the Err too) or by renaming the function to drop the noun. END OF LIFE: this rule is designed to reach zero - all 11 are one-character fixes. When the count reaches 0 the runner fails structurally on zero-matches BY DESIGN: DELETE the rule then, do not baseline it at 0."
       },
       "baseline": {
-        "files": 3,
-        "matches": 10
+        "files": 2,
+        "matches": 2
       },
       "floor": 900
     },
@@ -3377,8 +3377,8 @@
       },
       "exclude": [],
       "baseline": {
-        "files": 9,
-        "matches": 12
+        "files": 7,
+        "matches": 9
       },
       "floor": 900
     },
@@ -3817,8 +3817,8 @@
         }
       ],
       "baseline": {
-        "files": 22,
-        "matches": 30
+        "files": 21,
+        "matches": 28
       },
       "floor": 2000
     },
@@ -4066,8 +4066,8 @@
         }
       ],
       "baseline": {
-        "files": 41,
-        "matches": 45
+        "files": 40,
+        "matches": 44
       },
       "floor": 2000
     },
@@ -4148,7 +4148,7 @@
       "exclude": [],
       "baseline": {
         "files": 78,
-        "matches": 139
+        "matches": 138
       },
       "floor": 900
     },
@@ -4499,8 +4499,8 @@
         }
       ],
       "baseline": {
-        "files": 9,
-        "matches": 9
+        "files": 8,
+        "matches": 8
       },
       "floor": 1500
     },
@@ -4524,7 +4524,7 @@
       },
       "baseline": {
         "files": 2,
-        "matches": 16
+        "matches": 14
       },
       "floor": 4000
     },
@@ -5441,8 +5441,8 @@
         "description": "A catch handler whose only state write is an empty array, and which sets no error/failure identity anywhere in the handler. The rejection becomes indistinguishable from an empty result."
       },
       "baseline": {
-        "files": 25,
-        "matches": 28
+        "files": 24,
+        "matches": 27
       },
       "floor": 4000
     },
@@ -5542,7 +5542,7 @@
       ],
       "baseline": {
         "files": 56,
-        "matches": 106
+        "matches": 105
       },
       "floor": 900
     },
@@ -5565,7 +5565,7 @@
       "exclude": [],
       "baseline": {
         "files": 91,
-        "matches": 711
+        "matches": 710
       },
       "floor": 100
     },
