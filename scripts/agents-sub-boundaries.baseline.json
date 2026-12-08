@@ -16,7 +16,6 @@
     "sub_editor -> sub_lab": 2,
     "sub_editor -> sub_model_config": 2,
     "sub_editor -> sub_settings": 1,
-    "sub_lab -> sub_executions": 1,
     "sub_lab -> sub_health": 1,
     "sub_lab -> sub_model_config": 1,
     "sub_responsibilities -> sub_life": 1,
