@@ -152,7 +152,9 @@ export function useApprovalModel(approval: PendingApproval): CardModel {
     refreshTranscript();
   }, []);
   const a = useApprovalCard(approval, onResolved);
-  const low = actionRisk(approval.action) === 'low';
+  // An interrupted approval may already have run: never recommend the re-run.
+  const interrupted = Boolean(approval.interruptedAt);
+  const low = actionRisk(approval.action) === 'low' && !interrupted;
   const label = actionLabel(t, approval.action);
   return {
     eyebrow: S.eyebrowApproval(label),
@@ -166,7 +168,11 @@ export function useApprovalModel(approval: PendingApproval): CardModel {
     ],
     field: null,
     error: a.error,
-    warning: a.failedOutcome ? tc.approved_failed.replace('{message}', a.failedOutcome) : null,
+    warning: a.failedOutcome
+      ? tc.approved_failed.replace('{message}', a.failedOutcome)
+      : interrupted
+        ? tc.approval_interrupted
+        : null,
     deferrals: [],
     waiting: 0,
     busy: a.busy !== null,

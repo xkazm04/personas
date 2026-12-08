@@ -58,6 +58,10 @@ pub struct PendingApproval {
     pub params_json: String,
     pub human_review_id: Option<String>,
     pub created_at: String,
+    /// When boot recovery found this approval mid-execution (the app stopped
+    /// while the approved action ran). `Some` means the action may already
+    /// have taken effect and Approve re-runs it; the card says so.
+    pub interrupted_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

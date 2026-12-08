@@ -51,6 +51,7 @@ export function useDecisionCopy(): DecisionCopy {
       councilNoSummary: m.dc_council_no_summary,
       sourceAthena: m.dc_source_athena,
       lowRisk: m.dc_low_risk,
+      interrupted: m.dc_approval_interrupted,
       factAction: m.dc_fact_action,
       actionLabel: (action) => actionLabel(t, action),
       chatDone: m.dc_chat_done,

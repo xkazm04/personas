@@ -22,7 +22,15 @@ pub(crate) struct PendingApprovalRow {
     pub(crate) created_at: String,
     /// The `external_api_keys.id` that queued it (HTTP-originated rows only).
     pub(crate) requested_by_key_id: Option<String>,
+    /// Set when boot recovery found this row `running`: the app stopped
+    /// while the approved action was executing, so it may already have
+    /// taken effect. Approving it again is a re-run, and every surface that
+    /// lists the row must say so. SQLite `datetime('now')` text, UTC.
+    pub(crate) interrupted_at: Option<String>,
 }
+
+/// The payload key boot recovery stamps on a row it found `running`.
+pub(crate) const INTERRUPTED_AT_KEY: &str = "interruptedAt";
 
 pub(crate) fn pending_approval_rows(
     user_db: &crate::db::UserDbPool,
@@ -86,6 +94,10 @@ pub(crate) fn pending_approval_rows(
             human_review_id,
             created_at,
             requested_by_key_id,
+            interrupted_at: v
+                .get(INTERRUPTED_AT_KEY)
+                .and_then(|x| x.as_str())
+                .map(String::from),
         });
     }
     Ok(out)
@@ -105,6 +117,7 @@ pub fn companion_list_pending_approvals(
             params_json: r.params.to_string(),
             human_review_id: r.human_review_id,
             created_at: r.created_at,
+            interrupted_at: r.interrupted_at,
         })
         .collect())
 }
@@ -194,7 +207,20 @@ pub(crate) async fn execute_claimed(
         }
     };
 
-    finalize_approval(state, &approval_id, status_text)?;
+    // The executor has already run, so a finalize failure must not discard
+    // its outcome: returning `Err` here showed the operator an error for an
+    // action that DID take effect, inviting a second Approve. The row stays
+    // `running`; the next boot's recovery re-lists it marked interrupted,
+    // which is the honest state for "ran, but the decision was not recorded".
+    if let Err(e) = finalize_approval(state, &approval_id, status_text) {
+        tracing::error!(
+            approval_id = %approval_id,
+            action = %action,
+            status = status_text,
+            error = %e,
+            "companion: approved action ran but its approval row could not be finalized"
+        );
+    }
     log_action_episode(state, &action, &embedder_log).await;
 
     Ok(ApprovalOutcome {
@@ -553,15 +579,31 @@ pub(crate) fn finalize_approval(
 /// so the user's consent decision silently vanishes with no card and no way to
 /// retry — and no zombie sweep existed for this table (unlike executions/jobs).
 ///
-/// Reset such rows back to `pending`: the action never actually ran, so it is
-/// safe to re-surface, and the existing consent-freshness window still gates
-/// whether it can be acted on (a long-stale one shows but can't fire). Called
-/// once at startup. Returns the number of rows reset.
+/// Reset such rows back to `pending` so the decision resurfaces, and stamp
+/// `interruptedAt` into the payload. A `running` row means the executor was
+/// started: its side effect (a session spawned, a message sent, a hire made)
+/// may already have happened, so the row must NOT come back as a clean
+/// request. The stamp rides through [`pending_approval_rows`] to every list,
+/// and the cards warn that approving again re-runs the action. The
+/// consent-freshness window still gates whether it can be acted on. The
+/// status stays `pending` (no new status value) so `claim_pending`'s
+/// compare-and-swap and every existing reader stay untouched. A payload that
+/// is not valid JSON is left as it is; the list already skips those rows.
+/// Called once at startup. Returns the number of rows reset.
 pub fn recover_interrupted_approvals(user_db: &crate::db::UserDbPool) -> Result<usize, AppError> {
     let conn = user_db.get()?;
     let reset = conn.execute(
-        "UPDATE companion_approval SET status = ?1 WHERE status = ?2",
-        params![APPROVAL_STATUS_PENDING, APPROVAL_STATUS_RUNNING],
+        "UPDATE companion_approval
+         SET status = ?1,
+             payload = CASE WHEN json_valid(payload)
+                            THEN json_set(payload, '$.' || ?3, datetime('now'))
+                            ELSE payload END
+         WHERE status = ?2",
+        params![
+            APPROVAL_STATUS_PENDING,
+            APPROVAL_STATUS_RUNNING,
+            INTERRUPTED_AT_KEY
+        ],
     )?;
     Ok(reset)
 }
@@ -613,5 +655,85 @@ pub(crate) async fn log_action_episode(
     };
     if let Err(e) = log_result {
         tracing::warn!(error = %e, "companion: failed to log action episode");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn insert(pool: &crate::db::UserDbPool, id: &str) -> Result<(), AppError> {
+        crate::engine::management_api::insert_kp_hire_approval(
+            pool,
+            id,
+            &serde_json::json!({"spec": {"name": "Gig specialist"}, "requestId": id}),
+            "KP job 'x' requests an AI hire",
+            None,
+        )
+    }
+
+    fn listed(
+        pool: &crate::db::UserDbPool,
+        id: &str,
+    ) -> Result<Option<PendingApprovalRow>, AppError> {
+        Ok(pending_approval_rows(pool)?
+            .into_iter()
+            .find(|r| r.id == id))
+    }
+
+    /// The consent defect: a row left `running` by a crash came back as a
+    /// clean pending card, and a second Approve ran the action again with no
+    /// warning. It must come back marked interrupted.
+    #[test]
+    fn a_row_left_running_at_boot_is_listed_as_interrupted() -> Result<(), AppError> {
+        let pool = crate::db::init_test_user_db()?;
+        insert(&pool, "appr_crash")?;
+        insert(&pool, "appr_clean")?;
+        // The Approve click's claim: `pending` -> `running`, then the app dies.
+        assert!(claim_pending(&pool, "appr_crash").is_ok(), "claimed");
+        assert!(
+            listed(&pool, "appr_crash")?.is_none(),
+            "running is not listed"
+        );
+
+        let reset = recover_interrupted_approvals(&pool)?;
+        assert_eq!(reset, 1, "only the running row is recovered");
+
+        let crashed = listed(&pool, "appr_crash")?.expect("re-listed after recovery");
+        assert!(
+            crashed.interrupted_at.is_some(),
+            "an interrupted row must carry its interrupted marker"
+        );
+        assert_eq!(
+            crashed.action, "kp_hire_request",
+            "payload survives the stamp"
+        );
+        assert_eq!(crashed.params["spec"]["name"], "Gig specialist");
+
+        let clean = listed(&pool, "appr_clean")?.expect("clean row listed");
+        assert!(
+            clean.interrupted_at.is_none(),
+            "a clean pending row is not marked"
+        );
+
+        // Approve still works on it: the operator decides, deliberately.
+        assert!(
+            claim_pending(&pool, "appr_crash").is_ok(),
+            "re-run is claimable"
+        );
+        // A second boot with nothing running changes nothing.
+        finalize_approval_for_test(&pool, "appr_crash")?;
+        assert_eq!(recover_interrupted_approvals(&pool)?, 0);
+        Ok(())
+    }
+
+    fn finalize_approval_for_test(pool: &crate::db::UserDbPool, id: &str) -> Result<(), AppError> {
+        let conn = pool.get()?;
+        let changed = conn.execute(
+            "UPDATE companion_approval SET status = ?1 WHERE id = ?2 AND status = ?3",
+            params![APPROVAL_STATUS_APPROVED, id, APPROVAL_STATUS_RUNNING],
+        )?;
+        assert_eq!(changed, 1, "the re-run row finalizes");
+        Ok(())
     }
 }

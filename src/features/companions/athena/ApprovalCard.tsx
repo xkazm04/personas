@@ -43,6 +43,15 @@ export function ApprovalCard({
         </Tooltip>
       </div>
 
+      {approval.interruptedAt && (
+        <div
+          className="rounded-card border border-status-warning/30 bg-status-warning/10 px-2.5 py-1.5 typo-caption text-status-warning"
+          data-testid="companion-approval-interrupted"
+        >
+          {t.athena.approval_interrupted}
+        </div>
+      )}
+
       {approval.rationale && (
         <p className="text-foreground leading-relaxed">{approval.rationale}</p>
       )}

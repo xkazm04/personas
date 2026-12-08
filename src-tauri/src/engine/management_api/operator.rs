@@ -189,6 +189,9 @@ pub(super) fn approval_view(
         "rationale": row.rationale,
         "summary": summary,
         "requestedBy": requested_by,
+        // Set when the app stopped while this approval's action was running:
+        // it may already have taken effect, and approving it re-runs it.
+        "interruptedAt": row.interrupted_at,
     })
 }
 

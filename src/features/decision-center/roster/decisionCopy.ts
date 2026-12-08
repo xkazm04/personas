@@ -64,6 +64,8 @@ export interface DecisionCopy {
   councilNoSummary: string;
   sourceAthena: string;
   lowRisk: string;
+  /** An approval the app stopped mid-execution: it may already have run. */
+  interrupted: string;
   factAction: string;
   /** Human label for an approval's action slug — `athenaLabels.actionLabel`. */
   actionLabel: (action: string) => string;
@@ -114,6 +116,7 @@ export const DEFAULT_DECISION_COPY: DecisionCopy = {
   councilNoSummary: 'The council recorded no summary for this round.',
   sourceAthena: 'Athena',
   lowRisk: 'Low risk',
+  interrupted: 'Interrupted, may already have run',
   factAction: 'Action',
   actionLabel: humanizeSlug,
   chatDone: 'Done',

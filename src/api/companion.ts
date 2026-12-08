@@ -1272,6 +1272,13 @@ export interface PendingApproval {
   paramsJson: string;
   humanReviewId: string | null;
   createdAt: string;
+  /**
+   * Set when the app stopped while this approval's action was running (boot
+   * recovery re-listed it). The action may already have taken effect, so
+   * Approve is a re-run and every card rendering the row must say so.
+   * Optional so fixtures written before the field still type.
+   */
+  interruptedAt?: string | null;
 }
 
 export interface ApprovalOutcome {
