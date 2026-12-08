@@ -8,7 +8,6 @@ laws:
   - failure-not-empty-success
 shared_with: []
 evidence:
-  - src/features/agents/components/ChatThread.tsx              # streamingMessageId: the streaming turn is a flagged list member with identity, one element through settlement
   - src/features/companions/athena/chat/AthenaChatTranscript.tsx  # rows keyed by message id, not index
 ---
 
