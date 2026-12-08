@@ -159,7 +159,7 @@
           "Email only (Gmail)",
           "Chat only (Slack + Telegram)"
         ],
-        "default": "All connected channels (email + messaging + messaging)",
+        "default": "All connected channels (Gmail + Slack + Telegram)",
         "maps_to": "use_cases[uc_inbound_triage].sample_input.monitored_channels",
         "variable_name": "monitored_channels",
         "context": "Channels you skip at the credential step are excluded regardless of this pick. The clone degrades gracefully.",

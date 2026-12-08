@@ -492,7 +492,7 @@
           "Escalate directly to executives or C-suite",
           "Post contract details in public or company-wide Slack channels"
         ],
-        "default": "Void or cancel a legal platform envelope",
+        "default": "Void or cancel a DocuSign envelope",
         "maps_to": null,
         "variable_name": "boundaries",
         "context": "Hard stops to prevent high-stakes irreversible actions without human oversight.",

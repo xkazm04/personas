@@ -190,7 +190,7 @@
           "Slack + Notion",
           "Slack + Notion + URL queue"
         ],
-        "default": "messaging + knowledge base + URL queue",
+        "default": "Slack + Notion + URL queue",
         "maps_to": "use_cases[uc_harvest].sample_input.sources",
         "variable_name": "sources",
         "context": "Connectors you skip at the credential step are excluded here regardless of what you pick. A messaging+knowledge base scan without either credential gracefully degrades to 'URL queue only'.",

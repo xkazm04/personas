@@ -227,7 +227,7 @@
           "Email me with the raw payload for inspection",
           "Discard silently (suppress noise from unknown sources)"
         ],
-        "default": "Log to local file and send a messaging alert for manual review",
+        "default": "Log to local file and send a Slack alert for manual review",
         "maps_to": "use_cases[uc_classify_and_route].sample_input.unknown_payload_handling",
         "variable_name": "unknown_payload_handling",
         "context": "Critical for preventing silent data loss when new webhook sources are onboarded.",
@@ -270,7 +270,7 @@
           "Start empty — I'll define rules conversationally after setup",
           "Generate rules automatically based on my connected services"
         ],
-        "default": "Use template defaults (payments → messaging+spreadsheet, forms → knowledge base+email, errors → messaging)",
+        "default": "Use template defaults (payments → Slack+Airtable, forms → Notion+email, errors → Slack)",
         "maps_to": "use_cases[uc_manage_rules].sample_input.rule_initialization",
         "variable_name": "rule_initialization",
         "context": "Determines whether Router has working rules on day one or waits for user configuration.",
