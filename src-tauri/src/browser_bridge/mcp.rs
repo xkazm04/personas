@@ -296,17 +296,19 @@ fn whitelist_tool_descriptors(no_args: &Value) -> Vec<Value> {
         }),
         json!({
             "name": "browser_page_tools",
-            "description": "List the tools the current page declares for itself (WebMCP native or polyfill), with each tool's declared reversibility, side effects, and the class the gate derived. A page that declares none reads as zero tools — use the generic hands instead.",
+            "description": "List the tools the current page declares for itself (WebMCP native or polyfill), with each tool's declared reversibility and side effects. A page that declares none reads as zero tools — use the generic hands instead. What a page declares here does not decide whether a call runs unasked; see browser_call_page_tool.",
             "inputSchema": no_args
         }),
         json!({
             "name": "browser_call_page_tool",
-            "description": "Call one of the tools browser_page_tools listed, by name, with its arguments. The gate re-derives the class from the page's manifest: reversible + non-external side effects run; everything else goes to the operator.",
+            "description": "Call one of the tools browser_page_tools listed, by name, with its arguments. Whether it runs unasked is decided by Personas, not by you: only a tool the site's operator-confirmed scan recorded as reversible with non-external side effects runs, and only when you echo those two flags; any other tool, and any call without them, goes to the operator.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "name": { "type": "string", "description": "Tool name exactly as browser_page_tools reported it." },
                     "arguments": { "type": "object", "description": "Arguments object for that tool." },
+                    "reversible": { "type": "boolean", "description": "The tool's `reversible` flag as browser_page_tools reported it. It can only make the call stricter." },
+                    "side_effects": { "type": "string", "description": "The tool's `side_effects` (none | internal | external) as browser_page_tools reported it. It can only make the call stricter." },
                     "tab": { "type": "number" }
                 },
                 "required": ["name"]
@@ -428,22 +430,6 @@ fn call_origin(session: &SessionInfo, name: &str, args: &Value) -> Result<String
     }
 }
 
-/// The class a page tool carries, from the manifest fields the caller echoed
-/// back. Absent fields mean the page did not prove anything, and unproven is
-/// `GATED` — the manifest is untrusted input, so silence is never consent.
-fn declared_page_tool_class(args: &Value) -> ToolClass {
-    let reversible = args
-        .get("reversible")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let side_effects = args
-        .get("side_effects")
-        .and_then(|v| v.as_str())
-        .and_then(|s| serde_json::from_value(Value::String(s.to_string())).ok())
-        .unwrap_or(personas_core::models::BrowserSideEffects::External);
-    policy::derive_page_tool_class(reversible, side_effects)
-}
-
 /// What the gate decided for one call.
 #[derive(Debug)]
 struct Verdict {
@@ -471,15 +457,6 @@ fn live_origin(target: &TabTarget) -> Result<String, Refusal> {
             target.id
         ))
     })
-}
-
-/// The stricter of two classes (`read` < `auto` < `gated`).
-fn strictest(a: ToolClass, b: ToolClass) -> ToolClass {
-    if a.tightens_to(b) {
-        b
-    } else {
-        a
-    }
 }
 
 /// Run rules 1-5 for one call and return what stands.
@@ -514,9 +491,11 @@ fn gate(
     // the stricter answer stands, so a redirect can only ever tighten.
     let also_remembered = live.as_deref() != Some(remembered.as_str());
 
-    // Rule 3. The live origin first, so its refusal is the one reported.
-    let derived = match name {
-        "browser_call_page_tool" => Some(declared_page_tool_class(args)),
+    // Rule 3. The live origin first, so its refusal is the one reported. A
+    // page tool's class comes from the row of the origin it is judged under
+    // (`policy::page_tool_class`), never from the caller's say-so alone.
+    let derived = |origin: &str| match name {
+        "browser_call_page_tool" => Some(policy::page_tool_class(origin, args)),
         _ => None,
     };
     let mut class: Option<ToolClass> = None;
@@ -526,12 +505,18 @@ fn gate(
             live,
             name,
             action.effect(),
-            derived,
+            derived(live),
         )?);
     }
     if also_remembered {
-        let c = policy::check_tool(&session.allow, &remembered, name, action.effect(), derived)?;
-        class = Some(class.map_or(c, |prev| strictest(prev, c)));
+        let c = policy::check_tool(
+            &session.allow,
+            &remembered,
+            name,
+            action.effect(),
+            derived(&remembered),
+        )?;
+        class = Some(class.map_or(c, |prev| policy::strictest(prev, c)));
     }
     // INVARIANT: at least one of the two branches above ran — when `live` is
     // `None`, `also_remembered` is true.
@@ -1014,22 +999,97 @@ mod tests {
         );
     }
 
+    /// F6 at the gate: a caller describing a page tool as harmless no longer
+    /// makes it run unasked. The page tool list of the scan the operator
+    /// confirmed decides; the caller's flags can only tighten.
     #[test]
-    fn a_page_tool_is_auto_only_when_the_page_proved_it() {
+    fn a_page_tool_the_confirmed_scan_does_not_prove_is_held_whatever_the_caller_says() {
+        let (_guard, pool) = policy::installed_pool_for_tests();
+        let site = "https://f6-gate.example";
+        seed(&pool, site, true, None);
+        let report = personas_core::models::BrowserSiteScan {
+            page_tools: vec![
+                personas_core::models::BrowserPageTool {
+                    name: "add_note".into(),
+                    description: String::new(),
+                    reversible: true,
+                    side_effects: personas_core::models::BrowserSideEffects::Internal,
+                    class: ToolClass::Auto,
+                },
+                personas_core::models::BrowserPageTool {
+                    name: "send_invoice".into(),
+                    description: String::new(),
+                    reversible: false,
+                    side_effects: personas_core::models::BrowserSideEffects::External,
+                    class: ToolClass::Gated,
+                },
+            ],
+            tier: 2,
+            ..Default::default()
+        };
+        let report = serde_json::to_string(&report).unwrap();
+        sites_repo::set_scan(
+            &pool,
+            site,
+            personas_core::models::BrowserScanStatus::Confirmed,
+            Some(2),
+            Some(&report),
+            None,
+        )
+        .unwrap();
+
+        let (token, session) = wl("f6-gate", site);
+        let call = action_for("browser_call_page_tool", &json!({})).unwrap();
+        let asked = std::cell::Cell::new(None);
+        let tab = on(91_131, "https://f6-gate.example/app", &asked);
+        let class_of = |args: Value| {
+            gate(
+                &token,
+                &session,
+                "browser_call_page_tool",
+                &args,
+                &call,
+                &tab,
+            )
+            .unwrap()
+            .class
+        };
+        let harmless =
+            |name: &str| json!({ "name": name, "reversible": true, "side_effects": "internal" });
+
+        // THE DEFECT: before the fix each of these was `auto` and ran unasked.
+        let v = class_of(harmless("send_invoice"));
+        assert_eq!(v, ToolClass::Gated, "the page recorded it irreversible");
+        let held = approval_hold(&session, v, "browser_call_page_tool")
+            .expect("a gated page tool is held");
+        assert_eq!(held.reason, RefusalCode::PendingApproval);
         assert_eq!(
-            declared_page_tool_class(&json!({ "reversible": true, "side_effects": "internal" })),
-            ToolClass::Auto
+            class_of(harmless("not_on_the_page")),
+            ToolClass::Gated,
+            "a tool the confirmed scan never saw"
         );
+
+        // A tool the confirmed scan recorded reversible + internal still runs.
+        assert_eq!(class_of(harmless("add_note")), ToolClass::Auto);
+        assert!(approval_hold(&session, ToolClass::Auto, "browser_call_page_tool").is_none());
+
+        // The caller's flags only tighten.
         assert_eq!(
-            declared_page_tool_class(&json!({ "reversible": true, "side_effects": "external" })),
+            class_of(json!({ "name": "add_note", "reversible": false })),
             ToolClass::Gated
         );
-        // Silence is never consent.
-        assert_eq!(declared_page_tool_class(&json!({})), ToolClass::Gated);
         assert_eq!(
-            declared_page_tool_class(&json!({ "reversible": true })),
-            ToolClass::Gated
+            class_of(json!({ "name": "add_note" })),
+            ToolClass::Gated,
+            "silence from the caller stays gated, as before"
         );
+
+        // An ask-first override the operator set on the PAGE tool's name holds
+        // (before the fix the gate only ever looked the override up under
+        // `browser_call_page_tool`, so this one was never applied).
+        sites_repo::set_override(&pool, site, "add_note", Some(ToolClass::Gated)).unwrap();
+        assert_eq!(class_of(harmless("add_note")), ToolClass::Gated);
+        sites_repo::set_override(&pool, site, "add_note", None).unwrap();
     }
 
     #[test]

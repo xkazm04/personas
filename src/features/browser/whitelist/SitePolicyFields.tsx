@@ -8,8 +8,10 @@
  * never should be: the repo refuses any class but `gated` with a `forbidden`
  * carrying `refused_loosening`, so a control that offered loosening would be a
  * switch whose only outcome is a refusal. Switching one off clears the
- * override, which returns the tool to the class the page's own manifest
- * implied: that is the ONLY way back up, and it is a reset, not a loosening.
+ * override, which returns the tool to the class the operator-confirmed scan
+ * recorded for it (Rust `policy::page_tool_class`; a tool that scan never saw
+ * stays ask-first): that is the ONLY way back up, and it is a reset, not a
+ * loosening.
  */
 import { AccessibleToggle } from '@/features/shared/components/forms/AccessibleToggle';
 import { FormField } from '@/features/shared/components/forms/FormField';

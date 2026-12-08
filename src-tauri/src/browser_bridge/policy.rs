@@ -209,6 +209,89 @@ pub fn derive_page_tool_class(reversible: bool, side_effects: BrowserSideEffects
     }
 }
 
+/// The stricter of two classes (`read` < `auto` < `gated`).
+pub fn strictest(a: ToolClass, b: ToolClass) -> ToolClass {
+    if a.tightens_to(b) {
+        b
+    } else {
+        a
+    }
+}
+
+/// The class a call's OWN arguments claim for a page tool: `auto` only when
+/// they say `reversible: true` AND name non-external side effects; anything
+/// missing or unparseable reads as `gated` (silence is never consent).
+///
+/// This is a claim by the CALLING AGENT, so [`page_tool_class`] only ever lets
+/// it tighten.
+fn caller_claimed_class(args: &serde_json::Value) -> ToolClass {
+    let reversible = args
+        .get("reversible")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let side_effects = args
+        .get("side_effects")
+        .and_then(|v| v.as_str())
+        .and_then(|s| serde_json::from_value(serde_json::Value::String(s.to_string())).ok())
+        .unwrap_or(BrowserSideEffects::External);
+    derive_page_tool_class(reversible, side_effects)
+}
+
+/// The class a `browser_call_page_tool` call carries before rule 3, decided
+/// on THIS side of the bridge (operator decision 2026-12-08).
+///
+/// The table is the page tool list of the scan the operator CONFIRMED for the
+/// Whitelist row governing `origin`, keyed by the page tool's name (`name` in
+/// `args`): a tool there is `auto` only when the confirmed scan recorded it
+/// reversible and non-external AND did not record it tighter, and an
+/// ask-first override the operator set on that tool's name holds too. Every
+/// other case is `gated`: no `name`, a tool the confirmed scan does not list,
+/// a row with no confirmed scan (never scanned, proposed, running, failed),
+/// no row, or a Whitelist that cannot be read.
+///
+/// The calling agent's own `reversible` / `side_effects` arguments are read
+/// the way they always were and can only make the answer STRICTER: the result
+/// is the stricter of the table's class and theirs. Before this, the caller's
+/// claim WAS the class, so an agent could call any unlisted or irreversible
+/// page tool unasked by describing it as harmless.
+///
+/// The page's manifest is still untrusted input — a hostile page can declare
+/// its own tool reversible at scan time. The operator's Confirm and ask-first
+/// override are the brakes on that; this function removes only the CALLER's
+/// ability to assert it on the page's behalf.
+pub fn page_tool_class(origin: &str, args: &serde_json::Value) -> ToolClass {
+    let caller = caller_claimed_class(args);
+    let Some(tool) = args
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return ToolClass::Gated;
+    };
+    let Ok(Some(site)) = lookup(origin) else {
+        return ToolClass::Gated;
+    };
+    if site.scan_status != personas_core::models::BrowserScanStatus::Confirmed {
+        return ToolClass::Gated;
+    }
+    let Some(listed) = site
+        .scan_report
+        .as_ref()
+        .and_then(|report| report.0.page_tools.iter().find(|t| t.name == tool))
+    else {
+        return ToolClass::Gated;
+    };
+    let mut class = strictest(
+        derive_page_tool_class(listed.reversible, listed.side_effects),
+        listed.class,
+    );
+    if let Some(&overridden) = site.overrides.get(tool) {
+        class = strictest(class, overridden);
+    }
+    strictest(class, caller)
+}
+
 /// The class the bridge's OWN tools carry, from their effect: a read or a
 /// host-addressing call auto-fires, a write goes to the operator.
 pub fn class_for_effect(effect: Effect) -> ToolClass {
@@ -605,6 +688,139 @@ mod tests {
             ToolClass::Auto,
             "the exact row governs api.patterned.example, not the pattern"
         );
+    }
+
+    /// F6: the class of a page tool comes from the confirmed scan's page tool
+    /// list, keyed by name; the caller's flags can only tighten; anything
+    /// unknown is gated.
+    #[test]
+    fn a_page_tools_class_is_the_confirmed_scans_and_the_caller_can_only_tighten() {
+        use personas_core::models::{BrowserPageTool, BrowserScanStatus, BrowserSiteScan};
+        use serde_json::json;
+
+        let (_guard, pool) = installed_pool_for_tests();
+        let tool = |name: &str, reversible: bool, fx: BrowserSideEffects, class: ToolClass| {
+            BrowserPageTool {
+                name: name.into(),
+                description: String::new(),
+                reversible,
+                side_effects: fx,
+                class,
+            }
+        };
+        let report = serde_json::to_string(&BrowserSiteScan {
+            page_tools: vec![
+                tool(
+                    "add_note",
+                    true,
+                    BrowserSideEffects::Internal,
+                    ToolClass::Auto,
+                ),
+                tool("no_fx", true, BrowserSideEffects::None, ToolClass::Auto),
+                tool(
+                    "send_mail",
+                    false,
+                    BrowserSideEffects::External,
+                    ToolClass::Gated,
+                ),
+                tool(
+                    "ext_rev",
+                    true,
+                    BrowserSideEffects::External,
+                    ToolClass::Gated,
+                ),
+                // The scan recorded a tighter class than the flags imply.
+                tool(
+                    "tightened",
+                    true,
+                    BrowserSideEffects::Internal,
+                    ToolClass::Gated,
+                ),
+            ],
+            tier: 2,
+            ..Default::default()
+        })
+        .unwrap();
+        let confirmed = "https://f6-confirmed.example";
+        let proposed = "https://f6-proposed.example";
+        let unscanned = "https://f6-unscanned.example";
+        let wild = "https://*.f6-pattern.example";
+        for origin in [confirmed, proposed, unscanned, wild] {
+            sites_repo::upsert(
+                &pool,
+                UpsertBrowserSiteInput {
+                    origin: origin.into(),
+                    enabled: Some(true),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+        for (origin, status) in [
+            (confirmed, BrowserScanStatus::Confirmed),
+            (wild, BrowserScanStatus::Confirmed),
+            (proposed, BrowserScanStatus::Proposed),
+        ] {
+            sites_repo::set_scan(&pool, origin, status, Some(2), Some(&report), None).unwrap();
+        }
+
+        let harmless =
+            |name: &str| json!({ "name": name, "reversible": true, "side_effects": "internal" });
+        use ToolClass::{Auto, Gated};
+        // (origin, caller args, class) — caller flag present / absent, tool
+        // known / unknown, report confirmed / not, row / no row.
+        let cases: Vec<(&str, serde_json::Value, ToolClass)> = vec![
+            // Known tool the page proved harmless: auto, with the caller's
+            // matching flags (as before the fix).
+            (confirmed, harmless("add_note"), Auto),
+            (confirmed, harmless("no_fx"), Auto),
+            // Caller absent flags: gated, as before (the caller may only
+            // tighten, and silence reads as gated).
+            (confirmed, json!({ "name": "add_note" }), Gated),
+            // Caller tightens.
+            (
+                confirmed,
+                json!({ "name": "add_note", "reversible": false, "side_effects": "internal" }),
+                Gated,
+            ),
+            (
+                confirmed,
+                json!({ "name": "add_note", "reversible": true, "side_effects": "external" }),
+                Gated,
+            ),
+            // THE DEFECT: caller says harmless, the page/scan says otherwise.
+            (confirmed, harmless("send_mail"), Gated),
+            (confirmed, harmless("ext_rev"), Gated),
+            (confirmed, harmless("tightened"), Gated),
+            // Unknown tool, no name, empty name.
+            (confirmed, harmless("not_listed"), Gated),
+            (
+                confirmed,
+                json!({ "reversible": true, "side_effects": "internal" }),
+                Gated,
+            ),
+            (confirmed, harmless("  "), Gated),
+            // A scan the operator has not confirmed is no table.
+            (proposed, harmless("add_note"), Gated),
+            (unscanned, harmless("add_note"), Gated),
+            // No row at all.
+            ("https://f6-unlisted.example", harmless("add_note"), Gated),
+            // A pattern row's confirmed scan governs the family.
+            ("https://app.f6-pattern.example", harmless("add_note"), Auto),
+        ];
+        for (origin, args, want) in cases {
+            assert_eq!(page_tool_class(origin, &args), want, "{origin} {args}");
+        }
+
+        // An ask-first override on the page tool's own name holds.
+        sites_repo::set_override(&pool, confirmed, "add_note", Some(ToolClass::Gated)).unwrap();
+        assert_eq!(page_tool_class(confirmed, &harmless("add_note")), Gated);
+        sites_repo::set_override(&pool, confirmed, "add_note", None).unwrap();
+        assert_eq!(page_tool_class(confirmed, &harmless("add_note")), Auto);
+
+        assert_eq!(strictest(ToolClass::Read, Auto), Auto);
+        assert_eq!(strictest(Gated, Auto), Gated);
+        assert_eq!(strictest(Auto, Auto), Auto);
     }
 
     #[test]

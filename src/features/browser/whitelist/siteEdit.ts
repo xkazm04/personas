@@ -7,7 +7,8 @@
 // TIGHTEN-ONLY, BY CONSTRUCTION. An override is either set to `gated` or
 // cleared. Rust refuses every other class with `refused_loosening`, so no plan
 // this module produces can ask for one; clearing returns the tool to the class
-// the page's own manifest implied, which is a reset, not a loosening.
+// the operator-confirmed scan recorded for it (`policy::page_tool_class`; a
+// tool that scan never saw stays ask-first), which is a reset, not a loosening.
 
 import * as browserApi from '@/api/browser';
 

@@ -131,23 +131,6 @@ fn write_action(tool: &str, args: &Value) -> Option<Action> {
     })
 }
 
-/// The class a page tool declares, from the fields the caller echoed back.
-/// Absent fields mean the page proved nothing, and unproven is GATED — the
-/// same reading `mcp::declared_page_tool_class` takes, for the same reason:
-/// a page manifest is untrusted input and silence is never consent.
-fn declared_page_tool_class(args: &Value) -> policy::ToolClass {
-    let reversible = args
-        .get("reversible")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let side_effects = args
-        .get("side_effects")
-        .and_then(|v| v.as_str())
-        .and_then(|s| serde_json::from_value(Value::String(s.to_string())).ok())
-        .unwrap_or(personas_core::models::BrowserSideEffects::External);
-    policy::derive_page_tool_class(reversible, side_effects)
-}
-
 /// Run one already-approved page write through rules 3-5 and a backend.
 ///
 /// Rules 1-2 (`check_navigation`) are not re-run here for a reason worth
@@ -179,9 +162,12 @@ pub(crate) async fn perform_gated_action(
             ));
     };
 
-    // Rule 3 — the class that stands after the origin's overrides.
+    // Rule 3 — the class that stands after the origin's overrides. A page
+    // tool's class is the one `policy::page_tool_class` decides from the
+    // operator's confirmed scan (the caller's flags may only tighten it), the
+    // same derivation the MCP gate uses: one reader, not two.
     let derived = match tool {
-        "browser_call_page_tool" => Some(declared_page_tool_class(args)),
+        "browser_call_page_tool" => Some(policy::page_tool_class(origin, args)),
         _ => None,
     };
     policy::check_tool(&session.allow, origin, tool, action.effect(), derived)?;
@@ -745,27 +731,25 @@ mod tests {
         }
     }
 
-    /// An unproven page tool is GATED. Silence from a page manifest is never
-    /// consent — the same reading `mcp.rs` takes.
+    /// The approval lane reads a page tool's class through the one server-side
+    /// derivation (`policy::page_tool_class`): with no confirmed scan behind
+    /// it, a caller describing the tool as harmless still gets GATED.
     #[test]
-    fn an_unproven_page_tool_is_gated() {
-        assert_eq!(
-            declared_page_tool_class(&json!({})),
-            policy::ToolClass::Gated
-        );
-        assert_eq!(
-            declared_page_tool_class(&json!({ "reversible": true })),
-            policy::ToolClass::Gated,
-            "reversible with unstated side effects is still gated"
-        );
-        assert_eq!(
-            declared_page_tool_class(&json!({ "reversible": true, "side_effects": "internal" })),
-            policy::ToolClass::Auto
-        );
-        assert_eq!(
-            declared_page_tool_class(&json!({ "reversible": true, "side_effects": "external" })),
-            policy::ToolClass::Gated
-        );
+    fn a_page_tool_the_caller_calls_harmless_is_still_gated_without_a_confirmed_scan() {
+        // The gate's pool is process-wide; take turns with the tests seeding it.
+        let (_guard, _pool) = policy::installed_pool_for_tests();
+        for args in [
+            json!({}),
+            json!({ "name": "t", "reversible": true }),
+            json!({ "name": "t", "reversible": true, "side_effects": "internal" }),
+            json!({ "name": "t", "reversible": true, "side_effects": "external" }),
+        ] {
+            assert_eq!(
+                policy::page_tool_class("https://f6-approval-unlisted.example", &args),
+                policy::ToolClass::Gated,
+                "{args}"
+            );
+        }
     }
 
     /// `perform_gated_action` refuses a tool outside the write set BEFORE it
