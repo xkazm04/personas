@@ -104,6 +104,7 @@ mod e74_rotation_anomaly_opt_in;
 mod e75_incident_continuation_outcome;
 mod e76_mcp_env_values_out_of_definition;
 mod e77_persona_events_source_index;
+mod e78_memory_tombstones;
 
 mod c01_plugin_tables;
 mod c02_dev_goals_and_kpis;
@@ -204,6 +205,7 @@ pub(super) fn run_incremental(conn: &Connection) -> Result<(), AppError> {
     e75_incident_continuation_outcome::run(conn)?;
     e76_mcp_env_values_out_of_definition::run(conn)?;
     e77_persona_events_source_index::run(conn)?;
+    e78_memory_tombstones::run(conn)?;
 
     Ok(())
 }

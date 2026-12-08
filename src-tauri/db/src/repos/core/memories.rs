@@ -732,6 +732,36 @@ pub fn is_forgotten(pool: &DbPool, persona_id: &str, fact_key: &str) -> Result<b
 /// the FIRST reason — the original act of forgetting is the record that
 /// matters). FK-less by table design: the tombstone must survive the deletion
 /// of everything it refers to.
+/// The delete half of the cloud memory projection: record that each
+/// `(memory_id, persona_id)` was deleted, on the connection (and so inside the
+/// transaction) that deletes the rows. With cloud sync on, `synced_memories`
+/// holds every memory's title and content; the sync pass reads these rows
+/// after its cursor and deletes the cloud copies by id, so a memory the user
+/// made the agent forget does not stay readable on the phone and the web.
+/// Every delete door below calls this; a door that skipped it would leave its
+/// rows in the cloud for good. The newest delete wins, like
+/// `chat_session_tombstones`. Not the fact-key `persona_memory_tombstone`
+/// above, which bars re-derivation and is written for user deletes only.
+fn tombstone_deleted_memories(
+    conn: &rusqlite::Connection,
+    victims: &[(String, String)],
+) -> Result<(), AppError> {
+    if victims.is_empty() {
+        return Ok(());
+    }
+    let deleted_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let mut stmt = conn.prepare_cached(
+        "INSERT INTO memory_tombstones (memory_id, persona_id, deleted_at)
+         VALUES (?1, ?2, ?3)
+         ON CONFLICT(memory_id) DO UPDATE SET
+           persona_id = excluded.persona_id, deleted_at = excluded.deleted_at",
+    )?;
+    for (memory_id, persona_id) in victims {
+        stmt.execute(params![memory_id, persona_id, deleted_at])?;
+    }
+    Ok(())
+}
+
 pub fn tombstone_fact(
     pool: &DbPool,
     persona_id: &str,
@@ -1208,21 +1238,25 @@ pub fn batch_delete(pool: &DbPool, ids: &[String]) -> Result<i64, AppError> {
         // Capture the victims (id + contemporaneous title) BEFORE the rows
         // vanish — the reaper ledger records them at the door.
         let mut victims: Vec<(String, Option<String>)> = Vec::new();
+        let mut owners: Vec<(String, String)> = Vec::new();
         for chunk in ids.chunks(CHUNK_SIZE) {
             let ph = chunk.iter().map(|_| "?").collect::<Vec<_>>().join(",");
             let ps: Vec<&dyn rusqlite::ToSql> =
                 chunk.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
             let mut stmt = tx.prepare(&format!(
-                "SELECT id, title FROM persona_memories WHERE id IN ({ph})"
+                "SELECT id, title, persona_id FROM persona_memories WHERE id IN ({ph})"
             ))?;
             let rows = stmt.query_map(ps.as_slice(), |r| {
                 Ok((
                     r.get::<_, String>("id")?,
                     r.get::<_, Option<String>>("title")?,
+                    r.get::<_, String>("persona_id")?,
                 ))
             })?;
             for r in rows {
-                victims.push(r?);
+                let (id, title, persona_id) = r?;
+                owners.push((id.clone(), persona_id));
+                victims.push((id, title));
             }
         }
 
@@ -1233,6 +1267,9 @@ pub fn batch_delete(pool: &DbPool, ids: &[String]) -> Result<i64, AppError> {
             let rows = tx.execute(&sql, qb.params_ref().as_slice())?;
             total_deleted += rows as i64;
         }
+        // The victims were read inside this IMMEDIATE transaction, so they are
+        // exactly the rows the delete removed.
+        tombstone_deleted_memories(&tx, &owners)?;
 
         tx.commit()?;
         // MEMORY CONTRACT (7): drop the deleted rows' vectors via the reaper
@@ -1442,15 +1479,21 @@ pub fn get_archivable_candidates(
 /// runs the reaper cascade (registry + ledger) like every other delete door.
 pub fn delete(pool: &DbPool, id: &str) -> Result<bool, AppError> {
     timed_query!("persona_memories", "persona_memories::delete", {
-        let conn = pool.conn("memories::delete")?;
-        let row: Option<(String, Option<String>, Option<String>)> = conn
+        let mut conn = pool.conn("memories::delete")?;
+        // One transaction: the delete and its cloud tombstone land together.
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let row: Option<(String, Option<String>, Option<String>)> = tx
             .query_row(
                 "SELECT persona_id, title, fact_key FROM persona_memories WHERE id = ?1",
                 params![id],
                 |r| Ok((r.get("persona_id")?, r.get("title")?, r.get("fact_key")?)),
             )
             .optional()?;
-        let rows = conn.execute("DELETE FROM persona_memories WHERE id = ?1", params![id])?;
+        let rows = tx.execute("DELETE FROM persona_memories WHERE id = ?1", params![id])?;
+        if let (true, Some((persona_id, _, _))) = (rows > 0, row.as_ref()) {
+            tombstone_deleted_memories(&tx, &[(id.to_string(), persona_id.clone())])?;
+        }
+        tx.commit()?;
         if rows > 0 {
             // Living-agent forgetting: a user-initiated delete of a
             // fact-keyed memory is a deliberate act of forgetting — the
@@ -1484,18 +1527,25 @@ pub fn delete(pool: &DbPool, id: &str) -> Result<bool, AppError> {
 /// Returns `Ok(false)` when nothing was deleted (row absent OR core-protected).
 pub fn delete_non_core(pool: &DbPool, id: &str) -> Result<bool, AppError> {
     timed_query!("persona_memories", "persona_memories::delete_non_core", {
-        let conn = pool.conn("memories::delete_non_core")?;
-        let title: Option<String> = conn
+        let mut conn = pool.conn("memories::delete_non_core")?;
+        // One transaction: the delete and its cloud tombstone land together.
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let row: Option<(Option<String>, String)> = tx
             .query_row(
-                "SELECT title FROM persona_memories WHERE id = ?1 AND tier != 'core'",
+                "SELECT title, persona_id FROM persona_memories WHERE id = ?1 AND tier != 'core'",
                 params![id],
-                |r| r.get("title"),
+                |r| Ok((r.get("title")?, r.get("persona_id")?)),
             )
             .optional()?;
-        let affected = conn.execute(
+        let affected = tx.execute(
             "DELETE FROM persona_memories WHERE id = ?1 AND tier != 'core'",
             params![id],
         )?;
+        if let (true, Some((_, persona_id))) = (affected > 0, row.as_ref()) {
+            tombstone_deleted_memories(&tx, &[(id.to_string(), persona_id.clone())])?;
+        }
+        tx.commit()?;
+        let title = row.and_then(|(t, _)| t);
         if affected > 0 {
             memory_reaper::run_memory_reapers(pool, vec![(id.to_string(), title)]);
         }
@@ -1519,19 +1569,30 @@ pub fn delete_all(pool: &DbPool) -> Result<usize, AppError> {
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         // Capture the victims BEFORE the unscoped delete destroys the only
         // handle the reaper ledger could record.
-        let victims: Vec<(String, Option<String>)> = {
-            let mut stmt =
-                tx.prepare("SELECT id, title FROM persona_memories WHERE tier != 'core'")?;
+        let rows_out: Vec<(String, Option<String>, String)> = {
+            let mut stmt = tx.prepare(
+                "SELECT id, title, persona_id FROM persona_memories WHERE tier != 'core'",
+            )?;
             let rows = stmt.query_map([], |r| {
                 Ok((
                     r.get::<_, String>("id")?,
                     r.get::<_, Option<String>>("title")?,
+                    r.get::<_, String>("persona_id")?,
                 ))
             })?;
             rows.collect::<Result<Vec<_>, _>>()?
         };
         let n = tx.execute("DELETE FROM persona_memories WHERE tier != 'core'", [])?;
+        let owners: Vec<(String, String)> = rows_out
+            .iter()
+            .map(|(id, _, persona_id)| (id.clone(), persona_id.clone()))
+            .collect();
+        tombstone_deleted_memories(&tx, &owners)?;
         tx.commit()?;
+        let victims: Vec<(String, Option<String>)> = rows_out
+            .into_iter()
+            .map(|(id, title, _)| (id, title))
+            .collect();
         if n > 0 {
             memory_reaper::run_memory_reapers(pool, victims);
         }
@@ -1692,6 +1753,15 @@ pub fn merge(
         tx.execute(
             "DELETE FROM persona_memories WHERE id = ?1",
             params![delete_id_b],
+        )?;
+        // The merged row syncs as a new memory; the two sources leave the
+        // cloud mirror by their tombstones.
+        tombstone_deleted_memories(
+            &tx,
+            &[
+                (delete_id_a.to_string(), mem_a.persona_id.clone()),
+                (delete_id_b.to_string(), mem_b.persona_id.clone()),
+            ],
         )?;
 
         tx.commit()?;
@@ -4145,5 +4215,116 @@ mod vec_tests {
 
         // Idempotent: a second sweep on the now-clean corpus cleans nothing.
         assert_eq!(gc_archived_memory_embeddings(&main, &vp, 100).unwrap(), 0);
+    }
+}
+
+/// The delete half of the cloud memory projection: every delete door writes a
+/// `memory_tombstones` row for what it removed, so the sync pass can remove the
+/// cloud copy.
+#[cfg(test)]
+mod cloud_tombstone_tests {
+    use super::*;
+    use crate::init_test_db;
+    use crate::models::{CreatePersonaInput, CreatePersonaMemoryInput};
+    use crate::repos::core::personas;
+
+    fn persona(pool: &DbPool) -> Result<String, AppError> {
+        Ok(personas::create(
+            pool,
+            CreatePersonaInput {
+                name: "Forgetful Agent".into(),
+                system_prompt: "You forget on request.".into(),
+                project_id: None,
+                description: None,
+                structured_prompt: None,
+                icon: None,
+                color: None,
+                enabled: Some(true),
+                max_concurrent: None,
+                timeout_ms: None,
+                model_profile: None,
+                max_budget_usd: None,
+                max_turns: None,
+                design_context: None,
+                notification_channels: None,
+                lifecycle: None,
+            },
+        )?
+        .id)
+    }
+
+    fn input(persona_id: &str, title: &str) -> CreatePersonaMemoryInput {
+        CreatePersonaMemoryInput {
+            persona_id: persona_id.to_string(),
+            title: title.to_string(),
+            content: format!("Private detail behind {title}."),
+            category: None,
+            source_execution_id: None,
+            importance: None,
+            tags: None,
+            use_case_id: None,
+        }
+    }
+
+    fn memory(pool: &DbPool, persona_id: &str, title: &str) -> Result<String, AppError> {
+        Ok(create(pool, input(persona_id, title))?.id)
+    }
+
+    fn tombstoned(pool: &DbPool) -> Result<Vec<(String, String)>, AppError> {
+        let conn = pool.get()?;
+        let mut stmt =
+            conn.prepare("SELECT memory_id, persona_id FROM memory_tombstones ORDER BY memory_id")?;
+        let rows = stmt.query_map([], |r| Ok((r.get("memory_id")?, r.get("persona_id")?)))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    #[test]
+    fn every_delete_door_tombstones_what_it_removed() -> Result<(), AppError> {
+        let pool = init_test_db()?;
+        let p = persona(&pool)?;
+        let by_delete = memory(&pool, &p, "deleted one by one")?;
+        let by_non_core = memory(&pool, &p, "deleted unless core")?;
+        let by_batch_a = memory(&pool, &p, "batch member a")?;
+        let by_batch_b = memory(&pool, &p, "batch member b")?;
+        let merge_a = memory(&pool, &p, "merge source a")?;
+        let merge_b = memory(&pool, &p, "merge source b")?;
+        let by_all = memory(&pool, &p, "cleared with the rest")?;
+
+        assert!(
+            tombstoned(&pool)?.is_empty(),
+            "creating writes no tombstone"
+        );
+
+        assert!(delete(&pool, &by_delete)?);
+        assert!(delete_non_core(&pool, &by_non_core)?);
+        assert_eq!(
+            batch_delete(&pool, &[by_batch_a.clone(), by_batch_b.clone()])?,
+            2
+        );
+        let merged = merge(&pool, input(&p, "merged result"), &merge_a, &merge_b)?;
+        // A delete of a missing row tombstones nothing.
+        assert!(!delete(&pool, "no-such-memory")?);
+
+        let mut expected = vec![
+            by_delete.clone(),
+            by_non_core.clone(),
+            by_batch_a,
+            by_batch_b,
+            merge_a,
+            merge_b,
+        ];
+        expected.sort();
+        let got: Vec<String> = tombstoned(&pool)?.into_iter().map(|(id, _)| id).collect();
+        assert_eq!(got, expected);
+
+        // `delete_all` clears the rest (non-core): the merged row and by_all.
+        let cleared = delete_all(&pool)?;
+        assert!(cleared >= 2, "cleared {cleared}");
+        let after: Vec<(String, String)> = tombstoned(&pool)?;
+        assert!(after.iter().any(|(id, _)| id == &by_all));
+        assert!(after.iter().any(|(id, _)| id == &merged.id));
+        assert!(after.iter().all(|(_, owner)| owner == &p), "owner recorded");
+        assert_eq!(after.len(), 6 + cleared, "one tombstone per removed row");
+        Ok(())
     }
 }
