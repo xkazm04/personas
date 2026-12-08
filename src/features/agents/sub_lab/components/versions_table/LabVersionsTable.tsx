@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { GitBranch, Star, AlertTriangle, FileDown, ClipboardCopy, Check } from 'lucide-react';
 import { copyText } from '@/hooks/utility/interaction/useCopyToClipboard';
 import {
@@ -61,8 +61,9 @@ export function LabVersionsTable() {
   const lab = t.agents.lab;
 
   const selectedPersona = useAgentStore((s) => s.selectedPersona);
-  const promptVersions = useAgentStore((s) => s.promptVersions);
-  const versionRatings = useAgentStore((s) => s.versionRatings);
+  const storedVersions = useAgentStore((s) => s.promptVersions);
+  const storedRatings = useAgentStore((s) => s.versionRatings);
+  const versionsError = useAgentStore((s) => s.sliceErrors?.['lab.fetchVersions']);
   const baselinePin = useAgentStore((s) => s.baselinePin);
   const fetchVersions = useAgentStore((s) => s.fetchVersions);
   const fetchVersionRatings = useAgentStore((s) => s.fetchVersionRatings);
@@ -83,14 +84,35 @@ export function LabVersionsTable() {
   const [reconcile, setReconcile] = useState<{ conflicts: OverrideConflict[]; promotedLabel: string } | null>(null);
   const [reportCopied, setReportCopied] = useState(false);
 
+  // The store slot is global: it may still hold the previously opened agent's
+  // versions until this agent's fetch lands. Only this persona's rows render.
+  const promptVersions = useMemo(
+    () => storedVersions.filter((v) => v.persona_id === personaId),
+    [storedVersions, personaId],
+  );
+  const versionRatings = useMemo(() => {
+    const ids = new Set(promptVersions.map((v) => v.id));
+    return storedRatings.filter((r) => ids.has(r.versionId));
+  }, [storedRatings, promptVersions]);
+
   const [loading, setLoading] = useState(false);
+  const loadSeq = useRef(0);
+  const load = useCallback(
+    (id: string) => {
+      // Only the latest load may end the loading state.
+      const seq = ++loadSeq.current;
+      setLoading(true);
+      void Promise.all([fetchVersions(id), fetchVersionRatings(id)]).finally(() => {
+        if (loadSeq.current === seq) setLoading(false);
+      });
+    },
+    [fetchVersions, fetchVersionRatings],
+  );
   useEffect(() => {
     if (!personaId) return;
-    setLoading(true);
     loadBaseline(personaId);
-    void Promise.all([fetchVersions(personaId), fetchVersionRatings(personaId)])
-      .finally(() => setLoading(false));
-  }, [personaId, fetchVersions, fetchVersionRatings, loadBaseline]);
+    load(personaId);
+  }, [personaId, load, loadBaseline]);
 
   // Refresh ratings + clear the measuring spinner when an arena run finishes.
   const prevRunning = useRef(false);
@@ -328,6 +350,8 @@ export function LabVersionsTable() {
         getRowKey={(row) => row.key}
         density="compact"
         isLoading={loading && rows.length === 0}
+        error={!loading && versionsError ? lab.vr_load_failed : null}
+        onRetry={() => load(personaId)}
         ariaLabel={lab.vr_title}
         emptyArt="archive"
         emptyTitle={lab.vr_empty_title}

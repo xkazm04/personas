@@ -425,6 +425,19 @@ export const createLabSlice: StateCreator<AgentStore, [], [], LabSlice> = (set, 
   const ab     = createLabCrud<LabAbRun, LabAbResult>('abRuns', 'abResultsMap', 'A/B', { list: api.labListAbRuns, results: api.labGetAbResults, remove: api.labDeleteAbRun, cancel: api.labCancelAb }, set, get, abLifecycle);
   const matrix = createLabCrud<LabMatrixRun, LabMatrixResult>('matrixRuns', 'matrixResultsMap', 'matrix', { list: api.labListMatrixRuns, results: api.labGetMatrixResults, remove: api.labDeleteMatrixRun, cancel: api.labCancelMatrix }, set, get, matrixLifecycle);
   const eval_  = createLabCrud<LabEvalRun, LabEvalResult>('evalRuns', 'evalResultsMap', 'eval', { list: api.labListEvalRuns, results: api.labGetEvalResults, remove: api.labDeleteEvalRun, cancel: api.labCancelEval }, set, get, evalLifecycle);
+  // `promptVersions` / `versionRatings` are one global slot shared by every
+  // persona. Only the latest fetch may write them, so a slow reply for the
+  // persona the user just left cannot overwrite the one they switched to.
+  const versionsLatestWins = createLatestWins();
+  const ratingsLatestWins = createLatestWins();
+  /** Drop a scoped error entry so it describes only the latest request. */
+  const clearActionError = (action: string) => {
+    if (!get().sliceErrors?.[action]) return;
+    set((state) => {
+      const { [action]: _cleared, ...rest } = state.sliceErrors ?? {};
+      return { sliceErrors: rest };
+    });
+  };
 
   return {
     // Mode
@@ -581,10 +594,14 @@ export const createLabSlice: StateCreator<AgentStore, [], [], LabSlice> = (set, 
     // Versions
     promptVersions: [],
     fetchVersions: async (personaId) => {
+      const token = versionsLatestWins.next();
+      clearActionError("lab.fetchVersions");
       try {
         const versions = await api.labGetVersions(personaId);
+        if (!versionsLatestWins.isCurrent(token)) return;
         set({ promptVersions: versions });
       } catch (err) {
+        if (!versionsLatestWins.isCurrent(token)) return;
         reportError(err, "Failed to fetch prompt versions", set, { action: "lab.fetchVersions" });
       }
     },
@@ -636,10 +653,14 @@ export const createLabSlice: StateCreator<AgentStore, [], [], LabSlice> = (set, 
     // Version × Model ratings
     versionRatings: [],
     fetchVersionRatings: async (personaId) => {
+      const token = ratingsLatestWins.next();
+      clearActionError("lab.fetchVersionRatings");
       try {
         const ratings = await api.labGetVersionRatings(personaId);
+        if (!ratingsLatestWins.isCurrent(token)) return;
         set({ versionRatings: ratings });
       } catch (err) {
+        if (!ratingsLatestWins.isCurrent(token)) return;
         reportError(err, "Failed to fetch version ratings", set, { action: "lab.fetchVersionRatings" });
       }
     },
