@@ -4041,10 +4041,6 @@
           "reason": "TETHERED mirror (repo law): AUTOMATION_MAX_ATTEMPTS / _MIN_ATTEMPT_MS / _MAX_BACKOFF_MS size the trigger/test IPC wait from the backend run budget (engine/src/automation_runner.rs invoke_automation); src/api/agents/__tests__/automationRunTimeoutParity.test.ts reads those Rust figures at run time, so the two cannot drift (scan-sweep 2026-10-19, ecc37bc973)"
         },
         {
-          "path": "src/api/agents/__tests__/automationRunTimeoutParity.test.ts",
-          "reason": "the parity test that tethers the automations.ts mirror: its comment names the Rust source it reads, it does not declare a second copy of the rule"
-        },
-        {
           "path": "src/features/plugins/gitlab/components/pipelineHelpers.tsx",
           "reason": "TETHERED mirror (repo law): slugifyPersonaName mirrors slugify_persona_name in src-tauri/src/commands/infrastructure/gitlab.rs; src/features/plugins/gitlab/components/__tests__/pipelineForAgent.test.ts reads the Rust source at run time and checks the pinned names, so the two cannot drift (scan-sweep 2026-10-19, 7e2fde4cd0)"
         },
