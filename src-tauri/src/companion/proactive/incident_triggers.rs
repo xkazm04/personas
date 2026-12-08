@@ -128,6 +128,8 @@ mod tests {
             resolved_at: None,
             resolution_note: None,
             continued_at: None,
+            continuation_outcome: None,
+            continuation_execution_id: None,
             created_at: "2026-01-01T00:00:00Z".into(),
         }
     }

@@ -151,7 +151,46 @@ pub struct AuditIncident {
     /// continued; the consumer claims it atomically so a re-run fires at most
     /// once.
     pub continued_at: Option<String>,
+    /// What the continuation did after its claim: a [`ContinuationOutcome`]
+    /// token (`resumed` / `moot` / `refused` / `failed`). NULL on a row with
+    /// `continued_at` set means the outcome was never recorded (claimed before
+    /// the e75 migration, or the write failed): never read it as resumed.
+    pub continuation_outcome: Option<String>,
+    /// The continuation execution row a persona-blocker continuation created
+    /// (set on `resumed`, and on `failed` when the row exists but did not start).
+    pub continuation_execution_id: Option<String>,
     pub created_at: String,
+}
+
+/// What the incident-continuation loop did with a claimed incident. Stored as
+/// its token in `audit_incidents.continuation_outcome`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContinuationOutcome {
+    /// The blocked work was re-run (a continuation execution was admitted, or
+    /// the parked team assignment's failed steps were resumed).
+    Resumed,
+    /// Nothing was left to continue: the blocked run or its persona is gone,
+    /// or the parked assignment has no failed step any more.
+    Moot,
+    /// Continuing was refused on purpose (a simulation origin, or the blocked
+    /// run's task context is missing or unreadable). Needs a human.
+    Refused,
+    /// Continuing was attempted and failed (the retry row or the start or the
+    /// assignment resume errored). Needs a human.
+    Failed,
+}
+
+impl ContinuationOutcome {
+    pub const TOKENS: &'static [&'static str] = &["resumed", "moot", "refused", "failed"];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ContinuationOutcome::Resumed => "resumed",
+            ContinuationOutcome::Moot => "moot",
+            ContinuationOutcome::Refused => "refused",
+            ContinuationOutcome::Failed => "failed",
+        }
+    }
 }
 
 /// Input shape for promoting a source row into an incident.

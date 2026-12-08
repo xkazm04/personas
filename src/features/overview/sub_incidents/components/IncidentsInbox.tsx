@@ -29,6 +29,7 @@ import { IncidentsFilterBar } from './IncidentsFilterBar';
 import { IncidentDetailModal } from './IncidentDetailModal';
 import { IncidentsLedgerDossier } from './ledger/IncidentsLedgerDossier';
 import { AutonomousLogPanel } from './autonomous/AutonomousLogPanel';
+import { countResumed } from './autonomous/autonomousLogTypes';
 import type { AuditIncident } from '@/lib/bindings/AuditIncident';
 import { isNarrowedFilters } from '../libs/incidentFilterDefaults';
 import {
@@ -198,7 +199,9 @@ export default function IncidentsInbox() {
             filters={filters}
             onApplyFilters={(next) => { setFilters(next); setShowAutonomous(false); }}
             autonomous={{
-              count: autonomous.failed && autonomous.incidents.length === 0 ? null : autonomous.incidents.length,
+              // Resumed only: the lane also lists claims that were refused, failed
+              // or never recorded, and those were not handled.
+              count: autonomous.failed && autonomous.incidents.length === 0 ? null : countResumed(autonomous.incidents),
               active: showAutonomous,
               onToggle: () => setShowAutonomous((v) => !v),
             }}

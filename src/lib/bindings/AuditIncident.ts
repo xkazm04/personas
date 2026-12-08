@@ -66,4 +66,16 @@ acknowledgedBy: string | null, resolvedAt: string | null, resolutionNote: string
  * continued; the consumer claims it atomically so a re-run fires at most
  * once.
  */
-continuedAt: string | null, createdAt: string, };
+continuedAt: string | null, 
+/**
+ * What the continuation did after its claim: a [`ContinuationOutcome`]
+ * token (`resumed` / `moot` / `refused` / `failed`). NULL on a row with
+ * `continued_at` set means the outcome was never recorded (claimed before
+ * the e75 migration, or the write failed): never read it as resumed.
+ */
+continuationOutcome: string | null, 
+/**
+ * The continuation execution row a persona-blocker continuation created
+ * (set on `resumed`, and on `failed` when the row exists but did not start).
+ */
+continuationExecutionId: string | null, createdAt: string, };

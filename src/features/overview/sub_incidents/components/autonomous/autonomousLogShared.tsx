@@ -13,10 +13,28 @@ import { useRevealTracker } from '@/hooks/utility/interaction/useProgressiveReve
 import type { AuditIncident } from '@/lib/bindings/AuditIncident';
 import { LedgerPager } from '../ledger/LedgerPager';
 import { PAGE_SIZES, type PageSize } from '../../libs/useIncidentLedger';
-import type { AutonomousLogProps } from './autonomousLogTypes';
+import { StateMark } from '@/features/shared/components/display/StateMark';
+import { continuationState, resumeLatencyLabel, type AutonomousLogProps } from './autonomousLogTypes';
 
 export function resumedAt(inc: AuditIncident): string {
   return inc.continuedAt ?? inc.createdAt;
+}
+
+/**
+ * The lane's outcome column: the resume latency for a resumed incident (the
+ * metric this log exists to show), otherwise what the continuation did. A
+ * claimed incident is never painted as resumed without a recorded outcome.
+ */
+export function ContinuationOutcomeCell({ incident }: { incident: AuditIncident }) {
+  const { t } = useTranslation();
+  const l = t.overview.incidents.ledger;
+  const state = continuationState(incident);
+  if (state === 'resumed') {
+    return <span className="text-right typo-data text-status-success">{resumeLatencyLabel(incident) ?? '—'}</span>;
+  }
+  if (state === 'needs_human') return <StateMark state="waits" label={l.outcome_needs_human} className="justify-self-end" />;
+  if (state === 'moot') return <StateMark state="skipped" label={l.outcome_moot} className="justify-self-end" />;
+  return <StateMark state="blank" label={l.outcome_unrecorded} className="justify-self-end" />;
 }
 
 export function useAutonomousPage(incidents: AuditIncident[]) {
