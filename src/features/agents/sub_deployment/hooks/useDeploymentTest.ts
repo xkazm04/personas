@@ -1,5 +1,6 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
-import { executePersona } from '@/api/agents/executions';
+import { getExecution } from '@/api/agents/executions';
+import { cloudExecutePersona } from '@/api/system/cloud';
 import { getActiveTranslations } from '@/i18n/useTranslation';
 import { awaitExecutionResult } from './awaitExecutionResult';
 import { extractMessage, silentCatch } from '@/lib/silentCatch';
@@ -22,8 +23,15 @@ const RESULT_DISPLAY_MS = 15_000;
 
 /**
  * Manages one-click test execution state keyed by deployment ID.
- * Calls executePersona with a default (or custom) prompt,
- * then surfaces pass/fail + duration + cost as a transient inline result.
+ *
+ * The test runs THROUGH THE CLOUD ORCHESTRATOR (`cloud_execute_persona`), not
+ * locally: a deployment's verdict must come from the deployment. That command
+ * returns the id of a local mirror row which its runner finalizes with the
+ * cloud run's own status, error, duration and cost
+ * (src-tauri/src/commands/infrastructure/cloud.rs, `run_cloud_execution` ->
+ * `update_status_if_not_final`), so waiting on that row reads the cloud
+ * outcome. A refusal (not connected, submission rejected) rejects the invoke
+ * and lands as a fail carrying the orchestrator's reason.
  */
 export function useDeploymentTest() {
   const [tests, setTests] = useState<Record<string, TestState>>({});
@@ -65,9 +73,16 @@ export function useDeploymentTest() {
     }));
 
     try {
-      const started = await executePersona(personaId, undefined, prompt || DEFAULT_TEST_PROMPT);
-      // The returned row is the run as it was queued, not its outcome - wait
-      // for it to land before calling it a pass or a fail.
+      // `cloud_execute_persona` parses its input as JSON (a plain string is a
+      // Validation error), so the prompt travels as a JSON object.
+      const executionId = await cloudExecutePersona(
+        personaId,
+        JSON.stringify({ prompt: prompt || DEFAULT_TEST_PROMPT }),
+      );
+      if (unmountedRef.current) return;
+      // The id names the run as submitted, not its outcome - wait for the
+      // cloud runner to finalize it before calling it a pass or a fail.
+      const started = await getExecution(executionId, personaId);
       const exec = await awaitExecutionResult(started, personaId, { isCancelled: () => unmountedRef.current });
       if (unmountedRef.current) return;
 
