@@ -5,8 +5,7 @@ use ts_rs::TS;
 
 use crate::db::models::webhook_log::WebhookRequestLog;
 use crate::db::models::{
-    CreatePersonaEventInput, CreateTriggerInput, PendingTriggerFire, PersonaTrigger,
-    UpdateTriggerInput,
+    CreateTriggerInput, PendingTriggerFire, PersonaTrigger, UpdateTriggerInput,
 };
 use crate::db::repos::communication::events as event_repo;
 use crate::db::repos::resources::tools as tool_repo;
@@ -183,6 +182,10 @@ pub fn list_pending_trigger_fires(
 
 /// Resolve a held trigger fire (UAT P5 `approval` mode). On approve, the held
 /// event is published so the run proceeds; on reject the fire is discarded.
+///
+/// One call, one transaction (`resolve_and_publish`): a refused publish leaves
+/// the fire `pending`, a same-verdict retry returns the resolved row and
+/// publishes nothing, and a verdict that lost to a different one is an error.
 #[tauri::command]
 pub fn resolve_pending_trigger_fire(
     state: State<'_, Arc<AppState>>,
@@ -190,40 +193,7 @@ pub fn resolve_pending_trigger_fire(
     approved: bool,
 ) -> Result<PendingTriggerFire, AppError> {
     require_auth_sync(&state)?;
-    // Cheap early-out for a genuinely stale UI only — this pre-check is NEVER
-    // what authorises the publish below. Two overlapping calls (UI double-click,
-    // IPC timeout retry) can both pass this check while still `pending`; only the
-    // compare-and-swap in `resolve_pending_fire` decides a single winner.
-    let pending = repo::get_pending_fire(&state.db, &id)?;
-    if pending.status != "pending" {
-        return Err(AppError::Validation(format!(
-            "Trigger fire {id} is already {}",
-            pending.status
-        )));
-    }
-    let (resolved, won_cas) = repo::resolve_pending_fire(&state.db, &id, approved)?;
-    if approved && won_cas {
-        // Publish the held event so the normal event-bus flow creates the run.
-        // Gated on `won_cas`, NOT on the caller's `approved` flag alone — without
-        // this gate, a losing concurrent call would still publish from its own
-        // stale intent, firing an approval-gated automation twice from one click.
-        event_repo::publish(
-            &state.db,
-            CreatePersonaEventInput {
-                event_type: resolved.event_type.clone(),
-                source_type: "trigger".into(),
-                source_id: Some(resolved.trigger_id.clone()),
-                target_persona_id: Some(resolved.persona_id.clone()),
-                project_id: None,
-                payload: resolved.payload.clone(),
-                use_case_id: resolved.use_case_id.clone(),
-            },
-        )?;
-    }
-    // If this call lost the CAS, the row was already resolved by a concurrent
-    // caller — the human's approval WAS recorded (by that other call). Return
-    // the current (already-resolved) row as a success, not an error.
-    Ok(resolved)
+    repo::resolve_and_publish(&state.db, &id, approved)
 }
 
 #[tauri::command]
@@ -2144,6 +2114,7 @@ mod webhook_replay_tests {
     use super::*;
     use crate::db::init_test_db;
     use crate::db::models::webhook_log::CreateWebhookRequestLogInput;
+    use crate::db::models::CreatePersonaEventInput;
 
     const MARKER: &str = "[redacted: see encrypted persona_event payload]";
 
