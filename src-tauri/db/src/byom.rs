@@ -21,6 +21,36 @@ use personas_core::engine_kind::EngineKind;
 /// Settings key for the BYOM policy JSON.
 pub const BYOM_POLICY_KEY: &str = "byom_policy";
 
+/// Policy ids of the remote-HTTP providers (the runner's split-engine path,
+/// `http_engine::is_remote_http_provider`). They are not CLI engines, so they
+/// are not `EngineKind` variants, but a policy's allowed/blocked lists and its
+/// compliance rules must be able to name them: they are the providers that
+/// send prompts to a third-party cloud. Mirrored in
+/// `src/features/settings/sub_byom/libs/byomHelpers.ts` (`REMOTE_PROVIDER_LABELS`).
+pub const REMOTE_HTTP_PROVIDERS: &[&str] = &["qwen"];
+
+/// The policy id for a model profile's remote `provider` string, or `None`
+/// when it is not a remote-HTTP provider. `dashscope` is Qwen's API host and
+/// an accepted alias on the runner's path, so it is governed as `qwen`.
+pub fn remote_policy_provider(provider: &str) -> Option<&'static str> {
+    match provider.trim().to_ascii_lowercase().as_str() {
+        "qwen" | "dashscope" => Some("qwen"),
+        _ => None,
+    }
+}
+
+/// A policy list entry this policy engine can act on: a CLI engine id or a
+/// remote-HTTP provider id. Normalised to the canonical id.
+fn known_provider_id(s: &str) -> Option<String> {
+    if let Ok(kind) = s.parse::<EngineKind>() {
+        return Some(kind.as_setting().to_string());
+    }
+    REMOTE_HTTP_PROVIDERS
+        .iter()
+        .find(|p| **p == s)
+        .map(|p| p.to_string())
+}
+
 // =============================================================================
 // Policy validation types
 // =============================================================================
@@ -331,13 +361,13 @@ impl ByomPolicy {
             return warnings;
         }
 
-        let mut allowed_set: HashSet<EngineKind> = HashSet::new();
+        let mut allowed_set: HashSet<String> = HashSet::new();
         for s in &self.allowed_providers {
-            match s.parse::<EngineKind>() {
-                Ok(kind) => {
-                    allowed_set.insert(kind);
+            match known_provider_id(s) {
+                Some(id) => {
+                    allowed_set.insert(id);
                 }
-                Err(_) => warnings.push(PolicyWarning {
+                None => warnings.push(PolicyWarning {
                     severity: PolicyWarningSeverity::Info,
                     message: format!(
                         "Top-level allowed_providers contains unknown provider '{}' — \
@@ -348,17 +378,17 @@ impl ByomPolicy {
             }
         }
 
-        let mut blocked_set: HashSet<EngineKind> = HashSet::new();
+        let mut blocked_set: HashSet<String> = HashSet::new();
         for s in &self.blocked_providers {
-            match s.parse::<EngineKind>() {
-                Ok(kind) => {
-                    blocked_set.insert(kind);
+            match known_provider_id(s) {
+                Some(id) => {
+                    blocked_set.insert(id);
                 }
                 // Unknown entries in the deny-list are treated as Error — silently
                 // dropping them at evaluate-time would let a typo (e.g. `claude-code`
                 // instead of `claude_code`) bypass the block, which is a security
                 // regression. Allowed-list typos fail closed, so they remain Info.
-                Err(_) => warnings.push(PolicyWarning {
+                None => warnings.push(PolicyWarning {
                     severity: PolicyWarningSeverity::Error,
                     message: format!(
                         "Top-level blocked_providers contains unknown provider '{}' — \
@@ -398,8 +428,8 @@ impl ByomPolicy {
                 });
             }
             for provider_str in &rule.allowed_providers {
-                if let Ok(kind) = provider_str.parse() {
-                    if blocked_set.contains(&kind) {
+                if let Some(id) = known_provider_id(provider_str) {
+                    if blocked_set.contains(&id) {
                         warnings.push(PolicyWarning {
                             severity: PolicyWarningSeverity::Error,
                             message: format!(
@@ -408,7 +438,7 @@ impl ByomPolicy {
                                 rule.name, provider_str,
                             ),
                         });
-                    } else if !allowed_set.is_empty() && !allowed_set.contains(&kind) {
+                    } else if !allowed_set.is_empty() && !allowed_set.contains(&id) {
                         warnings.push(PolicyWarning {
                             severity: PolicyWarningSeverity::Warning,
                             message: format!(
@@ -440,8 +470,8 @@ impl ByomPolicy {
             // rules for ALL three bands (`Simple`/`Standard`/`Critical`) can
             // fire. The former "targets a non-Standard complexity, so it never
             // fires" inert-rule warning is therefore obsolete and removed.
-            if let Ok(kind) = rule.provider.parse() {
-                if blocked_set.contains(&kind) {
+            if let Ok(kind) = rule.provider.parse::<EngineKind>() {
+                if blocked_set.contains(kind.as_setting()) {
                     warnings.push(PolicyWarning {
                         severity: PolicyWarningSeverity::Error,
                         message: format!(
@@ -449,7 +479,7 @@ impl ByomPolicy {
                             rule.name, rule.provider,
                         ),
                     });
-                } else if !allowed_set.is_empty() && !allowed_set.contains(&kind) {
+                } else if !allowed_set.is_empty() && !allowed_set.contains(kind.as_setting()) {
                     warnings.push(PolicyWarning {
                         severity: PolicyWarningSeverity::Warning,
                         message: format!(
@@ -615,11 +645,144 @@ impl ByomPolicy {
             compliance_rule_name,
         }
     }
+
+    /// Whether this policy forbids a remote-HTTP provider (a
+    /// [`REMOTE_HTTP_PROVIDERS`] id, e.g. `qwen`) for a persona with these
+    /// tags. Returns the reason, naming the list or rule that blocks it, or
+    /// `None` when the run may proceed.
+    ///
+    /// Same precedence as [`Self::evaluate`], applied to a provider that is not
+    /// an `EngineKind`: `blocked_providers` first, then `allowed_providers` as
+    /// the ceiling (a non-empty list that does not name it blocks it), then the
+    /// first matching enabled compliance rule (only its providers are allowed).
+    /// Routing rules select among CLI engines and cannot allow or block a
+    /// remote provider. A disabled policy blocks nothing.
+    pub fn remote_provider_block(
+        &self,
+        provider_id: &str,
+        persona_tags: &[String],
+    ) -> Option<String> {
+        if !self.enabled {
+            return None;
+        }
+        let names_it = |list: &[String]| {
+            list.iter()
+                .any(|s| known_provider_id(s).as_deref() == Some(provider_id))
+        };
+        if names_it(&self.blocked_providers) {
+            return Some(format!(
+                "provider '{provider_id}' is in the BYOM policy's blocked providers"
+            ));
+        }
+        if !self.allowed_providers.is_empty() && !names_it(&self.allowed_providers) {
+            return Some(format!(
+                "provider '{provider_id}' is not in the BYOM policy's allowed providers"
+            ));
+        }
+        let rule = self
+            .compliance_rules
+            .iter()
+            .filter(|r| r.enabled)
+            .find(|r| {
+                persona_tags.iter().any(|tag| {
+                    r.workflow_tags
+                        .iter()
+                        .any(|wt| tag.eq_ignore_ascii_case(wt))
+                })
+            });
+        match rule {
+            Some(rule) if !names_it(&rule.allowed_providers) => Some(format!(
+                "compliance rule '{}' does not allow provider '{provider_id}'",
+                rule.name
+            )),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn policy_with(allowed: &[&str], blocked: &[&str]) -> ByomPolicy {
+        ByomPolicy {
+            enabled: true,
+            allowed_providers: allowed.iter().map(|s| s.to_string()).collect(),
+            blocked_providers: blocked.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn remote_provider_no_policy_or_disabled_is_allowed() {
+        assert_eq!(
+            ByomPolicy::default().remote_provider_block("qwen", &[]),
+            None
+        );
+        let disabled = ByomPolicy {
+            enabled: false,
+            blocked_providers: vec!["qwen".into()],
+            ..Default::default()
+        };
+        assert_eq!(disabled.remote_provider_block("qwen", &[]), None);
+    }
+
+    #[test]
+    fn remote_provider_blocked_list_and_allowed_ceiling() {
+        let blocked = policy_with(&[], &["qwen"]);
+        let why = blocked.remote_provider_block("qwen", &[]).expect("blocked");
+        assert!(why.contains("blocked providers"), "{why}");
+
+        // A non-empty allowed list is the ceiling: naming only claude_code
+        // blocks qwen, fail-closed like every other provider.
+        let ceiling = policy_with(&["claude_code"], &[]);
+        let why = ceiling
+            .remote_provider_block("qwen", &[])
+            .expect("not allowed");
+        assert!(why.contains("allowed providers"), "{why}");
+
+        let allowed = policy_with(&["claude_code", "qwen"], &[]);
+        assert_eq!(allowed.remote_provider_block("qwen", &[]), None);
+    }
+
+    #[test]
+    fn remote_provider_compliance_rule_names_the_rule() {
+        let mut policy = policy_with(&[], &[]);
+        policy.compliance_rules = vec![ComplianceRule {
+            name: "HIPAA".into(),
+            workflow_tags: vec!["healthcare".into()],
+            allowed_providers: vec!["claude_code".into()],
+            enabled: true,
+        }];
+        let tags = vec!["Healthcare".to_string()];
+        let why = policy
+            .remote_provider_block("qwen", &tags)
+            .expect("blocked");
+        assert!(why.contains("'HIPAA'"), "{why}");
+        // A persona the rule does not match is not restricted by it.
+        assert_eq!(
+            policy.remote_provider_block("qwen", &["finance".into()]),
+            None
+        );
+        // A rule that lists qwen allows it.
+        policy.compliance_rules[0]
+            .allowed_providers
+            .push("qwen".into());
+        assert_eq!(policy.remote_provider_block("qwen", &tags), None);
+    }
+
+    #[test]
+    fn validate_knows_remote_provider_ids() {
+        // Blocking qwen must be savable: before the vocabulary grew, an
+        // unknown deny-list entry was a blocking Error.
+        let policy = policy_with(&["claude_code", "qwen"], &[]);
+        assert!(!policy.has_blocking_errors());
+        let policy = policy_with(&[], &["qwen"]);
+        assert!(!policy.has_blocking_errors());
+        assert!(policy.validate().is_empty(), "{:?}", policy.validate());
+        assert_eq!(remote_policy_provider("DashScope"), Some("qwen"));
+        assert_eq!(remote_policy_provider("claude_code"), None);
+    }
 
     #[test]
     fn test_empty_policy_allows_all() {

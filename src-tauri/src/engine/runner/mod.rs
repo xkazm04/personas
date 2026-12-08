@@ -2135,13 +2135,53 @@ pub async fn run_execution(
             .flatten()
             .map(|v| v == "true" || v == "1")
             .unwrap_or(false);
+
+            // BYOM policy governs the remote provider too. This branch used to
+            // return before the policy decision was applied and before the
+            // audit row below was written, so a policy could not restrict the
+            // one provider that sends prompts to a third-party cloud, and the
+            // compliance trail had no row for any remote run.
+            let remote_id = super::byom::remote_policy_provider(p).unwrap_or("qwen");
+            if let Some(reason) = byom_policy
+                .as_ref()
+                .and_then(|pol| pol.remote_provider_block(remote_id, &persona_tags))
+            {
+                let err_msg = remote_policy_blocked_message(&reason);
+                tracing::warn!(
+                    tags.execution_id = %execution_id,
+                    tags.persona_id = %persona.id,
+                    provider = remote_id,
+                    reason = %reason,
+                    "BYOM policy blocked a remote-HTTP execution"
+                );
+                logger.log(&format!("[BYOM] {err_msg}"));
+                let _ = exec_repo::update_status(
+                    &pool,
+                    &execution_id,
+                    crate::db::models::UpdateExecutionStatus {
+                        status: ExecutionState::Failed,
+                        error_message: Some(err_msg.clone()),
+                        duration_ms: Some(start_time.elapsed().as_millis() as i64),
+                        ..Default::default()
+                    },
+                );
+                return ExecutionResult {
+                    success: false,
+                    error: Some(err_msg),
+                    log_file_path: Some(log_file_path),
+                    duration_ms: start_time.elapsed().as_millis() as u64,
+                    execution_config: execution_config_json.clone(),
+                    ..default_result()
+                };
+            }
+
             // The HTTP path assembles the tool array itself, so unlike the CLI
             // path it knows the roster exactly — count AND serialized bytes.
             // `execution_config` is handed in so those two numbers land on the
             // run row: before this, the HTTP branch returned above the only
             // site that persisted a config snapshot, so a remote run stored
             // NO config at all (`execution_config` was NULL for every one).
-            return super::http_engine::run_http_execution(
+            let result = super::http_engine::run_http_execution(
                 &*emitter,
                 &execution_id,
                 &persona.name,
@@ -2154,6 +2194,20 @@ pub async fn run_execution(
                 start_time,
             )
             .await;
+            let audit_entry = remote_http_audit_entry(
+                &execution_id,
+                &persona,
+                remote_id,
+                model_profile.as_ref().and_then(|m| m.model.as_deref()),
+                &policy_decision,
+                &result,
+                cancelled.load(std::sync::atomic::Ordering::Relaxed),
+            );
+            if let Err(e) = crate::db::repos::execution::provider_audit::insert(&pool, &audit_entry)
+            {
+                tracing::warn!(execution_id = %execution_id, "Failed to record provider audit log: {}", e);
+            }
+            return result;
         }
     }
 
@@ -4333,6 +4387,187 @@ fn persona_resume_cli_args(
     }
     args.args.extend(guardrails.to_args());
     args
+}
+
+/// The run's error when the BYOM policy forbids its remote-HTTP provider.
+/// `reason` names the list or compliance rule (`ByomPolicy::remote_provider_block`).
+fn remote_policy_blocked_message(reason: &str) -> String {
+    format!(
+        "Blocked by BYOM policy: {reason}. No request was sent. Change the agent's model \
+         profile or the policy in Settings > BYOM."
+    )
+}
+
+/// The compliance-trail row for a remote-HTTP run, carrying the remote
+/// provider's own id (not `claude_code`), the model, cost, duration, terminal
+/// status and the policy's rule names, the same fields the CLI path records.
+fn remote_http_audit_entry(
+    execution_id: &str,
+    persona: &Persona,
+    provider_id: &str,
+    profile_model: Option<&str>,
+    policy_decision: &super::byom::PolicyDecision,
+    result: &ExecutionResult,
+    cancelled: bool,
+) -> super::byom::ProviderAuditEntry {
+    let status = if result.success {
+        ExecutionState::Completed
+    } else if cancelled {
+        ExecutionState::Cancelled
+    } else {
+        ExecutionState::Failed
+    };
+    super::byom::ProviderAuditEntry {
+        id: uuid::Uuid::new_v4().to_string(),
+        execution_id: execution_id.to_string(),
+        persona_id: persona.id.clone(),
+        persona_name: persona.name.clone(),
+        engine_kind: provider_id.to_string(),
+        model_used: result
+            .model_used
+            .clone()
+            .or_else(|| profile_model.map(str::to_string)),
+        // The remote path has no failover ladder.
+        was_failover: false,
+        routing_rule_name: policy_decision.routing_rule_name.clone(),
+        compliance_rule_name: policy_decision.compliance_rule_name.clone(),
+        cost_usd: Some(result.cost_usd),
+        duration_ms: Some(result.duration_ms as i64),
+        status: status.as_str().to_string(),
+        created_at: chrono::Utc::now().to_rfc3339(),
+    }
+}
+
+#[cfg(test)]
+mod remote_http_byom_tests {
+    use super::{remote_http_audit_entry, remote_policy_blocked_message};
+    use crate::db::models::{CreatePersonaInput, Persona};
+    use crate::db::repos::core::personas as persona_repo;
+    use crate::db::DbPool;
+    use crate::engine::byom::{ByomPolicy, ComplianceRule, PolicyDecision};
+    use crate::engine::types::ExecutionResult;
+
+    fn persona(pool: &DbPool) -> Persona {
+        persona_repo::create(
+            pool,
+            CreatePersonaInput {
+                name: "Remote Writer".into(),
+                system_prompt: "You write.".into(),
+                project_id: None,
+                description: None,
+                structured_prompt: None,
+                icon: None,
+                color: None,
+                enabled: Some(true),
+                max_concurrent: None,
+                timeout_ms: None,
+                model_profile: None,
+                max_budget_usd: None,
+                max_turns: None,
+                design_context: None,
+                notification_channels: None,
+                lifecycle: None,
+            },
+        )
+        .expect("create persona")
+    }
+
+    fn decision() -> PolicyDecision {
+        PolicyDecision {
+            preferred_provider: None,
+            preferred_model: None,
+            blocked_providers: Vec::new(),
+            routing_rule_name: Some("cheap".into()),
+            compliance_rule_name: Some("EU only".into()),
+        }
+    }
+
+    /// A remote-HTTP run writes one audit row under its own provider label,
+    /// carrying model, cost, duration, status and the rule names.
+    #[test]
+    fn a_remote_run_writes_one_audit_row_under_its_own_provider() {
+        let pool = crate::db::init_test_db().unwrap();
+        let result = ExecutionResult {
+            success: true,
+            model_used: Some("qwen3-max".into()),
+            cost_usd: 0.012,
+            duration_ms: 4_200,
+            ..Default::default()
+        };
+        let entry = remote_http_audit_entry(
+            "exec-remote",
+            &persona(&pool),
+            "qwen",
+            Some("qwen3-coder-plus"),
+            &decision(),
+            &result,
+            false,
+        );
+        crate::db::repos::execution::provider_audit::insert(&pool, &entry).unwrap();
+
+        let rows = crate::db::repos::execution::provider_audit::list(&pool, None).unwrap();
+        let rows: Vec<_> = rows
+            .into_iter()
+            .filter(|r| r.execution_id == "exec-remote")
+            .collect();
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        assert_eq!(row.engine_kind, "qwen");
+        assert_eq!(row.model_used.as_deref(), Some("qwen3-max"));
+        assert_eq!(row.cost_usd, Some(0.012));
+        assert_eq!(row.duration_ms, Some(4_200));
+        assert_eq!(row.status, "completed");
+        assert_eq!(row.routing_rule_name.as_deref(), Some("cheap"));
+        assert_eq!(row.compliance_rule_name.as_deref(), Some("EU only"));
+        assert!(!row.was_failover);
+    }
+
+    #[test]
+    fn a_failed_or_cancelled_remote_run_records_its_status() {
+        let failed = ExecutionResult {
+            success: false,
+            ..Default::default()
+        };
+        let pool = crate::db::init_test_db().unwrap();
+        let p = persona(&pool);
+        let e = remote_http_audit_entry("e", &p, "qwen", None, &decision(), &failed, false);
+        assert_eq!(e.status, "failed");
+        let e = remote_http_audit_entry("e", &p, "qwen", None, &decision(), &failed, true);
+        assert_eq!(e.status, "cancelled");
+    }
+
+    /// Allowed, blocked and no-policy, as the runner's remote branch sees them.
+    #[test]
+    fn the_policy_blocks_or_allows_the_remote_provider_with_a_named_reason() {
+        let tags = vec!["healthcare".to_string()];
+        let no_policy: Option<ByomPolicy> = None;
+        assert!(no_policy
+            .as_ref()
+            .and_then(|p| p.remote_provider_block("qwen", &tags))
+            .is_none());
+
+        let mut policy = ByomPolicy {
+            enabled: true,
+            compliance_rules: vec![ComplianceRule {
+                name: "HIPAA".into(),
+                workflow_tags: vec!["healthcare".into()],
+                allowed_providers: vec!["claude_code".into()],
+                enabled: true,
+            }],
+            ..Default::default()
+        };
+        let reason = policy
+            .remote_provider_block("qwen", &tags)
+            .expect("blocked");
+        let msg = remote_policy_blocked_message(&reason);
+        assert!(msg.starts_with("Blocked by BYOM policy:"), "{msg}");
+        assert!(msg.contains("'HIPAA'"), "{msg}");
+
+        policy.compliance_rules[0]
+            .allowed_providers
+            .push("qwen".into());
+        assert!(policy.remote_provider_block("qwen", &tags).is_none());
+    }
 }
 
 /// Error text on a ToolCall span whose `tool_result` came back `is_error`.
