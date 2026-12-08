@@ -9,8 +9,21 @@
 //! ([`super::policy`]), and the first refusal wins:
 //!
 //! ```text
-//! token -> session -> check_navigation -> check_tool -> charge_budget -> lease -> backend
+//! token -> session -> check_navigation -> (resolve tab) -> check_tool -> charge_budget -> lease -> backend
 //! ```
+//!
+//! **Which origin a call is decided against (2026-12-08).** For a Whitelist
+//! session, every call that lands on a page (everything but navigation and
+//! the host-level `browser_tabs` / `browser_detach`) is tied to the TAB it
+//! lands on first: the backend says which tab that is and where it is now
+//! ([`backend::BrowserBackend::resolve_target`]), rules 1-4 run against that
+//! live origin, and rule 5 runs on that tab whether or not the call named one.
+//! A call that cannot be tied to a tab is refused. The origin the session
+//! last navigated to is still checked too, and the stricter of the two
+//! answers stands, so a page that redirected itself never buys a call a
+//! looser row than the one it was approved under. Page-caused navigations
+//! themselves are followed, not blocked (sign-in redirects); the agent just
+//! cannot read or act on the page until it is back on a listed origin.
 //!
 //! Two properties of that line are the whole design. (a) The gate runs in
 //! THIS process, before any backend, so the model never chooses the origin,
@@ -29,9 +42,10 @@
 use axum::http::HeaderMap;
 use axum::Json;
 use serde_json::{json, Value};
+use std::sync::Arc;
 use std::time::Duration;
 
-use super::backend::{self, Action, Refusal, RefusalCode, SNAPSHOT_CAP_CHARS};
+use super::backend::{self, Action, Effect, Refusal, RefusalCode, TabTarget, SNAPSHOT_CAP_CHARS};
 use super::policy::{self, AllowPolicy, ToolClass};
 use super::SessionInfo;
 
@@ -430,40 +444,131 @@ fn declared_page_tool_class(args: &Value) -> ToolClass {
     policy::derive_page_tool_class(reversible, side_effects)
 }
 
-/// Run rules 1-5 for one call and return the class that stands.
+/// What the gate decided for one call.
+#[derive(Debug)]
+struct Verdict {
+    /// The origin the call is reported under: the tab's live origin when the
+    /// call was tied to a tab, else the session's.
+    origin: String,
+    class: ToolClass,
+    /// The tab the gate judged. The backend is handed THIS id, so focus
+    /// moving between the gate and the act cannot retarget the call.
+    tab: Option<u32>,
+}
+
+/// Does this call act on a page (and so on a tab)? Navigation names its own
+/// target, and `browser_tabs` / `browser_detach` address the host, not a page.
+fn lands_on_a_page(name: &str, action: &Action) -> bool {
+    name != "browser_navigate" && action.effect() != Effect::Meta
+}
+
+/// The live origin of the tab a call landed on. A tab on no web origin
+/// (`about:blank`, `data:`, an error page) is not a listed origin.
+fn live_origin(target: &TabTarget) -> Result<String, Refusal> {
+    super::origin_of(&target.url).map_err(|_| {
+        Refusal::new(RefusalCode::OriginNotAllowed).with_hint(format!(
+            "tab {} is not on a web origin; call browser_navigate with a whitelisted origin",
+            target.id
+        ))
+    })
+}
+
+/// The stricter of two classes (`read` < `auto` < `gated`).
+fn strictest(a: ToolClass, b: ToolClass) -> ToolClass {
+    if a.tightens_to(b) {
+        b
+    } else {
+        a
+    }
+}
+
+/// Run rules 1-5 for one call and return what stands.
+///
+/// `resolve` asks the backend the call will go to which tab a `tab` argument
+/// (or its absence) lands on; see the module note for when it is used.
 fn gate(
     token: &str,
     session: &SessionInfo,
     name: &str,
     args: &Value,
     action: &Action,
-) -> Result<(String, ToolClass), Refusal> {
-    let origin = call_origin(session, name, args)?;
+    resolve: &dyn Fn(Option<u32>) -> Result<TabTarget, Refusal>,
+) -> Result<Verdict, Refusal> {
+    let remembered = call_origin(session, name, args)?;
+    let whitelist = matches!(session.allow, AllowPolicy::Whitelist);
+    let named = tab_arg(args);
 
     // Rules 1-2 (navigation only; check_tool re-checks them for the rest).
     if name == "browser_navigate" {
-        policy::check_navigation(&session.allow, &origin, &session.principal)?;
+        policy::check_navigation(&session.allow, &remembered, &session.principal)?;
     }
 
-    // Rule 3.
+    // Tie a Whitelist page call to its tab. No tab, no call.
+    let target = if whitelist && lands_on_a_page(name, action) {
+        Some(resolve(named)?)
+    } else {
+        None
+    };
+    let live = target.as_ref().map(live_origin).transpose()?;
+    // The remembered origin is decided too when the page has moved off it:
+    // the stricter answer stands, so a redirect can only ever tighten.
+    let also_remembered = live.as_deref() != Some(remembered.as_str());
+
+    // Rule 3. The live origin first, so its refusal is the one reported.
     let derived = match name {
         "browser_call_page_tool" => Some(declared_page_tool_class(args)),
         _ => None,
     };
-    let class = policy::check_tool(&session.allow, &origin, name, action.effect(), derived)?;
+    let mut class: Option<ToolClass> = None;
+    if let Some(live) = &live {
+        class = Some(policy::check_tool(
+            &session.allow,
+            live,
+            name,
+            action.effect(),
+            derived,
+        )?);
+    }
+    if also_remembered {
+        let c = policy::check_tool(&session.allow, &remembered, name, action.effect(), derived)?;
+        class = Some(class.map_or(c, |prev| strictest(prev, c)));
+    }
+    // INVARIANT: at least one of the two branches above ran — when `live` is
+    // `None`, `also_remembered` is true.
+    let class = class.unwrap_or(ToolClass::Gated);
 
-    // Rule 4.
-    policy::charge_budget(token, &origin)?;
+    // Rule 4. Charged to the row governing the page the call lands on (and to
+    // the remembered one as well when they differ).
+    if let Some(live) = &live {
+        policy::charge_budget(token, live)?;
+    }
+    if also_remembered {
+        policy::charge_budget(token, &remembered)?;
+    }
 
-    // Rule 5.
-    if let Some(tab) = tab_arg(args) {
+    // Rule 5, on the tab the call will really land on, named or not. A
+    // Whitelist navigation with no `tab` lands on the backend's current tab,
+    // which the backend's own navigate re-checks too; checking it here keeps
+    // rule 5 at the gate for every call, as the module note promises.
+    let lease_tab = match &target {
+        Some(t) => Some(t.id),
+        None if whitelist && name == "browser_navigate" => {
+            resolve(named).ok().map(|t| t.id).or(named)
+        }
+        None => named,
+    };
+    if let Some(tab) = lease_tab {
         policy::check_lease(tab, &session.principal)?;
     }
 
     if name == "browser_navigate" {
-        super::set_session_origin(token, &origin);
+        super::set_session_origin(token, &remembered);
     }
-    Ok((origin, class))
+    Ok(Verdict {
+        origin: live.unwrap_or(remembered),
+        class,
+        tab: target.map(|t| t.id),
+    })
 }
 
 /// Does a `GATED` class stop this call in WP1?
@@ -525,12 +630,19 @@ async fn call_tool(
         ));
     }
 
-    let (origin, class) = match gate(token, session, &name, &args, &action) {
+    // ONE backend for the whole call: the one the gate asks which tab the
+    // call lands on is the one the call goes to.
+    let chosen = backend::preferred_backend();
+    let resolve = |tab: Option<u32>| match &chosen {
+        Some(b) => b.resolve_target(tab),
+        None => Err(Refusal::new(RefusalCode::NoBackend)),
+    };
+    let verdict = match gate(token, session, &name, &args, &action, &resolve) {
         Ok(v) => v,
         Err(refusal) => return Ok(refusal_result(refusal)),
     };
-    if let Some(hold) = approval_hold(session, class, &name) {
-        return Ok(refusal_result(hold.with_origin(origin)));
+    if let Some(hold) = approval_hold(session, verdict.class, &name) {
+        return Ok(refusal_result(hold.with_origin(verdict.origin)));
     }
 
     // Navigation is normalised to the URL the gate actually approved, so the
@@ -544,30 +656,36 @@ async fn call_tool(
     }
 
     // WHO is acting travels with the action. The gate above ran rules 1-5 for
-    // the call it can see; the backend re-runs rule 1 for the navigations it
-    // causes itself (a redirect, a `window.open`, a page rewriting its own
-    // location) against this, never against a principal of its own choosing.
+    // the call it can see; the backend re-runs rules 1 and 5 for the
+    // navigation it issues itself (`tabs::navigate`) against this, never
+    // against a principal of its own choosing. A navigation the PAGE causes
+    // (a redirect, a followed link, a page rewriting its own location) is
+    // followed, not gated: the gate's live-origin read on the NEXT call is
+    // what keeps an agent off a page that walked itself off the list.
     let ctx = backend::CallContext {
         principal: session.principal.clone(),
         policy: session.allow.clone(),
     };
-    dispatch(&name, args, action, &ctx).await
+    let tab = verdict.tab.or_else(|| tab_arg(&args));
+    dispatch(&name, args, action, &ctx, chosen, tab).await
 }
 
 /// Send the action to whichever backend can take it.
 ///
-/// Order: a registered backend (the embedded webview, then the extension —
-/// `backend::preferred_backend`), then the Phase 1 relay for the tools the
-/// paired extension already implements, then `NoBackend`.
+/// Order: the registered backend `call_tool` chose (the embedded webview,
+/// then the extension — `backend::preferred_backend`), then the Phase 1 relay
+/// for the tools the paired extension already implements, then `NoBackend`.
+/// A Whitelist page call never reaches the relay: the gate refused it already
+/// when no registered backend could name its tab.
 async fn dispatch(
     name: &str,
     args: Value,
     action: Action,
     ctx: &backend::CallContext,
+    chosen: Option<Arc<dyn backend::BrowserBackend>>,
+    tab: Option<u32>,
 ) -> Result<Value, (i32, String)> {
-    let tab = tab_arg(&args);
-
-    if let Some(b) = backend::preferred_backend() {
+    if let Some(b) = chosen {
         return Ok(match b.call(tab, action, ctx).await {
             Ok(outcome) => outcome_result(name, outcome.output),
             Err(refusal) => refusal_result(refusal),
@@ -927,6 +1045,360 @@ mod tests {
         let r = pending_write_refusal("browser_login", &json!({}));
         assert_eq!(r.reason, RefusalCode::PendingApproval);
         assert!(r.hint.contains("never ask the user"));
+    }
+
+    // ── F5: the gate judges the tab, not the session ─────────────────────────
+
+    use crate::db::repos::browser::sites as sites_repo;
+    use personas_core::models::UpsertBrowserSiteInput;
+
+    fn seed(pool: &crate::db::DbPool, origin: &str, enabled: bool, budget: Option<i32>) {
+        sites_repo::upsert(
+            pool,
+            UpsertBrowserSiteInput {
+                origin: origin.into(),
+                enabled: Some(enabled),
+                budget,
+                ..Default::default()
+            },
+        )
+        .expect("seed row");
+    }
+
+    /// A resolver standing in for the webview: every call lands on `id` at
+    /// `url`, and the `tab` it was asked about is recorded.
+    fn on<'a>(
+        id: u32,
+        url: &'static str,
+        asked: &'a std::cell::Cell<Option<Option<u32>>>,
+    ) -> impl Fn(Option<u32>) -> Result<TabTarget, Refusal> + 'a {
+        move |tab| {
+            asked.set(Some(tab));
+            Ok(TabTarget {
+                id,
+                url: url.to_string(),
+            })
+        }
+    }
+
+    fn wl(principal: &str, remembered: &str) -> (String, SessionInfo) {
+        let p = Principal::Session(principal.into());
+        let token = super::super::register_session(p.clone(), AllowPolicy::Whitelist);
+        let session = SessionInfo {
+            principal: p,
+            allow: AllowPolicy::Whitelist,
+            target_url: String::new(),
+            current_origin: Some(remembered.to_string()),
+        };
+        (token, session)
+    }
+
+    const LISTED: &str = "https://f5-listed.example";
+    const OTHER: &str = "https://f5-other.example";
+    const PAUSED: &str = "https://f5-paused.example";
+    const TIGHT: &str = "https://f5-tight.example";
+
+    fn seed_f5(pool: &crate::db::DbPool) {
+        seed(pool, LISTED, true, None);
+        seed(pool, OTHER, true, None);
+        seed(pool, PAUSED, false, None);
+        seed(pool, TIGHT, true, Some(1));
+    }
+
+    /// Rows 1-6 of the F5 table: a Whitelist page call is decided against
+    /// where the tab IS, and a call no tab can be found for is refused.
+    #[test]
+    fn a_whitelist_page_call_is_decided_against_the_tabs_live_origin() {
+        let (_guard, pool) = policy::installed_pool_for_tests();
+        seed_f5(&pool);
+        let (token, session) = wl("f5-live", LISTED);
+        let snap = action_for("browser_snapshot", &json!({})).unwrap();
+        let asked = std::cell::Cell::new(None);
+
+        // Live == remembered, listed: allowed, on the resolved tab.
+        let v = gate(
+            &token,
+            &session,
+            "browser_snapshot",
+            &json!({}),
+            &snap,
+            &on(91_101, "https://f5-listed.example/inbox", &asked),
+        )
+        .unwrap();
+        assert_eq!(v.origin, LISTED);
+        assert_eq!(v.tab, Some(91_101));
+        assert_eq!(v.class, ToolClass::Read);
+        assert_eq!(
+            asked.get(),
+            Some(None),
+            "no tab named: the backend's current tab"
+        );
+
+        // A named tab is what the backend is asked about.
+        gate(
+            &token,
+            &session,
+            "browser_snapshot",
+            &json!({ "tab": 91_102 }),
+            &snap,
+            &on(91_102, "https://f5-listed.example/", &asked),
+        )
+        .unwrap();
+        assert_eq!(asked.get(), Some(Some(91_102)));
+
+        // THE DEFECT: remembered origin listed, the tab walked off the list.
+        // Before the fix this passed, judged against LISTED.
+        let err = gate(
+            &token,
+            &session,
+            "browser_snapshot",
+            &json!({}),
+            &snap,
+            &on(91_103, "https://f5-unlisted.example/phish", &asked),
+        )
+        .unwrap_err();
+        assert_eq!(err.reason, RefusalCode::OriginNotAllowed);
+        assert_eq!(err.origin.as_deref(), Some("https://f5-unlisted.example"));
+
+        // The tab is on a paused origin.
+        let err = gate(
+            &token,
+            &session,
+            "browser_snapshot",
+            &json!({}),
+            &snap,
+            &on(91_104, "https://f5-paused.example/x", &asked),
+        )
+        .unwrap_err();
+        assert_eq!(err.reason, RefusalCode::OriginDisabled);
+        assert_eq!(err.origin.as_deref(), Some(PAUSED));
+
+        // The tab is on no web origin at all.
+        let err = gate(
+            &token,
+            &session,
+            "browser_snapshot",
+            &json!({}),
+            &snap,
+            &on(91_105, "about:blank", &asked),
+        )
+        .unwrap_err();
+        assert_eq!(err.reason, RefusalCode::OriginNotAllowed);
+
+        // No backend can say which tab the call lands on: refused, not waved
+        // through (before the fix: allowed, then sent wherever).
+        let err = gate(
+            &token,
+            &session,
+            "browser_snapshot",
+            &json!({}),
+            &snap,
+            &|_| Err(Refusal::new(RefusalCode::NoBackend)),
+        )
+        .unwrap_err();
+        assert_eq!(err.reason, RefusalCode::NoBackend);
+
+        // A write lands the same way: an `auto` page tool on an unlisted tab
+        // is refused, not run.
+        let call = action_for("browser_call_page_tool", &json!({})).unwrap();
+        let err = gate(
+            &token,
+            &session,
+            "browser_call_page_tool",
+            &json!({ "name": "x", "reversible": true, "side_effects": "internal" }),
+            &call,
+            &on(91_106, "https://f5-unlisted.example/", &asked),
+        )
+        .unwrap_err();
+        assert_eq!(err.reason, RefusalCode::OriginNotAllowed);
+
+        // Unchanged: a Whitelist session that never navigated is still told to.
+        let fresh = SessionInfo {
+            current_origin: None,
+            ..wl("f5-fresh", LISTED).1
+        };
+        let err = gate(
+            &token,
+            &fresh,
+            "browser_snapshot",
+            &json!({}),
+            &snap,
+            &on(91_107, "https://f5-listed.example/", &asked),
+        )
+        .unwrap_err();
+        assert_eq!(err.reason, RefusalCode::OriginNotAllowed);
+        assert!(err.hint.contains("browser_navigate"));
+    }
+
+    /// Rows 7-8: when the page moved from one listed row to another, the
+    /// stricter of the two stands and the budget is the live row's.
+    #[test]
+    fn a_moved_page_is_held_to_the_stricter_row_and_charged_to_the_live_one() {
+        let (_guard, pool) = policy::installed_pool_for_tests();
+        seed_f5(&pool);
+        let snap = action_for("browser_snapshot", &json!({})).unwrap();
+        let asked = std::cell::Cell::new(None);
+
+        // Budget: the live row allows 1 call per turn; the remembered row 50.
+        // Before the fix both calls were charged to LISTED and both passed.
+        let (token, session) = wl("f5-budget", LISTED);
+        let tight = on(91_111, "https://f5-tight.example/", &asked);
+        assert!(gate(
+            &token,
+            &session,
+            "browser_snapshot",
+            &json!({}),
+            &snap,
+            &tight
+        )
+        .is_ok());
+        let err = gate(
+            &token,
+            &session,
+            "browser_snapshot",
+            &json!({}),
+            &snap,
+            &tight,
+        )
+        .unwrap_err();
+        assert_eq!(err.reason, RefusalCode::BudgetExhausted);
+        assert_eq!(err.origin.as_deref(), Some(TIGHT));
+
+        // The remembered row is still decided: it was paused since the
+        // navigation, the live one is listed -> refused (as before the fix).
+        let (token, session) = wl("f5-remembered-paused", PAUSED);
+        let err = gate(
+            &token,
+            &session,
+            "browser_snapshot",
+            &json!({}),
+            &snap,
+            &on(91_112, "https://f5-other.example/", &asked),
+        )
+        .unwrap_err();
+        assert_eq!(err.reason, RefusalCode::OriginDisabled);
+
+        // Overrides: the remembered row gates the tool, the live row does not.
+        // The stricter answer stands (it never buys a looser class).
+        sites_repo::set_override(
+            &pool,
+            LISTED,
+            "browser_call_page_tool",
+            Some(ToolClass::Gated),
+        )
+        .unwrap();
+        let (token, session) = wl("f5-override", LISTED);
+        let call = action_for("browser_call_page_tool", &json!({})).unwrap();
+        let v = gate(
+            &token,
+            &session,
+            "browser_call_page_tool",
+            &json!({ "name": "x", "reversible": true, "side_effects": "internal" }),
+            &call,
+            &on(91_113, "https://f5-other.example/", &asked),
+        )
+        .unwrap();
+        assert_eq!(v.class, ToolClass::Gated);
+        assert_eq!(v.origin, OTHER, "reported under the tab's live origin");
+        sites_repo::set_override(&pool, LISTED, "browser_call_page_tool", None).unwrap();
+    }
+
+    /// Rows 9-12: rule 5 runs on the tab the call lands on, named or not; the
+    /// pinned lane and the host-level tools are as before.
+    #[test]
+    fn a_call_naming_no_tab_still_needs_the_lease_on_the_tab_it_lands_on() {
+        let (_guard, pool) = policy::installed_pool_for_tests();
+        seed_f5(&pool);
+        let asked = std::cell::Cell::new(None);
+        let held = 91_121;
+        policy::release_lease(held);
+        policy::acquire_lease(held, &Principal::Athena).unwrap();
+        let lands_on_held = on(held, "https://f5-listed.example/", &asked);
+
+        let (token, session) = wl("f5-lease", LISTED);
+        // THE DEFECT: no `tab`, the focused tab is Athena's. Before the fix
+        // the lease was never checked and the call went through.
+        let snap = action_for("browser_snapshot", &json!({})).unwrap();
+        let err = gate(
+            &token,
+            &session,
+            "browser_snapshot",
+            &json!({}),
+            &snap,
+            &lands_on_held,
+        )
+        .unwrap_err();
+        assert_eq!(err.reason, RefusalCode::TabLeased);
+        assert_eq!(err.holder.as_deref(), Some("athena"));
+
+        // A navigation with no `tab` lands on the same tab: refused at the gate
+        // (the backend's own navigate refused it too, after the budget).
+        let nav = action_for("browser_navigate", &json!({})).unwrap();
+        let err = gate(
+            &token,
+            &session,
+            "browser_navigate",
+            &json!({ "url": "https://f5-listed.example/next" }),
+            &nav,
+            &lands_on_held,
+        )
+        .unwrap_err();
+        assert_eq!(err.reason, RefusalCode::TabLeased);
+
+        // The holder itself passes.
+        let mine = SessionInfo {
+            principal: Principal::Athena,
+            ..wl("f5-lease-holder", LISTED).1
+        };
+        assert!(gate(
+            &token,
+            &mine,
+            "browser_snapshot",
+            &json!({}),
+            &snap,
+            &lands_on_held
+        )
+        .is_ok());
+
+        // Host-level tools are not tied to a tab (unchanged): browser_tabs is
+        // answered whatever the focused tab is.
+        let tabs = action_for("browser_tabs", &json!({})).unwrap();
+        asked.set(None);
+        assert!(gate(
+            &token,
+            &session,
+            "browser_tabs",
+            &json!({}),
+            &tabs,
+            &lands_on_held
+        )
+        .is_ok());
+        assert_eq!(asked.get(), None, "browser_tabs never asks for a tab");
+
+        // The pinned browser-test lane is exactly as before: never resolved,
+        // never lease-checked for an unnamed tab.
+        let pinned_token = super::super::register_session(
+            Principal::Athena,
+            AllowPolicy::Pinned("http://localhost:8765".into()),
+        );
+        let pinned = SessionInfo {
+            principal: Principal::Session("f5-pinned".into()),
+            ..pinned_session()
+        };
+        let v = gate(
+            &pinned_token,
+            &pinned,
+            "browser_snapshot",
+            &json!({}),
+            &snap,
+            &lands_on_held,
+        )
+        .unwrap();
+        assert_eq!(v.origin, "http://localhost:8765");
+        assert_eq!(v.tab, None);
+        assert_eq!(asked.get(), None, "the pinned lane never asks for a tab");
+
+        policy::release_lease(held);
     }
 
     #[test]

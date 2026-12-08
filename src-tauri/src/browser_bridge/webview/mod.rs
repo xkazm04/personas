@@ -72,7 +72,7 @@ use tauri::{AppHandle, Manager};
 
 use super::backend::{
     Action, BackendFuture, BackendKind, BrowserBackend, CallContext, Outcome, Principal, Refusal,
-    RefusalCode,
+    RefusalCode, TabTarget,
 };
 use super::policy;
 use tabs::Tabs;
@@ -200,11 +200,11 @@ pub fn init(app: &AppHandle) {
 ///
 /// Policy (whitelist, overrides, budget, leases, the approval gate) runs BEFORE
 /// `call` and is not a backend concern — with ONE exception this backend cannot
-/// delegate: navigation. `check_navigation` needs the principal and the policy,
-/// and [`BrowserBackend::call`] is handed neither, so [`tabs::navigate`] reads
-/// them off the tab's own lease ([`tabs::Tabs::lease_for`]) and gates every
-/// navigation itself. See this package's report for the trait change that would
-/// make that unnecessary.
+/// delegate: a navigation it issues. [`tabs::navigate`] runs `check_navigation`
+/// and the lease check against the [`CallContext`] it was handed. A navigation
+/// the PAGE causes (redirect, followed link, `location` rewrite) is followed
+/// and recorded, not gated; the MCP gate reads the tab's live url through
+/// [`BrowserBackend::resolve_target`] on every Whitelist call instead.
 pub struct WebviewBackend {
     app: AppHandle,
 }
@@ -219,6 +219,15 @@ impl BrowserBackend for WebviewBackend {
             .try_state::<Tabs>()
             .map(|tabs| !tabs.is_empty())
             .unwrap_or(false)
+    }
+
+    fn resolve_target(&self, tab: Option<u32>) -> Result<TabTarget, Refusal> {
+        let id = self.resolve_tab(tab)?;
+        let url = self.app.state::<Tabs>().url_for(id).ok_or_else(|| {
+            Refusal::new(RefusalCode::UnknownRef)
+                .with_hint(format!("there is no tab {id}; call browser_tabs"))
+        })?;
+        Ok(TabTarget { id, url })
     }
 
     fn call<'a>(

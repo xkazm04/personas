@@ -386,6 +386,13 @@ pub fn create(app: &AppHandle, url: &str, ctx: &CallContext) -> Result<u32, Refu
         // IPC, no capability, no command — so this widens what a page can
         // display and not what it can reach.
         .on_new_window(|_url, _features| tauri::webview::NewWindowResponse::Allow)
+        // A page-caused navigation is ALLOWED and recorded, never gated here
+        // (operator decision 2026-12-08: sign-in redirects through unlisted
+        // identity providers must keep working). What keeps an agent off an
+        // unlisted page is the record itself: the MCP gate decides every
+        // Whitelist call against the url this writes, so the tab stays visible
+        // to the operator and refuses agent reads and writes until it is back
+        // on a listed, enabled origin.
         .on_navigation(move |url| {
             app_for_nav.state::<Tabs>().set_url(id, url.as_str());
             announce(&app_for_nav);
