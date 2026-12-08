@@ -85,6 +85,24 @@ describe('useCatalogHandlers.handleCreateCredential', () => {
     expect(dispatch).toHaveBeenCalledWith({ type: 'GO_LIST' });
   });
 
+  it('a catalog save requests the backend probe so the new row is not left untested', async () => {
+    const { result, createCredential } = setup({});
+    await act(async () => { await result.current.handleCreateCredential({ token: 'x' }); });
+    expect(createCredential).toHaveBeenCalledWith({
+      name: 'Mine',
+      service_type: 'github',
+      data: { token: 'x' },
+      healthcheck_passed: true,
+    });
+  });
+
+  it('the create resolves and leaves the form without awaiting any probe', async () => {
+    const { result, dispatch, setError } = setup({});
+    await act(async () => { await result.current.handleCreateCredential({ token: 'x' }); });
+    expect(setError).not.toHaveBeenCalledWith('Failed to create credential');
+    expect(dispatch).toHaveBeenCalledWith({ type: 'GO_LIST' });
+  });
+
   it('a failed create keeps the form open and reports it', async () => {
     const { result, dispatch, setError } = setup({
       createCredential: async () => { throw { error: 'name taken', kind: 'validation' }; },
