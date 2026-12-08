@@ -794,7 +794,7 @@ pub(super) fn widen_n8n_session_status_with_interrupted(conn: &Connection) -> Re
     let create_sql: String = conn.query_row(
         "SELECT sql FROM sqlite_master WHERE type='table' AND name='n8n_transform_sessions'",
         [],
-        |r| r.get(0),
+        |r| r.get("sql"),
     )?;
     // `'confirmed','failed'` closes the status CHECK list and appears exactly
     // once. Anything else is a shape this step was not written against.
@@ -822,7 +822,7 @@ pub(super) fn widen_n8n_session_status_with_interrupted(conn: &Connection) -> Re
                AND type IN ('index','trigger')
                AND sql IS NOT NULL",
         )?;
-        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>("sql"))?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(AppError::Database)?
     };

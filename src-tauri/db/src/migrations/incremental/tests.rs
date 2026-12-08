@@ -2720,7 +2720,7 @@ fn n8n_session_status_check_accepts_interrupted_and_survives_replay(
     let ddl: String = conn.query_row(
         "SELECT sql FROM sqlite_master WHERE type='table' AND name='n8n_transform_sessions'",
         [],
-        |r| r.get(0),
+        |r| r.get("sql"),
     )?;
     assert_eq!(ddl.matches("'interrupted'").count(), 1, "{ddl}");
     for index in [

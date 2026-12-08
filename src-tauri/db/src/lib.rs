@@ -908,11 +908,11 @@ pub fn init_user_db(app_data_dir: &Path) -> Result<UserDbPool, AppError> {
 /// entries for deleted chunks are repaired too.
 fn kb_chunks_fts_drift(conn: &rusqlite::Connection) -> Option<(i64, i64)> {
     let chunk_count: i64 = conn
-        .query_row("SELECT COUNT(*) FROM kb_chunks", [], |r| r.get(0))
+        .query_row("SELECT COUNT(*) AS n FROM kb_chunks", [], |r| r.get("n"))
         .unwrap_or(0);
     let indexed_count: i64 =
-        match conn.query_row("SELECT COUNT(*) FROM kb_chunks_fts_docsize", [], |r| {
-            r.get(0)
+        match conn.query_row("SELECT COUNT(*) AS n FROM kb_chunks_fts_docsize", [], |r| {
+            r.get("n")
         }) {
             Ok(count) => count,
             Err(e) => {
@@ -3298,9 +3298,9 @@ mod kb_chunks_fts_tests {
 
     fn matches(conn: &rusqlite::Connection, term: &str) -> Result<i64, AppError> {
         Ok(conn.query_row(
-            "SELECT COUNT(*) FROM kb_chunks_fts WHERE kb_chunks_fts MATCH ?1",
+            "SELECT COUNT(*) AS n FROM kb_chunks_fts WHERE kb_chunks_fts MATCH ?1",
             params![term],
-            |r| r.get(0),
+            |r| r.get("n"),
         )?)
     }
 
@@ -3316,7 +3316,7 @@ mod kb_chunks_fts_tests {
     }
 
     #[test]
-    fn ensure_kb_chunks_fts_backfills_chunks_the_index_never_saw() -> Result<(), AppError> {
+    fn ensure_kb_chunks_fts_indexes_chunks_the_index_never_saw() -> Result<(), AppError> {
         let pool = init_test_user_db()?;
         let conn = pool.get()?;
         seed_kb(&conn)?;
@@ -3333,7 +3333,9 @@ mod kb_chunks_fts_tests {
         // content table is answered from kb_chunks, so it already read 2 here
         // and `fts_count < chunk_count` could never be true.
         let old_guard_count: i64 =
-            conn.query_row("SELECT COUNT(*) FROM kb_chunks_fts", [], |r| r.get(0))?;
+            conn.query_row("SELECT COUNT(*) AS n FROM kb_chunks_fts", [], |r| {
+                r.get("n")
+            })?;
         assert_eq!(old_guard_count, 2);
         assert_eq!(kb_chunks_fts_drift(&conn), Some((2, 0)));
 

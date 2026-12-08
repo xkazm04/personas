@@ -25,7 +25,7 @@ pub(super) fn run(conn: &Connection) -> Result<(), AppError> {
         .query_row(
             "SELECT sql FROM sqlite_master WHERE type='table' AND name='n8n_transform_sessions'",
             [],
-            |r| r.get(0),
+            |r| r.get("sql"),
         )
         .optional()?;
     if n8n_ddl.is_some_and(|sql| !sql.contains("'interrupted'")) {
