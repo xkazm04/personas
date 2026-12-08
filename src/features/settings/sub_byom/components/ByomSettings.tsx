@@ -4,7 +4,7 @@ import { ContentBox, ContentHeader, ContentBody } from '@/features/shared/compon
 import { SegmentedTabs, type SegmentedTab } from '@/features/shared/components/layout/SegmentedTabs';
 import { SectionCard } from '@/features/shared/components/layout/SectionCard';
 import { SettingRow } from '@/features/shared/components/forms/SettingRow';
-import { useByomSettings } from '../libs/useByomSettings';
+import { useByomSettings, AUDIT_LOG_LIMIT } from '../libs/useByomSettings';
 import type { ByomSection } from '../libs/useByomSettings';
 import { ByomProviderList } from './ByomProviderList';
 import { ByomRoutingRules } from './ByomRoutingRules';
@@ -210,7 +210,7 @@ export default function ByomSettings() {
           )}
 
           {bm.activeSection === 'audit' && (
-            <ByomAuditLog auditLog={bm.auditLog} />
+            <ByomAuditLog auditLog={bm.auditLog} status={bm.auditStatus} limit={AUDIT_LOG_LIMIT} onRetry={bm.loadAuditLog} />
           )}
         </div>
       </ContentBody>

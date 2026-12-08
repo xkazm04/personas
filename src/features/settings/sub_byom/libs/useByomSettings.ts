@@ -1,4 +1,5 @@
 import { silentCatch } from "@/lib/silentCatch";
+import { createLatestWins } from '@/stores/util/latestWins';
 import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import * as Sentry from "@sentry/react";
 import { useToastStore } from '@/stores/toastStore';
@@ -75,6 +76,12 @@ function defaultPolicy(): ByomPolicy {
 
 export type ByomSection = 'policy' | 'keys' | 'routing' | 'compliance' | 'audit';
 
+/** The audit tab reads this many of the newest rows; the table says so when it is full. */
+export const AUDIT_LOG_LIMIT = 50;
+
+/** Where the audit read stands. `failed` is never shown as "no entries". */
+export type AuditLogStatus = 'idle' | 'loading' | 'ready' | 'failed';
+
 export function useByomSettings() {
   const { t, tx } = useTranslation();
   const s = t.settings.byom;
@@ -90,6 +97,9 @@ export function useByomSettings() {
   /** Non-null when the stored policy JSON is corrupt and could not be parsed. */
   const [corruptPolicyError, setCorruptPolicyError] = useState<string | null>(null);
   const [auditLog, setAuditLog] = useState<ProviderAuditEntry[]>([]);
+  const [auditStatus, setAuditStatus] = useState<AuditLogStatus>('idle');
+  // Only the newest audit read may settle the state (tab re-entry + Retry can overlap).
+  const auditReads = useRef(createLatestWins()).current;
   const [usageStats, setUsageStats] = useState<ProviderUsageStats[]>([]);
   const [usageTimeseries, setUsageTimeseries] = useState<ProviderUsageTimeseries[]>([]);
   const [activeSection, setActiveSection] = useState<ByomSection>('policy');
@@ -127,18 +137,41 @@ export function useByomSettings() {
     });
   }, []);
 
+  // The audit trail is read on EVERY entry to its tab and on Retry: it was
+  // read once per mount, marked fetched before the request settled, and a
+  // failure was swallowed, so a failed read rendered "No audit entries yet"
+  // for good and runs that finished while the panel was open never appeared.
+  // Rows already on screen stay there while a re-read is in flight.
+  const loadAuditLog = useCallback(() => {
+    const request = auditReads.next();
+    setAuditStatus('loading');
+    listProviderAuditLog(AUDIT_LOG_LIMIT).then((rows) => {
+      if (!auditReads.isCurrent(request)) return;
+      setAuditLog(rows);
+      setAuditStatus('ready');
+    }).catch((err: unknown) => {
+      silentCatch('useByomSettings:listAuditLog')(err);
+      if (!auditReads.isCurrent(request)) return;
+      setAuditStatus('failed');
+    });
+  }, [auditReads]);
+
   // Lazy-load tab-specific data only when the user navigates to that tab
   useEffect(() => {
     if (activeSection === 'policy' && !fetchedTabs.current.has('policy')) {
       fetchedTabs.current.add('policy');
-      getProviderUsageStats().then(setUsageStats).catch(silentCatch("useByomSettings:getUsageStats"));
-      getProviderUsageTimeseries(30).then(setUsageTimeseries).catch(silentCatch("useByomSettings:getTimeseries"));
+      // Un-mark on failure so the next visit to the tab reads again.
+      getProviderUsageStats().then(setUsageStats).catch((err: unknown) => {
+        silentCatch('useByomSettings:getUsageStats')(err);
+        fetchedTabs.current.delete('policy');
+      });
+      getProviderUsageTimeseries(30).then(setUsageTimeseries).catch((err: unknown) => {
+        silentCatch('useByomSettings:getTimeseries')(err);
+        fetchedTabs.current.delete('policy');
+      });
     }
-    if (activeSection === 'audit' && !fetchedTabs.current.has('audit')) {
-      fetchedTabs.current.add('audit');
-      listProviderAuditLog(50).then(setAuditLog).catch(silentCatch("useByomSettings:listAuditLog"));
-    }
-  }, [activeSection]);
+    if (activeSection === 'audit') loadAuditLog();
+  }, [activeSection, loadAuditLog]);
 
   const handleSave = useCallback(async () => {
     if (saveInFlightRef.current) return;
@@ -276,6 +309,8 @@ export function useByomSettings() {
     isDirty,
     isSaving,
     auditLog,
+    auditStatus,
+    loadAuditLog,
     usageStats,
     usageTimeseries,
     activeSection,
