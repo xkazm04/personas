@@ -2507,6 +2507,24 @@ pub fn blast_radius(pool: &DbPool, id: &str) -> Result<Vec<(String, String)>, Ap
             ));
         }
 
+        // Run history — every other execution row (completed, failed,
+        // cancelled, ...) goes with the persona through the
+        // `persona_executions.persona_id ON DELETE CASCADE`, taking its cost and
+        // outcome out of every rollup. Without this line an agent with
+        // thousands of finished runs and none in flight previewed as losing no
+        // executions at all.
+        let finished: i64 = conn.query_row(
+            "SELECT COUNT(*) AS n FROM persona_executions WHERE persona_id = ?1 AND status NOT IN ('running', 'queued')",
+            params![id],
+            |r| r.get("n"),
+        )?;
+        if finished > 0 {
+            impacts.push((
+                "history".into(),
+                format!("{finished} past execution(s) and their run history will be permanently deleted"),
+            ));
+        }
+
         // Learned memories — permanently destroyed by the cascade delete.
         let memories: i64 = conn.query_row(
             "SELECT COUNT(*) AS n FROM persona_memories WHERE persona_id = ?1",
@@ -4074,6 +4092,51 @@ mod tests {
             .map(|(_, d)| d.clone())
             .unwrap();
         assert!(cred.contains('2'), "two credential links reported: {cred}");
+    }
+
+    /// The cascade deletes FINISHED runs too; the preview must say so.
+    #[test]
+    fn test_blast_radius_names_the_run_history_the_cascade_deletes() -> Result<(), AppError> {
+        let pool = init_test_db()?;
+        let p = create(&pool, lifecycle_input("History", "You keep history."))?;
+        let bare = create(&pool, lifecycle_input("Bare", "You have no runs."))?;
+        let now = chrono::Utc::now().to_rfc3339();
+        {
+            let conn = pool.get()?;
+            for status in ["completed", "completed", "failed"] {
+                conn.execute(
+                    "INSERT INTO persona_executions (id, persona_id, status, created_at)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![uuid::Uuid::new_v4().to_string(), p.id, status, now],
+                )?;
+            }
+        }
+
+        let impacts = blast_radius(&pool, &p.id)?;
+        let history: Vec<&String> = impacts
+            .iter()
+            .filter(|(c, _)| c == "history")
+            .map(|(_, d)| d)
+            .collect();
+        assert_eq!(history.len(), 1, "one run-history line: {impacts:?}");
+        assert!(
+            history[0].starts_with("3 ") && history[0].contains("permanently deleted"),
+            "names the 3 finished runs as permanently deleted: {}",
+            history[0]
+        );
+        assert!(
+            !impacts.iter().any(|(c, _)| c == "execution"),
+            "no running/queued line when nothing is in flight: {impacts:?}"
+        );
+
+        let bare_impacts = blast_radius(&pool, &bare.id)?;
+        assert!(
+            !bare_impacts
+                .iter()
+                .any(|(c, _)| c == "history" || c == "execution"),
+            "a persona with no runs has no execution line: {bare_impacts:?}"
+        );
+        Ok(())
     }
 
     #[test]
