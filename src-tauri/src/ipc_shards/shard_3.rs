@@ -28,12 +28,6 @@ pub(super) fn shard(
         commands::teams::teams::update_team_connection,
         commands::teams::teams::delete_team_connection,
         commands::teams::teams::list_pipeline_runs,
-        commands::teams::teams::get_pipeline_run,
-        commands::teams::teams::execute_team,
-        commands::teams::teams::cancel_pipeline,
-        commands::teams::teams::approve_pipeline_node,
-        commands::teams::teams::reject_pipeline_node,
-        commands::teams::teams::get_pipeline_analytics,
         commands::teams::teams::suggest_topology,
         commands::teams::teams::suggest_topology_llm,
         // Team Memories

@@ -27,13 +27,15 @@ pub use personas_core::{cron, crypto, lifecycle, trace, types, url_safety};
 // `AppState`, `notifications`, `tray`, `cloud` or a command entry point.
 pub use personas_engine::*;
 
-// Moved to `personas-core` (crate-split step 4a). These six carry no engine
-// dependencies of their own — `healing`, `run_budget`, `topology_graph`,
-// `redact` and `limits` are pure classification/algorithm/constant modules, and
-// `scheduler` needs only `cron` — but `db` reads all of them, which pinned the
-// data layer above the engine. Re-exported so every `crate::engine::<name>`
-// path keeps resolving.
-pub use personas_core::{healing, limits, redact, run_budget, scheduler, topology_graph};
+// Moved to `personas-core` (crate-split step 4a). These carry no engine
+// dependencies of their own — `healing`, `run_budget`, `redact` and `limits`
+// are pure classification/constant modules, and `scheduler` needs only `cron` —
+// but `db` reads all of them, which pinned the data layer above the engine.
+// Re-exported so every `crate::engine::<name>` path keeps resolving.
+// (`topology_graph` moved with them; its last app_lib reader through this path,
+// the retired `execute_team` command, is gone, so it is reached as
+// `personas_core::topology_graph`.)
+pub use personas_core::{healing, limits, redact, run_budget, scheduler};
 // Relocated into `db` (crate-split step 4c) — see the note there. Re-exported
 // so `crate::engine::chain::…` and friends keep resolving.
 #[cfg(feature = "ml")]
@@ -96,7 +98,6 @@ pub mod kpi_binding;
 pub mod kpi_derivation;
 pub mod kpi_eval;
 pub mod persona_jobs;
-pub mod pipeline_executor;
 pub mod platforms;
 pub mod polling;
 pub mod process_session;

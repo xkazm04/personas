@@ -307,9 +307,6 @@ const LEGACY_SNAKE_CASE_BASELINE: Record<string, string[]> = {
   'src-tauri/src/engine/mcp_tools.rs': [
     'McpTool', 'McpToolContent', 'McpToolResult',
   ],
-  'src-tauri/engine/src/optimizer.rs': [
-    'NodeAnalytics', 'PipelineAnalytics', 'TopologySuggestion',
-  ],
   'src-tauri/engine/src/p2p/protocol.rs': [
     'AgentEnvelope',
   ],
