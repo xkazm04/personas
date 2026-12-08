@@ -54,6 +54,10 @@ export interface FactoryL2Data {
   /** Proposed KPIs with no context_id — invisible on cards, counted in the toolbar. */
   unassignedProposals: DevKpi[];
   loading: boolean;
+  /** The groups/contexts read rejected: `contexts` is empty (or the last good
+   *  read) because nothing was read, not because the project was never
+   *  scanned. Cleared by the next successful read. */
+  mapFailed: boolean;
   reloadKpis: () => void;
   /** Re-fetch groups + contexts (after a context scan completes). */
   reloadMap: () => void;
@@ -69,6 +73,7 @@ export function useFactoryL2Data(projectId: string): FactoryL2Data {
   const [kpis, setKpis] = useState<DevKpi[]>([]);
   const [kpisFailed, setKpisFailed] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [mapFailed, setMapFailed] = useState(false);
   const [kpiNonce, setKpiNonce] = useState(0);
   const [mapNonce, setMapNonce] = useState(0);
 
@@ -96,11 +101,14 @@ export function useFactoryL2Data(projectId: string): FactoryL2Data {
         if (!alive) return;
         setGroups(gs);
         setContexts(cs);
+        setMapFailed(false);
         setLoading(false);
       })
       .catch((e) => {
         silentCatch('factoryL2:load')(e);
-        if (alive) setLoading(false);
+        // Rows already on screen stay (a failed reload is not an empty map);
+        // the flag is what tells the surface the read failed.
+        if (alive) { setMapFailed(true); setLoading(false); }
       });
     return () => { alive = false; };
   }, [projectId, mapNonce]);
@@ -189,6 +197,7 @@ export function useFactoryL2Data(projectId: string): FactoryL2Data {
     proposalsByContext,
     unassignedProposals,
     loading,
+    mapFailed,
     reloadKpis,
     reloadMap,
     llmWired: Boolean(project?.llm_tracking_credential_id),
