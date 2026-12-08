@@ -3,7 +3,7 @@ import { useCredentialDesign, type CredentialDesignResult } from '@/hooks/design
 import { useOAuthConsent } from '@/hooks/design/oauth/useOAuthConsent';
 import { useUniversalOAuth } from '@/hooks/design/oauth/useUniversalOAuth';
 import { useCredentialHealth } from '@/features/vault/shared/hooks/health/useCredentialHealth';
-import { extractFirstUrl, isSaveReady } from '@/features/vault/sub_catalog/components/design/CredentialDesignHelpers';
+import { designProbeOutcome, extractFirstUrl, isSaveReady } from '@/features/vault/sub_catalog/components/design/CredentialDesignHelpers';
 import { detectAuthenticatedServices, toAuthDetectionInfo } from '@/api/auth/authDetect';
 import type { AuthDetectionInfo } from '@/hooks/design/credential/useCredentialNegotiator';
 import type { CredentialDesignContextValue } from '@/features/vault/sub_catalog/components/design/CredentialDesignContext';
@@ -113,7 +113,7 @@ export function useCredentialDesignOrchestrator(): CredentialDesignOrchestrator 
       // Save that always refused and no test to run. For the OAuth flows the
       // session ref stands in for "refresh token captured"; the backend
       // redeems it into the real token at save time.
-      if (!isSaveReady(flow, values, health.result?.success === true, hcConfig)) {
+      if (!isSaveReady(flow, values, health.result, hcConfig)) {
         health.setResult({
           success: false,
           message: t.vault.credential_forms.healthcheck_required,
@@ -121,7 +121,9 @@ export function useCredentialDesignOrchestrator(): CredentialDesignOrchestrator 
         return;
       }
       const name = credentialName.trim() || fallback;
-      design.save(name, values, hcConfig);
+      // The typed outcome, not the boolean: the save asks the backend to
+      // re-verify only a `verified` probe and records `unverifiable` as such.
+      design.save(name, values, hcConfig, designProbeOutcome(health.result));
     },
     [health, tx, t.vault.credential_forms.credential_suffix, t.vault.credential_forms.healthcheck_required, design, flow, credentialName],
   );

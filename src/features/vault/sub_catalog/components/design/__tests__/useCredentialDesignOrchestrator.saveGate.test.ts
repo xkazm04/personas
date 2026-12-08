@@ -15,7 +15,7 @@ const designState = {
   save: vi.fn(),
 };
 const healthState = {
-  result: null as null | { success: boolean; healthcheckConfig?: Record<string, unknown> | null },
+  result: null as null | { success: boolean; state?: string; healthcheckConfig?: Record<string, unknown> | null },
   setResult: vi.fn(),
 };
 const SESSION_VALUES = { [OAUTH_FIELD.SESSION_REF]: 'session-ref-1' };
@@ -91,6 +91,24 @@ describe('useCredentialDesignOrchestrator - Save button and handler share one pr
     expect(healthState.setResult).toHaveBeenCalledWith(expect.objectContaining({ success: false }));
   });
 
+  it('api key: a skipped probe (no reliable endpoint) saves, and passes its typed outcome', () => {
+    healthState.result = { success: false, state: 'unverifiable', healthcheckConfig: null };
+    const { canSave, saved } = pressSave();
+    expect(canSave).toBe(true);
+    expect(saved).toBe(true);
+    expect(designState.save.mock.calls[0]![3]).toBe('unverifiable');
+  });
+
+  it('api key: a rejected key and an unreached service both keep Save locked', () => {
+    for (const state of ['failed', 'unreachable']) {
+      vi.clearAllMocks();
+      healthState.result = { success: false, state, healthcheckConfig: { endpoint: 'https://x' } };
+      const { canSave, saved } = pressSave();
+      expect(canSave).toBe(false);
+      expect(saved).toBe(false);
+    }
+  });
+
   const flows = [
     ['google', 'google'],
     ['provider oauth without a probe', 'salesforce'],
@@ -100,6 +118,8 @@ describe('useCredentialDesignOrchestrator - Save button and handler share one pr
   const probes = [
     ['probe passed', { success: true, healthcheckConfig: { endpoint: 'https://x' } }],
     ['no probe', null],
+    ['probe skipped', { success: false, state: 'unverifiable', healthcheckConfig: null }],
+    ['probe unreachable', { success: false, state: 'unreachable', healthcheckConfig: { endpoint: 'https://x' } }],
   ] as const;
 
   for (const [flowName, oauthType] of flows) {

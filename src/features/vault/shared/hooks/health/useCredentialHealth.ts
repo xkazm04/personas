@@ -240,6 +240,10 @@ export function useCredentialHealth(target: CredentialHealthTarget) {
       const entry: HealthResult = {
         success: response.success,
         message: response.message,
+        // The verdict: a skipped probe is `unverifiable` and a transport
+        // error `unreachable`, neither of which is the `failed` that
+        // `success: false` alone resolves to.
+        state: response.state,
       };
       if (response.healthcheck_config && (response.healthcheck_config as Record<string, unknown>).skip !== true) {
         entry.healthcheckConfig = response.healthcheck_config;

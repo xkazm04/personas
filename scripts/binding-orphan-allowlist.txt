@@ -32,7 +32,6 @@
 
 AuthDetection  # Rust type still exists (src-tauri/src/commands/credentials/auth_detect.rs) but no longer derives TS; 2 app ref(s), invoke<AuthDetection> for "detect_authenticated_services"
 Continuation  # Rust type still exists (src-tauri/core/src/types.rs) but no longer derives TS; 7 app ref(s), not invoke-typed
-CredentialDesignHealthcheckResult  # no Rust type of this name; 2 app ref(s), invoke<CredentialDesignHealthcheckResult> for "test_credential_design_healthcheck"
 CredentialFieldMeta  # no Rust type of this name; 1 app ref(s), invoke<CredentialFieldMeta> for "list_credential_fields"
 DesignStartResult  # no Rust type of this name; 2 app ref(s), invoke<DesignStartResult> for "start_design_analysis"
 ForageConfidence  # Rust type still exists (src-tauri/src/commands/credentials/foraging.rs) but no longer derives TS; 1 app ref(s), not invoke-typed

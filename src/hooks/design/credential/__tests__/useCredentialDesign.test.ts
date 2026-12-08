@@ -23,6 +23,10 @@ vi.mock('@/hooks/design/core/useAiArtifactTask', () => ({
     start: vi.fn(), cancel: vi.fn(), reset: vi.fn(), cleanup: vi.fn(),
   }),
 }));
+const patchCredentialMetadata = vi.fn(async (_id: string, _patch: Record<string, unknown>) => ({}));
+vi.mock('@/api/vault/credentials', () => ({
+  patchCredentialMetadata: (id: string, patch: Record<string, unknown>) => patchCredentialMetadata(id, patch),
+}));
 vi.mock('@/lib/credentials/credentialRecipeRegistry', () => ({ saveRecipeFromDesign: vi.fn(async () => {}) }));
 
 import { useCredentialDesign } from '../useCredentialDesign';
@@ -34,7 +38,28 @@ describe('useCredentialDesign', () => {
 
     expect(createConnectorDefinition).not.toHaveBeenCalled();
     expect(createCredential).toHaveBeenCalledWith({
-      name: 'My GitHub', service_type: 'github', data: {},
+      name: 'My GitHub', service_type: 'github', data: {}, healthcheck_passed: false,
     });
+  });
+
+  it('asks for the backend re-probe only after a probe that passed', async () => {
+    createCredential.mockClear();
+    const { result } = renderHook(() => useCredentialDesign());
+    await act(async () => result.current.save('My GitHub', {}, { endpoint: 'https://x' }, 'verified'));
+    expect(createCredential).toHaveBeenCalledWith(expect.objectContaining({ healthcheck_passed: true }));
+    expect(patchCredentialMetadata).not.toHaveBeenCalled();
+  });
+
+  it('records a skipped design probe as unverifiable, not verified and not untested', async () => {
+    createCredential.mockClear();
+    patchCredentialMetadata.mockClear();
+    const { result } = renderHook(() => useCredentialDesign());
+    await act(async () => result.current.save('My GitHub', {}, null, 'unverifiable'));
+    expect(createCredential).toHaveBeenCalledWith(expect.objectContaining({ healthcheck_passed: false }));
+    expect(patchCredentialMetadata).toHaveBeenCalledWith(
+      'credential-1',
+      expect.objectContaining({ healthcheck_last_state: 'unverifiable' }),
+    );
+    expect(patchCredentialMetadata.mock.calls[0]![1]).not.toHaveProperty('healthcheck_last_success');
   });
 });

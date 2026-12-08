@@ -9,6 +9,7 @@ use crate::db::repos::resources::connectors as connector_repo;
 use crate::engine::credential_design;
 use crate::engine::healthcheck::{
     resolve_template, validate_field_values, validate_healthcheck_url, validate_template_url,
+    HealthProbeState,
 };
 use crate::error::AppError;
 
@@ -131,7 +132,7 @@ pub async fn test_credential_design_healthcheck(
     instruction: String,
     connector: serde_json::Value,
     field_values: serde_json::Value,
-) -> Result<serde_json::Value, AppError> {
+) -> Result<CredentialDesignHealthcheckResult, AppError> {
     let mut values_map: HashMap<String, String> = serde_json::from_value(field_values)
         .map_err(|e| AppError::Validation(format!("Invalid field values: {e}")))?;
 
@@ -177,12 +178,9 @@ pub async fn test_credential_design_healthcheck(
         let reason = config
             .get("reason")
             .and_then(|v| v.as_str())
-            .unwrap_or("No reliable test endpoint available");
-        return Ok(json!({
-            "success": false,
-            "message": format!("Claude skipped automatic healthcheck: {}", reason),
-            "healthcheck_config": config,
-        }));
+            .unwrap_or("No reliable test endpoint available")
+            .to_string();
+        return Ok(DesignProbeOutcome::Skipped { reason }.into_result(config));
     }
 
     let endpoint = config
@@ -257,35 +255,148 @@ pub async fn test_credential_design_healthcheck(
 
     let response = request.send().await;
 
-    match response {
-        Ok(resp) => {
-            let status = resp.status().as_u16();
-            let success = expected_status
-                .map(|exp| exp == status)
-                .unwrap_or(resp.status().is_success());
-            let message = if success {
-                format!("Claude healthcheck passed (HTTP {status})")
-            } else if let Some(exp) = expected_status {
-                format!("Claude healthcheck failed (HTTP {status}, expected {exp})")
-            } else {
-                format!("Claude healthcheck failed (HTTP {status})")
-            };
+    let outcome = match response {
+        Ok(resp) => DesignProbeOutcome::Answered {
+            status: resp.status().as_u16(),
+            expected: expected_status,
+        },
+        // Strip the request URL from the reqwest error before it reaches the
+        // toast/log: the resolved endpoint may carry credential values in its
+        // query/path (e.g. `?apikey={{api_key}}`), and reqwest::Error's Display
+        // includes that URL. `.without_url()` keeps the failure detail (timeout/
+        // connect/etc.) while dropping the secret-bearing URL.
+        Err(e) => DesignProbeOutcome::NotReached {
+            detail: e.without_url().to_string(),
+        },
+    };
+    Ok(outcome.into_result(config))
+}
 
-            Ok(json!({
-                "success": success,
-                "message": message,
-                "healthcheck_config": config,
-            }))
+/// What the design-flow healthcheck returns. `state` is the verdict; the
+/// renderer branches on it and never on `message` prose. `success` keeps its
+/// old meaning (a live probe passed) for back-compat readers, so it is `true`
+/// only for `Verified`.
+#[derive(Debug, Clone, serde::Serialize, ts_rs::TS)]
+#[ts(export)]
+pub struct CredentialDesignHealthcheckResult {
+    pub success: bool,
+    pub state: HealthProbeState,
+    pub message: String,
+    #[ts(type = "Record<string, unknown> | null")]
+    pub healthcheck_config: Option<serde_json::Value>,
+}
+
+/// The three ways a design probe can end, before they are typed.
+#[derive(Debug)]
+enum DesignProbeOutcome {
+    /// Claude found no reliable test endpoint (`skip: true`): nothing was
+    /// probed, and nothing can be. `Unverifiable`, not a rejection.
+    Skipped { reason: String },
+    /// The request never got an HTTP answer (offline, DNS, timeout, refused).
+    /// Says nothing about the key: `Unreachable`.
+    NotReached { detail: String },
+    /// The service answered; the status decides `Verified` vs `Failed`.
+    Answered { status: u16, expected: Option<u16> },
+}
+
+impl DesignProbeOutcome {
+    fn into_result(self, config: serde_json::Value) -> CredentialDesignHealthcheckResult {
+        let (state, message) = match self {
+            DesignProbeOutcome::Skipped { reason } => (
+                HealthProbeState::Unverifiable,
+                format!("Claude skipped automatic healthcheck: {reason}"),
+            ),
+            DesignProbeOutcome::NotReached { detail } => (
+                HealthProbeState::Unreachable,
+                format!("Claude healthcheck request failed: {detail}"),
+            ),
+            DesignProbeOutcome::Answered { status, expected } => {
+                let passed = expected.map_or((200..300).contains(&status), |exp| exp == status);
+                let message = if passed {
+                    format!("Claude healthcheck passed (HTTP {status})")
+                } else if let Some(exp) = expected {
+                    format!("Claude healthcheck failed (HTTP {status}, expected {exp})")
+                } else {
+                    format!("Claude healthcheck failed (HTTP {status})")
+                };
+                let state = if passed {
+                    HealthProbeState::Verified
+                } else {
+                    HealthProbeState::Failed
+                };
+                (state, message)
+            }
+        };
+        CredentialDesignHealthcheckResult {
+            success: state == HealthProbeState::Verified,
+            state,
+            message,
+            healthcheck_config: Some(config),
         }
-        Err(e) => Ok(json!({
-            "success": false,
-            // Strip the request URL from the reqwest error before it reaches the
-            // toast/log: the resolved endpoint may carry credential values in its
-            // query/path (e.g. `?apikey={{api_key}}`), and reqwest::Error's Display
-            // includes that URL. `.without_url()` keeps the failure detail (timeout/
-            // connect/etc.) while dropping the secret-bearing URL.
-            "message": format!("Claude healthcheck request failed: {}", e.without_url()),
-            "healthcheck_config": config,
-        })),
+    }
+}
+
+#[cfg(test)]
+mod design_probe_tests {
+    use super::*;
+
+    fn cfg() -> serde_json::Value {
+        json!({ "endpoint": "https://api.example.com/me" })
+    }
+
+    #[test]
+    fn a_skipped_probe_is_unverifiable_not_failed() {
+        let r = DesignProbeOutcome::Skipped {
+            reason: "no endpoint".into(),
+        }
+        .into_result(cfg());
+        assert_eq!(r.state, HealthProbeState::Unverifiable);
+        assert!(!r.success);
+    }
+
+    #[test]
+    fn a_transport_error_is_unreachable_not_failed() {
+        let r = DesignProbeOutcome::NotReached {
+            detail: "operation timed out".into(),
+        }
+        .into_result(cfg());
+        assert_eq!(r.state, HealthProbeState::Unreachable);
+        assert!(!r.success);
+    }
+
+    #[test]
+    fn an_http_401_is_failed_and_a_2xx_is_verified() {
+        let failed = DesignProbeOutcome::Answered {
+            status: 401,
+            expected: None,
+        }
+        .into_result(cfg());
+        assert_eq!(failed.state, HealthProbeState::Failed);
+        assert!(!failed.success);
+        let passed = DesignProbeOutcome::Answered {
+            status: 204,
+            expected: None,
+        }
+        .into_result(cfg());
+        assert_eq!(passed.state, HealthProbeState::Verified);
+        assert!(passed.success);
+        let wrong = DesignProbeOutcome::Answered {
+            status: 200,
+            expected: Some(201),
+        }
+        .into_result(cfg());
+        assert_eq!(wrong.state, HealthProbeState::Failed);
+    }
+
+    #[test]
+    fn the_wire_shape_carries_the_state_token() -> Result<(), serde_json::Error> {
+        let r = DesignProbeOutcome::Skipped { reason: "x".into() }.into_result(cfg());
+        let v = serde_json::to_value(&r)?;
+        assert_eq!(v["state"], "unverifiable");
+        assert_eq!(
+            v["healthcheck_config"]["endpoint"],
+            "https://api.example.com/me"
+        );
+        Ok(())
     }
 }

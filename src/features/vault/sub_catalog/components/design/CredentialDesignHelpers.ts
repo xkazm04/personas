@@ -45,6 +45,7 @@ export const OAUTH_FIELD = {
 import { parseConnectorMetadata, type CredentialTemplateField, type ConnectorDefinition } from '@/lib/types/types';
 import type { CredentialDesignResult } from '@/hooks/design/credential/useCredentialDesign';
 import type { Translations } from '@/i18n/en';
+import { resolveProbeOutcome, type HealthState } from '@/lib/credentials/healthState';
 
 /** Shape of `tx` returned by useTranslation — interpolates {placeholders}. */
 type TxFn = (template: string, vars: Record<string, string | number>) => string;
@@ -153,13 +154,25 @@ export function getEffectiveFields(
   return fields.filter((f) => !hidden.includes(f.key));
 }
 
+/**
+ * The typed outcome of the design probe, or null when none ran. `state` wins;
+ * a result without one (legacy shape) falls back to `success`.
+ */
+export function designProbeOutcome(
+  probe: { success?: boolean; state?: string | null } | null | undefined,
+): Exclude<HealthState, 'untested'> | null {
+  if (!probe) return null;
+  return resolveProbeOutcome({ success: probe.success === true, state: probe.state });
+}
+
 /** Whether save is gated by OAuth consent vs healthcheck. */
 export function isSaveReady(
   flow: CredentialFlow,
   oauthValues: Record<string, string>,
-  healthcheckSuccess: boolean,
+  probe: { success?: boolean; state?: string | null } | null | undefined,
   testedConfig: unknown,
 ): boolean {
+  const outcome = designProbeOutcome(probe);
   switch (flow.kind) {
     case 'google_oauth':
       // The session ref is only set once the backend captured a refresh
@@ -169,12 +182,18 @@ export function isSaveReady(
       if (!oauthValues[OAUTH_FIELD.SESSION_REF]) return false;
       // If this provider has a healthcheck endpoint, require it to pass
       if (PROVIDERS_WITH_HEALTHCHECK.has(flow.providerId.toLowerCase())) {
-        return healthcheckSuccess;
+        return outcome === 'verified';
       }
       return true;
     }
     case 'api_key':
-      return healthcheckSuccess && testedConfig !== null;
+      // A probe that passed with the config it tested, OR one Claude declined
+      // to write because the service has no reliable test endpoint: the copy
+      // for that case tells the user to save and test by running the agent,
+      // and the catalog flow already saves a connector with no probe.
+      // `failed` (the service rejected the key) and `unreachable` (no answer,
+      // so no verdict; retrying is cheap) both keep Save locked.
+      return (outcome === 'verified' && testedConfig !== null) || outcome === 'unverifiable';
   }
 }
 
@@ -258,13 +277,29 @@ function extractHttpStatus(raw: string): number | null {
   return code ? parseInt(code, 10) : null;
 }
 
-/** Translate raw backend healthcheck messages into user-friendly guidance. */
-export function translateHealthcheckMessage(raw: string, t: Translations, tx: TxFn): TranslatedHealthcheck {
+/**
+ * Translate raw backend healthcheck messages into user-friendly guidance.
+ *
+ * `state`, when the probe carried one, decides the category; the message
+ * prose only picks the wording inside it (timeout vs DNS vs refused) and is
+ * the whole decision only for legacy results that carry no state. Nothing
+ * here decides save-readiness: that is `isSaveReady`, on the typed outcome.
+ */
+export function translateHealthcheckMessage(
+  raw: string,
+  t: Translations,
+  tx: TxFn,
+  state?: string | null,
+): TranslatedHealthcheck {
   const dh = t.vault.design_helpers;
   const status = extractHttpStatus(raw);
 
+  if (state === 'unverifiable') {
+    return { friendly: dh.hc_skipped_friendly, suggestion: dh.hc_skipped_suggestion, raw };
+  }
+
   // Connection / network errors
-  if (raw.includes('request failed:')) {
+  if (state === 'unreachable' || (state == null && raw.includes('request failed:'))) {
     if (raw.includes('timed out') || raw.includes('timeout')) {
       return { friendly: dh.hc_timeout_friendly, suggestion: dh.hc_timeout_suggestion, raw };
     }
