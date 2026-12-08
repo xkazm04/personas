@@ -353,11 +353,21 @@ export const createFleetSlice: StateCreator<SystemStore, [], [], FleetSlice> = (
         const wasQueued = get().fleetSessions.find((x) => x.id === session_id)?.state === 'queued';
         const isQueued = state === 'queued';
         if (wasQueued !== isQueued) void get().fleetQueueRefresh();
-        get().fleetPatchSession(session_id, {
-          state: state as FleetSessionState,
-          stateReason: reason ?? null,
-          lastActivityMs: BigInt(Date.now()),
-        });
+        // Every path into `finished` (mark_finished, finish_unanswered,
+        // finish_unmarked) is a PARKING VERDICT the registry applies without
+        // stamping `last_activity_ms` (registry.rs apply_transition_parked):
+        // parking is not activity. Stamping "now" here made a session the
+        // unattended sweep finished read as active seconds ago and sort above
+        // sessions really working. Keep the row's own stamp for that state;
+        // every other transition is stamped by the backend too, so the local
+        // stamp agrees with it.
+        get().fleetPatchSession(session_id, state === 'finished'
+          ? { state: 'finished', stateReason: reason ?? null }
+          : {
+              state: state as FleetSessionState,
+              stateReason: reason ?? null,
+              lastActivityMs: BigInt(Date.now()),
+            });
         get().fleetRecordTransition(session_id, state as FleetSessionState);
         // A Notepad note published to Fleet has no way to learn that its
         // session actually started: `companion_dispatch_fleet_plan` returns a
