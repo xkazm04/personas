@@ -522,8 +522,14 @@ pub fn spawn_headless_claude_tier(
         cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
 
+    for key in &cli_args.env_removals {
+        cmd.env_remove(key);
+    }
+    for (key, val) in &cli_args.env_overrides {
+        cmd.env(key, val);
+    }
     // Mandatory — see doc comment above. No caller may opt out.
-    apply_cli_env(&mut cmd, &cli_args);
+    force_subscription_auth(&mut cmd);
 
     let mut child = cmd.spawn().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
