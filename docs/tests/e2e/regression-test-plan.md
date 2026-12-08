@@ -231,7 +231,7 @@ rotation-cancel-period-btn       rotation-custom-days-input
 rotation-days-input              rotation-delete-policy-btn
 rotation-edit-period-btn         rotation-enable-btn
 rotation-rotate-now-btn          rotation-save-period-btn
-run-test-btn                     runner-budget-override
+run-test-btn
 runner-empty-state               runner-toggle-input
 save-suite-cancel-btn            save-suite-confirm-btn
 save-suite-from-run-btn          save-suite-name-input
@@ -556,7 +556,6 @@ ${testIdBase}-paste-btn
 | 2 | `open_editor_tab("use-cases")` | | |
 | 3 | `VERIFY [data-testid="execute-persona-btn"]` | Present | `execute-persona-btn` |
 | 4 | `click_testid("runner-toggle-input")` | Input editor toggles | `runner-toggle-input` |
-| 5 | `VERIFY [data-testid="runner-budget-override"]` | Budget input present | `runner-budget-override` |
 | 6 | `click_testid("execute-persona-btn")` | Execution starts | `execute-persona-btn` |
 | 7 | `wait_for('[data-testid="phase-timeline-bar"]', 10000)` | Timeline | `phase-timeline-bar` |
 | 8 | `VISUAL` | Tool dots populate | `tool-dot-{i}-{j}` |
