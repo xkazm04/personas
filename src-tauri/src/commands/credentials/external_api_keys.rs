@@ -116,8 +116,55 @@ pub fn delete_external_api_key(
     state: State<'_, Arc<AppState>>,
     id: String,
 ) -> Result<(), AppError> {
-    repo::delete(&state.db, &id)?;
+    delete_external_api_key_core(&state.db, &id, "ui")
+}
+
+/// The body of [`delete_external_api_key`]. A hard delete is the one
+/// irreversible key mutation (it also cascades away the key's request trail),
+/// so it leaves a Settings > History row naming the key by name and prefix -
+/// the id alone would identify nothing once the row is gone. The audit write
+/// is best-effort: a failed insert logs and does not fail the delete.
+fn delete_external_api_key_core(
+    db: &crate::db::DbPool,
+    id: &str,
+    source: &str,
+) -> Result<(), AppError> {
+    // Read what History needs BEFORE the row disappears. Never the hash.
+    let snapshot = match repo::list(db) {
+        Ok(keys) => keys.into_iter().find(|k| k.id == id),
+        Err(e) => {
+            tracing::warn!(error = %e, "could not read api key before delete; audit row will carry the id only");
+            None
+        }
+    };
+    repo::delete(db, id)?;
     tracing::info!(api_key_id = %id, "external_api_key deleted");
+
+    let (setting_key, before) = match &snapshot {
+        Some(k) => (
+            k.name.clone(),
+            serde_json::json!({
+                "id": k.id,
+                "name": k.name,
+                "prefix": k.key_prefix,
+                "scopes": k.parsed_scopes(),
+                "bound_origin": k.bound_origin,
+            }),
+        ),
+        None => (id.to_string(), serde_json::json!({ "id": id })),
+    };
+    let before = before.to_string();
+    if let Err(e) = settings_audit_log::insert(
+        db,
+        "api_keys",
+        &setting_key,
+        "delete",
+        Some(&before),
+        None,
+        Some(source),
+    ) {
+        tracing::warn!(error = %e, "settings_audit_log insert failed for api_key delete");
+    }
     Ok(())
 }
 
@@ -349,6 +396,48 @@ mod tests {
         assert!(matches!(err, AppError::Validation(_)), "got {err:?}");
         assert!(repo::list(&db).unwrap().is_empty(), "no key may be minted");
         pairing::set_rejected(nonce);
+    }
+
+    /// A hard delete is the one irreversible key mutation; History must still
+    /// say which key it was once the row is gone.
+    #[test]
+    fn deleting_a_key_leaves_an_audit_row_naming_the_key() {
+        let db = crate::db::init_test_db().expect("test db");
+        let created =
+            create_external_api_key_core(&db, "Zapier bridge", vec![], None).expect("create");
+        let id = created.record.id.clone();
+        let prefix = created.record.key_prefix.clone();
+
+        delete_external_api_key_core(&db, &id, "ui").expect("delete");
+
+        assert!(repo::list(&db).unwrap().is_empty());
+        let rows = settings_audit_log::list(&db, 50, Some("api_keys")).unwrap();
+        let row = rows
+            .iter()
+            .find(|r| r.action == "delete")
+            .expect("delete must be audited");
+        assert_eq!(row.setting_key, "Zapier bridge");
+        assert_eq!(row.actor.as_deref(), Some("ui"));
+        let before = row.before_value.as_deref().expect("before value");
+        assert!(before.contains("Zapier bridge"), "{before}");
+        assert!(before.contains(&prefix), "{before}");
+        assert!(before.contains(&id), "{before}");
+        assert!(
+            !before.contains(&created.plaintext_token),
+            "never the secret"
+        );
+    }
+
+    /// A failed audit insert must not turn a made delete into an error.
+    #[test]
+    fn a_failed_delete_audit_does_not_fail_the_delete() -> Result<(), Box<dyn std::error::Error>> {
+        let db = crate::db::init_test_db()?;
+        let created = create_external_api_key_core(&db, "doomed", vec![], None)?;
+        db.get()?.execute_batch("DROP TABLE settings_audit_log")?;
+
+        delete_external_api_key_core(&db, &created.record.id, "ui")?;
+        assert!(repo::list(&db)?.is_empty());
+        Ok(())
     }
 
     /// The internal mint goes through the repo, not these doors.
