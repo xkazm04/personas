@@ -61,12 +61,21 @@ pub struct PageCapture {
 /// Capture the FOCUSED tab of the embedded Browser, or `None`.
 ///
 /// `None` when the browser backend was never installed (no `Tabs` state),
-/// when no tab is focused, when the page refuses or does not answer within
+/// when no tab is focused, when the focused tab's origin is not on the
+/// Whitelist or its row is paused ([`may_capture`], checked before the read
+/// and again after it), when the page refuses or does not answer within
 /// [`PAGE_CAPTURE_TIMEOUT`]. Every miss is logged at debug and none is an
 /// error: the caller composes a turn with or without the block.
 pub async fn page_capture(app: &AppHandle) -> Option<PageCapture> {
     let tabs = app.try_state::<Tabs>()?;
     let id = tabs.focused()?;
+    // The Whitelist decides, before the page is asked anything: a paused or
+    // unlisted origin is a miss like any other. Asked of the tab REGISTRY
+    // (where the tab is now), never of the page's own answer.
+    let gated_url = tabs.url_for(id);
+    if !may_capture(gated_url.as_deref()) {
+        return None;
+    }
     let started = Instant::now();
     let result = hands::call_with_timeout(
         app,
@@ -105,16 +114,15 @@ pub async fn page_capture(app: &AppHandle) -> Option<PageCapture> {
         );
         return None;
     }
-    let url = tabs
-        .url_for(id)
-        .filter(|u| !u.is_empty())
-        .or_else(|| {
-            answer
-                .get("url")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
-        .unwrap_or_default();
+    // Asked again after the answer: a page that navigated itself while the
+    // read was in flight (a redirect, a followed link) may now be on an origin
+    // the Whitelist refuses, and its text must not ride in under the origin
+    // that was checked before.
+    let url = tabs.url_for(id);
+    if !may_capture(url.as_deref()) {
+        return None;
+    }
+    let url = url.unwrap_or_default();
     let title = tabs
         .title_for(id)
         .filter(|t| !t.trim().is_empty())
@@ -132,6 +140,36 @@ pub async fn page_capture(app: &AppHandle) -> Option<PageCapture> {
         truncated,
         captured_ms: started.elapsed().as_millis() as u64,
     })
+}
+
+/// May the tab at `url` be read into a chat turn? Only when the Whitelist row
+/// governing its origin is present and enabled: the operator's own page hands
+/// (`commands::browser::webview::admit`) refuse the same origins through the
+/// same rules 1-2 (`policy::check_origin_allowed`), so pausing a site keeps
+/// it out of Athena's prompt too. No url, a url with no host
+/// (`about:blank`, `data:`) and a Whitelist that cannot be read are all "no".
+/// The skip is logged at debug with the origin, never the page text.
+pub(crate) fn may_capture(url: Option<&str>) -> bool {
+    let Some(url) = url.filter(|u| !u.is_empty()) else {
+        tracing::debug!("browser page capture: the focused tab has no url");
+        return false;
+    };
+    let origin = super::tabs::origin_of(url);
+    if origin.is_empty() {
+        tracing::debug!("browser page capture: the focused tab has no web origin");
+        return false;
+    }
+    match super::super::policy::check_origin_allowed(&origin) {
+        Ok(()) => true,
+        Err(refusal) => {
+            tracing::debug!(
+                origin = %origin,
+                reason = ?refusal.reason,
+                "browser page capture: skipped, the Whitelist does not admit this origin"
+            );
+            false
+        }
+    }
 }
 
 /// The page's text as the prompt carries it: the hand's announced-cut footer
@@ -234,6 +272,45 @@ mod tests {
     fn an_empty_page_is_an_empty_capture() {
         assert_eq!(shape_text("   \n\t ", false, 100), (String::new(), false));
         assert_eq!(shape_text("", true, 100), (String::new(), true));
+    }
+
+    /// The capture decision is the Whitelist's rules 1-2. The gate's pool is
+    /// a process-wide `OnceLock`: install one, then seed into whichever pool
+    /// won (another test in this binary may have installed it first).
+    #[test]
+    fn capture_is_refused_for_a_paused_or_unlisted_origin() {
+        use crate::db::repos::browser::sites as sites_repo;
+        use personas_core::models::UpsertBrowserSiteInput;
+
+        let (_guard, pool) = crate::browser_bridge::policy::installed_pool_for_tests();
+
+        let listed = "https://capture-listed.example";
+        let paused = "https://capture-paused.example";
+        let wild = "https://*.capture-pattern.example";
+        for (origin, enabled) in [(listed, true), (paused, false), (wild, true)] {
+            sites_repo::upsert(
+                &pool,
+                UpsertBrowserSiteInput {
+                    origin: origin.into(),
+                    enabled: Some(enabled),
+                    ..Default::default()
+                },
+            )
+            .expect("seed row");
+        }
+
+        // An enabled exact row and an enabled pattern row still capture.
+        assert!(may_capture(Some(
+            "https://capture-listed.example/some/page?q=1"
+        )));
+        assert!(may_capture(Some("https://app.capture-pattern.example/x")));
+        // A paused row and an unlisted origin do not.
+        assert!(!may_capture(Some("https://capture-paused.example/inbox")));
+        assert!(!may_capture(Some("https://capture-unlisted.example/")));
+        // No url, an empty url, and a url with no web origin do not.
+        assert!(!may_capture(None));
+        assert!(!may_capture(Some("")));
+        assert!(!may_capture(Some("about:blank")));
     }
 
     #[test]

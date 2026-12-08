@@ -161,6 +161,35 @@ pub fn check_navigation(
     }
 }
 
+/// Rules 1-2 for a READ the app makes on its own behalf (the chat turn's
+/// focused-page capture, `webview::page::page_capture`): the SAME decision
+/// as [`check_navigation`]'s Whitelist arm (the row is present and enabled,
+/// pattern rows resolved), without the `last_seen` stamp. A capture runs on
+/// every chat turn whether or not anyone looked at the site, so stamping it
+/// would make `last_seen` mean "the operator had the tab focused" rather than
+/// "an agent touched this row".
+pub fn check_origin_allowed(origin: &str) -> Result<(), Refusal> {
+    allowed_site(origin).map(|_| ())
+}
+
+/// The gate's pool for a test, plus the guard every test that seeds it holds.
+/// The pool is process-wide and a test pool is two connections deep, and a
+/// repo mutator reads its row back while holding its own connection: two
+/// tests seeding it at once exhaust it (`Pool(Error(None))`). Holding the
+/// guard serialises them.
+#[cfg(test)]
+pub(crate) fn installed_pool_for_tests() -> (std::sync::MutexGuard<'static, ()>, DbPool) {
+    static GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let held = GUARD.lock().unwrap_or_else(|p| p.into_inner());
+    if pool().is_none() {
+        if let Ok(fresh) = crate::db::init_test_db() {
+            init_db(fresh);
+        }
+    }
+    let pool = pool().cloned().expect("a pool is installed");
+    (held, pool)
+}
+
 // ---------------------------------------------------------------------------
 // Rule 3 — tool class
 // ---------------------------------------------------------------------------
@@ -357,11 +386,10 @@ mod tests {
     /// which is also the honest shape, since the gate has exactly one pool.
     #[test]
     fn whitelist_reads_the_rows_and_refuses_in_the_documented_order() {
-        let pool = crate::db::init_test_db().expect("test db");
-        init_db(pool.clone());
         // Another test in this binary may have installed the pool first; the
-        // OnceLock keeps the first, so assert against the one that won.
-        let pool = super::pool().expect("a pool is installed").clone();
+        // OnceLock keeps the first, so assert against the one that won, and
+        // hold the guard so no other test seeds it at the same time.
+        let (_guard, pool) = installed_pool_for_tests();
 
         let listed = "https://listed.example";
         let paused = "https://paused.example";
@@ -398,6 +426,25 @@ mod tests {
         let err =
             check_navigation(&AllowPolicy::Whitelist, paused, &Principal::Operator).unwrap_err();
         assert_eq!(err.reason, RefusalCode::OriginDisabled);
+
+        // The non-stamping read makes the same rules 1-2 decision.
+        assert_eq!(
+            check_origin_allowed("https://nope.example")
+                .unwrap_err()
+                .reason,
+            RefusalCode::OriginNotAllowed
+        );
+        assert_eq!(
+            check_origin_allowed(paused).unwrap_err().reason,
+            RefusalCode::OriginDisabled
+        );
+        let before = sites_repo::get(&pool, listed).unwrap().unwrap();
+        assert!(check_origin_allowed(listed).is_ok());
+        let after = sites_repo::get(&pool, listed).unwrap().unwrap();
+        assert_eq!(
+            after.last_seen, before.last_seen,
+            "the capture read does not stamp last_seen"
+        );
 
         // The enabled row passes, and the pass stamps last_seen.
         let before = sites_repo::get(&pool, listed).unwrap().unwrap();
