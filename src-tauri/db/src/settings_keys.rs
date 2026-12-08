@@ -188,13 +188,6 @@ pub const AUTO_OPTIMIZE_PREFIX: &str = "auto_optimize:";
 /// When enabled, periodic health checks run and send notifications on degradation.
 pub const HEALTH_WATCH_PREFIX: &str = "health_watch:";
 
-/// Performance digest configuration (JSON-encoded DigestConfig).
-/// Controls cadence (daily/weekly), enabled state, and notification channels.
-pub const PERFORMANCE_DIGEST: &str = "performance_digest";
-
-/// ISO 8601 timestamp of the last performance digest delivery.
-pub const PERFORMANCE_DIGEST_LAST: &str = "performance_digest_last";
-
 /// Multi-plan Claude login auto-rotate policy (JSON-encoded ClaudeAutoRotateConfig:
 /// `{"enabled":false,"thresholdPct":80,"cooldownSecs":300}`). Read by the
 /// `claude_account_rotate` subscription once a minute.
@@ -1529,8 +1522,6 @@ const ALLOWED_KEYS: &[&str] = &[
     SCHEDULE_EXECUTIONS_PER_PERSONA_HOUR,
     GLOBAL_MODEL_PROFILE,
     FILE_WATCHER_DEBOUNCE_MS,
-    PERFORMANCE_DIGEST,
-    PERFORMANCE_DIGEST_LAST,
     CLAUDE_ACCOUNTS_AUTO_ROTATE,
     CLAUDE_ACCOUNTS_LAST_ROTATION,
     CREDENTIAL_HEALTHCHECK_LAST,
@@ -2112,7 +2103,6 @@ pub fn validate_value(key: &str, value: &str) -> Result<(), String> {
         QUALITY_GATE_CONFIG => {
             validate_json_as::<crate::quality_gate::QualityGateConfig>(key, value)
         }
-        PERFORMANCE_DIGEST => validate_json_as::<personas_core::digest_config::DigestConfig>(key, value),
         GLOBAL_MODEL_PROFILE => {
             validate_json_as::<personas_core::types::ModelProfile>(key, value)
         }
@@ -2311,7 +2301,6 @@ const AUDIT_EXCLUDED_KEYS: &[&str] = &[
     COMPANION_EXEC_REVIEW_RETRY,
     COMPANION_MSG_TRIAGE_CURSOR,
     // "last ran / last fired" timestamps.
-    PERFORMANCE_DIGEST_LAST,
     CLAUDE_ACCOUNTS_LAST_ROTATION,
     HEALTH_DIGEST_LAST_RUN,
     CREDENTIAL_HEALTHCHECK_LAST,
@@ -2452,7 +2441,6 @@ pub fn audit_category(key: &str) -> Option<&'static str> {
         // Notification / digest preferences.
         NOTIFICATION_PREFS
         | GITLAB_PIPELINE_NOTIFICATION_PREFS
-        | PERFORMANCE_DIGEST
         | HEALTH_DIGEST_ENABLED => "notifications",
         // Quality gates.
         QUALITY_GATE_CONFIG => "quality_gates",
@@ -3127,7 +3115,6 @@ mod tests {
             BYOM_POLICY,
             MODEL_ROUTING_RULES,
             QUALITY_GATE_CONFIG,
-            PERFORMANCE_DIGEST,
             GLOBAL_MODEL_PROFILE,
             OBSIDIAN_BRAIN_CONFIG,
             OBSIDIAN_MIRROR_CONFIG,
@@ -3161,11 +3148,6 @@ mod tests {
         assert!(validate_value(
             QUALITY_GATE_CONFIG,
             r#"{"memoryRules":[],"memoryRejectCategories":[],"reviewRules":[]}"#
-        )
-        .is_ok());
-        assert!(validate_value(
-            PERFORMANCE_DIGEST,
-            r#"{"enabled":false,"cadence":"weekly"}"#
         )
         .is_ok());
         // All-optional-field structs accept an empty object.
@@ -3221,7 +3203,6 @@ mod tests {
         assert_eq!(audit_category(COMPANION_EXEC_REVIEW_CURSOR), None);
         assert_eq!(audit_category(COMPANION_MSG_TRIAGE_CURSOR), None);
         assert_eq!(audit_category(COMPANION_EXEC_REVIEW_RETRY), None);
-        assert_eq!(audit_category(PERFORMANCE_DIGEST_LAST), None);
         assert_eq!(audit_category(HEALTH_DIGEST_LAST_RUN), None);
         assert_eq!(audit_category(CREDENTIAL_HEALTHCHECK_LAST), None);
         assert_eq!(audit_category(COMPANION_DAILY_ROLLUP_LAST), None);

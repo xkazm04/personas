@@ -8,11 +8,6 @@ use crate::{cloud, commands, notifications, test_automation};
 pub(super) fn shard(
 ) -> Shard<impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static> {
     personas_macros::ipc_shard!(tauri::generate_handler![
-        // Communication -- Observability: Performance Digest
-        commands::communication::observability::digest::get_digest_config,
-        commands::communication::observability::digest::set_digest_config,
-        commands::communication::observability::digest::preview_digest,
-        commands::communication::observability::digest::send_digest_now,
         // Communication -- SLA Dashboard
         commands::communication::sla::get_sla_dashboard,
         // Teams

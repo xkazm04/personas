@@ -46,7 +46,6 @@ pub use crate::db::vector_store;
 pub use crate::db::{byom, chain, memory_recall, model_routing, quality_gate};
 pub mod curation_scheduler;
 pub mod deliberation;
-pub mod digest;
 pub mod director;
 pub mod director_brain;
 pub mod director_lab;
