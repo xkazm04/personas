@@ -194,10 +194,18 @@ pub fn resolve_and_publish(
                     )))
                 };
             }
-            tx.execute(
-            "UPDATE pending_trigger_fires SET status = ?1, resolved_at = ?2 WHERE id = ?3 AND status = 'pending'",
-            params![wanted, chrono::Utc::now().to_rfc3339(), id],
-        )?;
+            let flipped = tx.execute(
+                "UPDATE pending_trigger_fires SET status = ?1, resolved_at = ?2 WHERE id = ?3 AND status = 'pending'",
+                params![wanted, chrono::Utc::now().to_rfc3339(), id],
+            )?;
+            // The guard's verdict: the read above holds the write lock, so the
+            // row is still `pending` and exactly one row flips. Anything else
+            // means the CAS did not hold; publish nothing (the tx rolls back).
+            if flipped != 1 {
+                return Err(AppError::Validation(format!(
+                    "Trigger fire {id} was resolved by another action"
+                )));
+            }
             if approved {
                 // Publish the held event so the normal event-bus flow creates the run.
                 crate::repos::communication::events::publish_in(
