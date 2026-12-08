@@ -487,22 +487,20 @@ mod tests {
     use super::*;
     use engine::leadership::EngineLeadership;
 
-    fn seed_running_job(pool: &DbPool) -> String {
+    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+    fn seed_running_job(pool: &DbPool) -> TestResult<String> {
         let id = engine::persona_jobs::enqueue(
             pool,
             engine::persona_jobs::KIND_MEMORY_CURATION,
             &serde_json::json!({}),
             None,
-        )
-        .expect("enqueue");
-        pool.get()
-            .expect("conn")
-            .execute(
-                "UPDATE persona_background_job SET status = 'running' WHERE id = ?1",
-                rusqlite::params![id],
-            )
-            .expect("mark running");
-        id
+        )?;
+        pool.get()?.execute(
+            "UPDATE persona_background_job SET status = 'running' WHERE id = ?1",
+            rusqlite::params![id],
+        )?;
+        Ok(id)
     }
 
     fn status_of(pool: &DbPool, id: &str) -> String {
@@ -514,7 +512,7 @@ mod tests {
 
     /// A follower's boot must not fail the leader's in-flight job.
     #[test]
-    fn a_follower_boot_leaves_the_leaders_running_job_alone() {
+    fn a_follower_boot_leaves_the_leaders_running_job_alone() -> TestResult {
         let tmp = tempfile::TempDir::new().expect("tmp");
         let leader = EngineLeadership::new(tmp.path().to_path_buf());
         let follower = EngineLeadership::new(tmp.path().to_path_buf());
@@ -522,21 +520,23 @@ mod tests {
         assert!(!follower.try_acquire(), "second instance follows");
 
         let pool = db::init_test_db().expect("test db");
-        let id = seed_running_job(&pool);
+        let id = seed_running_job(&pool)?;
         recover_persona_job_orphans(&pool, &follower);
         assert_eq!(status_of(&pool, &id), "running");
+        Ok(())
     }
 
     /// A lone instance acquires leadership and still sweeps, as before.
     #[test]
-    fn a_lone_instance_still_sweeps_orphans() {
+    fn a_lone_instance_still_sweeps_orphans() -> TestResult {
         let tmp = tempfile::TempDir::new().expect("tmp");
         let lone = EngineLeadership::new(tmp.path().to_path_buf());
         assert!(lone.try_acquire());
 
         let pool = db::init_test_db().expect("test db");
-        let id = seed_running_job(&pool);
+        let id = seed_running_job(&pool)?;
         recover_persona_job_orphans(&pool, &lone);
         assert_eq!(status_of(&pool, &id), "failed");
+        Ok(())
     }
 }

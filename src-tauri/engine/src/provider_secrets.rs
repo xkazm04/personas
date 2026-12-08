@@ -262,30 +262,35 @@ mod tests {
         }
     }
 
-    fn put_row(pool: &DbPool, key: &str, value: &str) {
-        let conn = pool.get().unwrap();
+    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+    fn put_row(pool: &DbPool, key: &str, value: &str) -> TestResult {
+        let conn = pool.get()?;
         conn.execute(
             "INSERT INTO app_settings (key, value, updated_at) VALUES (?1, ?2, datetime('now'))",
             [key, value],
-        )
-        .unwrap();
+        )?;
+        Ok(())
     }
 
-    fn row(pool: &DbPool, key: &str) -> Option<String> {
-        let conn = pool.get().unwrap();
-        conn.query_row(
-            "SELECT value FROM app_settings WHERE key = ?1",
-            [key],
-            |r| r.get(0),
-        )
-        .ok()
+    /// A pool-acquire failure is an Err, never a `None`: an assertion that the
+    /// row is gone must not pass because the checkout failed.
+    fn row(pool: &DbPool, key: &str) -> TestResult<Option<String>> {
+        let conn = pool.get()?;
+        Ok(conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key = ?1",
+                [key],
+                |r| r.get(0),
+            )
+            .ok())
     }
 
     #[test]
-    fn moves_both_keys_then_deletes_the_rows() {
+    fn moves_both_keys_then_deletes_the_rows() -> TestResult {
         let pool = personas_db::init_test_db().unwrap();
-        put_row(&pool, "ollama_api_key", "sk-ollama");
-        put_row(&pool, "litellm_master_key", "sk-litellm");
+        put_row(&pool, "ollama_api_key", "sk-ollama")?;
+        put_row(&pool, "litellm_master_key", "sk-litellm")?;
         let store = MapStore::default();
 
         let report = move_legacy_rows_with(&pool, &store).unwrap();
@@ -296,18 +301,19 @@ mod tests {
             store.read("litellm-master-key").as_deref(),
             Some("sk-litellm")
         );
-        assert_eq!(row(&pool, "ollama_api_key"), None);
-        assert_eq!(row(&pool, "litellm_master_key"), None);
+        assert_eq!(row(&pool, "ollama_api_key")?, None);
+        assert_eq!(row(&pool, "litellm_master_key")?, None);
 
         // Idempotent: nothing left to do.
         let again = move_legacy_rows_with(&pool, &store).unwrap();
         assert_eq!(again, MoveReport::default());
+        Ok(())
     }
 
     #[test]
-    fn a_refused_keyring_write_keeps_the_row() {
+    fn a_refused_keyring_write_keeps_the_row() -> TestResult {
         let pool = personas_db::init_test_db().unwrap();
-        put_row(&pool, "ollama_api_key", "sk-ollama");
+        put_row(&pool, "ollama_api_key", "sk-ollama")?;
         let store = MapStore {
             fail_writes: true,
             ..Default::default()
@@ -316,13 +322,14 @@ mod tests {
         let report = move_legacy_rows_with(&pool, &store).unwrap();
 
         assert_eq!(report.kept, 1);
-        assert_eq!(row(&pool, "ollama_api_key").as_deref(), Some("sk-ollama"));
+        assert_eq!(row(&pool, "ollama_api_key")?.as_deref(), Some("sk-ollama"));
+        Ok(())
     }
 
     #[test]
-    fn a_read_back_mismatch_keeps_the_row() {
+    fn a_read_back_mismatch_keeps_the_row() -> TestResult {
         let pool = personas_db::init_test_db().unwrap();
-        put_row(&pool, "litellm_master_key", "sk-litellm");
+        put_row(&pool, "litellm_master_key", "sk-litellm")?;
         let store = MapStore {
             corrupt_writes: true,
             ..Default::default()
@@ -332,15 +339,16 @@ mod tests {
 
         assert_eq!(report.kept, 1);
         assert_eq!(
-            row(&pool, "litellm_master_key").as_deref(),
+            row(&pool, "litellm_master_key")?.as_deref(),
             Some("sk-litellm")
         );
+        Ok(())
     }
 
     #[test]
-    fn an_existing_keyring_value_wins_and_the_row_goes() {
+    fn an_existing_keyring_value_wins_and_the_row_goes() -> TestResult {
         let pool = personas_db::init_test_db().unwrap();
-        put_row(&pool, "ollama_api_key", "sk-old");
+        put_row(&pool, "ollama_api_key", "sk-old")?;
         let store = MapStore::default();
         store.write("ollama-api-key", "sk-new").unwrap();
 
@@ -348,7 +356,8 @@ mod tests {
 
         assert_eq!(report.dropped_superseded, 1);
         assert_eq!(store.read("ollama-api-key").as_deref(), Some("sk-new"));
-        assert_eq!(row(&pool, "ollama_api_key"), None);
+        assert_eq!(row(&pool, "ollama_api_key")?, None);
+        Ok(())
     }
 
     #[test]

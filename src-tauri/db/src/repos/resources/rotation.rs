@@ -432,18 +432,17 @@ pub fn record_rotation(
 mod tests {
     use super::*;
 
-    fn pool_with_credential() -> DbPool {
-        let pool = crate::init_test_db().unwrap();
-        pool.get()
-            .unwrap()
-            .execute(
-                "INSERT INTO persona_credentials
-                 (id, name, service_type, encrypted_data, iv, created_at, updated_at)
-                 VALUES ('cred-1', 'Stripe', 'stripe', '', '', datetime('now'), datetime('now'))",
-                [],
-            )
-            .unwrap();
-        pool
+    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+    fn pool_with_credential() -> TestResult<DbPool> {
+        let pool = crate::init_test_db()?;
+        pool.get()?.execute(
+            "INSERT INTO persona_credentials
+             (id, name, service_type, encrypted_data, iv, created_at, updated_at)
+             VALUES ('cred-1', 'Stripe', 'stripe', '', '', datetime('now'), datetime('now'))",
+            [],
+        )?;
+        Ok(pool)
     }
 
     fn create(pool: &DbPool) -> CredentialRotationPolicy {
@@ -462,14 +461,15 @@ mod tests {
     /// F7: anomaly-driven rotation is opt-in. A new (or migrated) policy
     /// reads as off.
     #[test]
-    fn a_policy_starts_not_opted_in_to_anomaly_rotation() {
-        let pool = pool_with_credential();
+    fn a_policy_starts_not_opted_in_to_anomaly_rotation() -> TestResult {
+        let pool = pool_with_credential()?;
         assert!(!create(&pool).auto_rotate_on_anomaly);
+        Ok(())
     }
 
     #[test]
-    fn update_sets_and_keeps_the_anomaly_opt_in() {
-        let pool = pool_with_credential();
+    fn update_sets_and_keeps_the_anomaly_opt_in() -> TestResult {
+        let pool = pool_with_credential()?;
         let p = create(&pool);
         let on = update_policy(
             &pool,
@@ -496,5 +496,6 @@ mod tests {
         .unwrap();
         assert!(kept.auto_rotate_on_anomaly);
         assert_eq!(kept.rotation_interval_days, 30);
+        Ok(())
     }
 }
