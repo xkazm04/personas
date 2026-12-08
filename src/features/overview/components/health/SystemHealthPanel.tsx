@@ -55,7 +55,7 @@ export function SystemHealthPanel({ onNext }: { onNext?: () => void }) {
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
   const authLoading = useAuthStore((s) => s.isLoading);
   const authError = useAuthStore((s) => s.error);
-  const { nodeState, claudeState, install } = useAutoInstaller();
+  const { nodeState, claudeState, install, cancel: cancelInstall } = useAutoInstaller();
   const [showOllamaPopup, setShowOllamaPopup] = useState(false);
   const [showLiteLLMPopup, setShowLiteLLMPopup] = useState(false);
   const mountedRef = useRef(false);
@@ -91,13 +91,14 @@ export function SystemHealthPanel({ onNext }: { onNext?: () => void }) {
     nodeState,
     claudeState,
     install,
+    cancelInstall,
     authLoading,
     authError,
     onSignIn: handleSignIn,
     onShowOllama: () => setShowOllamaPopup(true),
     onShowLiteLLM: () => setShowLiteLLMPopup(true),
     onMcpDone: () => runSection('local'),
-  }), [board.anyFailed, nodeState, claudeState, install, authLoading, authError, handleSignIn, runSection]);
+  }), [board.anyFailed, nodeState, claudeState, install, cancelInstall, authLoading, authError, handleSignIn, runSection]);
 
   const checks = board.items;
   const hasNodeIssue = checks.some((i) => i.id === 'node' && i.status !== 'ok' && i.installable);

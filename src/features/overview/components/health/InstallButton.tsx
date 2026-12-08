@@ -1,4 +1,4 @@
-import { Download, ExternalLink, RefreshCw } from 'lucide-react';
+import { Download, ExternalLink, RefreshCw, X } from 'lucide-react';
 
 import { Dot, KitButton, Stack, UnitStrip } from '@/features/shared/components/kit';
 import type { InstallState } from '@/hooks/utility/data/useAutoInstaller';
@@ -22,11 +22,13 @@ const PROGRESS_UNITS = 10;
  * progress strip, the last line of installer output and the manual command are the detail layer's,
  * because a 56px row must never be decided by its content (Gate 2b).
  */
-export function InstallButton({ checkId, status, installState, onInstall, compact }: {
+export function InstallButton({ checkId, status, installState, onInstall, onCancel, compact }: {
   checkId: 'node' | 'claude_cli';
   status: HealthCheckStatus;
   installState: InstallState;
   onInstall: () => void;
+  /** Stops the install in flight. Offered in the detail form only (the row form stays one control tall). */
+  onCancel?: () => void;
   compact?: boolean;
 }) {
   const { t, tx } = useTranslation();
@@ -56,6 +58,32 @@ export function InstallButton({ checkId, status, installState, onInstall, compac
         <span className="typo-label k-regular">{word}</span>
         {strip}
         {tail && <span className="typo-caption">{tail}</span>}
+        {onCancel && (
+          <span className="flex items-center gap-2">
+            <KitButton tone="quiet" onClick={onCancel} icon={<X />} stopPropagation>
+              {t.overview.install_button.cancel}
+            </KitButton>
+          </span>
+        )}
+      </Stack>
+    );
+  }
+
+  const install = (
+    <span className="flex items-center gap-2 flex-wrap">
+      <KitButton tone="primary" onClick={onInstall} icon={<Download />} stopPropagation>{label}</KitButton>
+      {checkId === 'claude_cli' && !compact && <OfficialPageButton />}
+    </span>
+  );
+
+  if (phase === 'cancelled' && !compact) {
+    return (
+      <Stack gap="s">
+        <span className="flex items-center gap-2">
+          <Dot tone="neutral" glyph="solid" />
+          <span className="typo-caption">{t.overview.install_button.cancelled}</span>
+        </span>
+        {install}
       </Stack>
     );
   }
@@ -96,12 +124,7 @@ export function InstallButton({ checkId, status, installState, onInstall, compac
     );
   }
 
-  return (
-    <span className="flex items-center gap-2 flex-wrap">
-      <KitButton tone="primary" onClick={onInstall} icon={<Download />} stopPropagation>{label}</KitButton>
-      {checkId === 'claude_cli' && !compact && <OfficialPageButton />}
-    </span>
-  );
+  return install;
 }
 
 function OfficialPageButton() {

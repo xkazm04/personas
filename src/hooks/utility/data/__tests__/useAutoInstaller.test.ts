@@ -4,7 +4,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 // `invoke`; `listen` is mocked globally in `src/test/setup.ts`.
 import { listen } from "@tauri-apps/api/event";
 import { renderHook, act, waitFor } from "@testing-library/react";
-import { useAutoInstaller, MAX_INSTALL_OUTPUT_LINES } from "../useAutoInstaller";
+import { useAutoInstaller, MAX_INSTALL_OUTPUT_LINES, toInstallPhase } from "../useAutoInstaller";
 import { EventName } from "@/lib/eventRegistry";
 import { mockedTauriInvoke, resetInvokeMocks } from "@/test/tauriMock";
 
@@ -90,7 +90,13 @@ describe("useAutoInstaller", () => {
     expect(result.current.claudeState.outputLines).toEqual(["other"]);
   });
 
-  it("maps a status the InstallPhase union does not name (e.g. 'cancelled') to idle", async () => {
+  it("parses the backend's status at the boundary: 'cancelled' is its own phase, unknown is idle", () => {
+    expect(toInstallPhase("cancelled")).toBe("cancelled");
+    expect(toInstallPhase("installing")).toBe("installing");
+    expect(toInstallPhase("something-new")).toBe("idle");
+  });
+
+  it("carries a backend 'cancelled' status into the cancelled phase", async () => {
     const bus = captureListeners();
     const { result } = renderHook(() => useAutoInstaller());
     await act(async () => { await result.current.install("claude_cli"); });
@@ -99,8 +105,7 @@ describe("useAutoInstaller", () => {
       install_id: "i", target: "claude_cli", status: "cancelled",
       progress_pct: null, error: null, manual_command: null,
     });
-    // Parsed at the boundary rather than asserted into the union.
-    expect(result.current.claudeState.phase).toBe("idle");
+    expect(result.current.claudeState.phase).toBe("cancelled");
     // A null progress must not clobber the value already shown.
     expect(result.current.claudeState.progressPct).toBe(0);
   });
@@ -119,7 +124,7 @@ describe("useAutoInstaller", () => {
     });
   });
 
-  it("cancel unsubscribes and resets both targets", async () => {
+  it("cancel unsubscribes and marks every in-flight target cancelled", async () => {
     const bus = captureListeners();
     const { result } = renderHook(() => useAutoInstaller());
     await act(async () => { await result.current.install("all"); });
@@ -130,7 +135,18 @@ describe("useAutoInstaller", () => {
     await waitFor(() => {
       for (const u of bus.unlistens) expect(u).toHaveBeenCalled();
     });
-    expect(result.current.nodeState.phase).toBe("idle");
+    // Said, not silently idle - and no longer an in-flight phase.
+    expect(result.current.nodeState.phase).toBe("cancelled");
+    expect(result.current.claudeState.phase).toBe("cancelled");
+    expect(result.current.nodeState.progressPct).toBe(0);
+  });
+
+  it("cancel leaves a target that was not installing as it was", async () => {
+    captureListeners();
+    const { result } = renderHook(() => useAutoInstaller());
+    await act(async () => { await result.current.install("node"); });
+    act(() => { result.current.cancel(); });
+    expect(result.current.nodeState.phase).toBe("cancelled");
     expect(result.current.claudeState.phase).toBe("idle");
   });
 
