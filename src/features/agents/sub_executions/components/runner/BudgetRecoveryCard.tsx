@@ -9,7 +9,6 @@ interface BudgetRecoveryCardProps {
   budgetStatus: BudgetStatus;
   budgetEntry: PersonaBudgetState | undefined;
   isBudgetBlocked: boolean;
-  onOverrideBudget: () => void;
   onOverrideStale: () => void;
 }
 
@@ -26,7 +25,6 @@ export function BudgetRecoveryCard({
   budgetStatus,
   budgetEntry,
   isBudgetBlocked,
-  onOverrideBudget,
   onOverrideStale,
 }: BudgetRecoveryCardProps) {
   const { t, tx, language } = useTranslation();
@@ -67,14 +65,8 @@ export function BudgetRecoveryCard({
         </div>
         {isBudgetBlocked && (
           <div className="flex flex-wrap items-center gap-2 px-3.5 pb-3 pt-1">
-            <Button
-              type="button"
-              data-testid="runner-budget-override"
-              onClick={onOverrideBudget}
-              variant="danger"
-              size="sm"
-              icon={<PlayCircle className="w-3.5 h-3.5" />}
-            >{e.run_anyway_session}</Button>
+            {/* No "run anyway" here: the backend refuses every run over the
+                monthly budget and takes no override (budgetEnforcementSlice header). */}
             <Button
               type="button"
               onClick={() => setEditorTab('settings')}

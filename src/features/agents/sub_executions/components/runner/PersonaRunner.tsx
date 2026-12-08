@@ -36,7 +36,6 @@ export function PersonaRunner() {
   const queueDepth = useAgentStore((s) => s.queueDepth);
   const budgetStatus = useAgentStore((s) => s.getBudgetStatus(selectedPersona?.id ?? ''));
   const isBudgetBlocked = useAgentStore((s) => s.isBudgetBlocked(selectedPersona?.id ?? ''));
-  const overrideBudgetPause = useAgentStore((s) => s.overrideBudgetPause);
   const overrideStaleBudget = useAgentStore((s) => s.overrideStaleBudget);
   const budgetEntry = useAgentStore((s) => s.budgetSpendMap.get(selectedPersona?.id ?? ''));
   const executionVerificationFailed = useAgentStore((s) => s.executionVerificationFailed);
@@ -106,7 +105,6 @@ export function PersonaRunner() {
             budgetStatus={budgetStatus}
             budgetEntry={budgetEntry}
             isBudgetBlocked={isBudgetBlocked}
-            onOverrideBudget={() => overrideBudgetPause(personaId)}
             onOverrideStale={() => overrideStaleBudget(personaId)}
           />
         )}

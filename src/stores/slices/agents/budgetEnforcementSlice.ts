@@ -13,17 +13,26 @@ const logger = createLogger("budget");
 // pipeline so exceeding a budget has real consequences:
 //
 //   spend / max_budget_usd >= 1.0  ->  persona is "budget-paused"
-//     - Scheduled triggers are suppressed (no new executions)
-//     - Ad-hoc runs require explicit override (user clicks "Run anyway")
+//     - The Run button is disabled; the only way forward is raising the
+//       budget (or waiting for the monthly reset)
 //     - A warning badge appears in the UI
 //
 //   spend / max_budget_usd >= 0.8  ->  "budget-warning"
 //     - Warning indicators appear but execution continues
 //
-// The enforcement is *frontend-only* gating -- the Rust backend doesn't
-// know about budget pause. This is intentional: the user always retains
-// override capability, and the backend budget (max_budget_usd per
-// execution) still hard-caps individual runs.
+// The backend enforces the same cap: `execute_persona` refuses a run whose
+// monthly spend has reached the budget, using the shared
+// MONTHLY_SPEND_PREDICATE this slice's feed also reads, and it takes no
+// override. That is why there is no "run anyway" for an exceeded budget:
+// a client-side override could only unblock a button whose press the
+// backend then refuses. This slice mirrors the gate so the refusal is
+// shown before the press, not after.
+//
+// Stale data (fetch failed or older than BUDGET_TTL_MS) is a different
+// case: the client cannot tell whether the cap is reached, so it blocks
+// fail-closed but lets the user override for the session. That override
+// does not contradict the backend - the run still reaches the server gate,
+// which decides on fresh numbers.
 
 /** How long cached budget data is considered fresh (ms). */
 export const BUDGET_TTL_MS = 60_000; // 1 minute
@@ -46,8 +55,6 @@ export interface BudgetEnforcementSlice {
   budgetStale: boolean;
   /** Epoch-ms when budget data was last successfully fetched. */
   budgetLastFetchedAt: number | null;
-  /** Set of persona IDs where user explicitly overrode budget pause for current session */
-  budgetOverrides: Set<string>;
   /** Set of persona IDs where user explicitly overrode stale-budget blocking (session-scoped) */
   budgetStaleOverrides: Set<string>;
 
@@ -55,10 +62,8 @@ export interface BudgetEnforcementSlice {
   fetchBudgetSpend: () => Promise<void>;
   /** Check if a persona is budget-gated. Returns the status. */
   getBudgetStatus: (personaId: string) => BudgetStatus;
-  /** Returns true if execution should be blocked (exceeded/stale + no override) */
+  /** Returns true if execution should be blocked (exceeded, or stale without a stale override) */
   isBudgetBlocked: (personaId: string) => boolean;
-  /** User explicitly overrides budget pause for this persona (session-scoped) */
-  overrideBudgetPause: (personaId: string) => void;
   /** User explicitly overrides stale-budget blocking for this persona (session-scoped) */
   overrideStaleBudget: (personaId: string) => void;
   /** Clear all overrides (e.g. on budget refresh) */
@@ -96,7 +101,6 @@ export const createBudgetEnforcementSlice: StateCreator<AgentStore, [], [], Budg
   budgetEnforcementLoading: false,
   budgetStale: false,
   budgetLastFetchedAt: null,
-  budgetOverrides: new Set(),
   budgetStaleOverrides: new Set(),
 
   fetchBudgetSpend: deduplicateFetch('budgetSpend', async () => {
@@ -147,16 +151,8 @@ export const createBudgetEnforcementSlice: StateCreator<AgentStore, [], [], Budg
       if (state.budgetLastFetchedAt !== null) return !state.budgetStaleOverrides.has(personaId);
       return false;
     }
-    if (entry.status !== 'exceeded') return false;
-    return !state.budgetOverrides.has(personaId);
-  },
-
-  overrideBudgetPause: (personaId: string) => {
-    set((state) => {
-      const next = new Set(state.budgetOverrides);
-      next.add(personaId);
-      return { budgetOverrides: next };
-    });
+    // Exceeded is not overridable: the backend gate refuses the run (see header).
+    return entry.status === 'exceeded';
   },
 
   overrideStaleBudget: (personaId: string) => {
@@ -168,7 +164,7 @@ export const createBudgetEnforcementSlice: StateCreator<AgentStore, [], [], Budg
   },
 
   clearBudgetOverrides: () => {
-    set({ budgetOverrides: new Set(), budgetStaleOverrides: new Set() });
+    set({ budgetStaleOverrides: new Set() });
   },
 
   invalidateBudgetCache: (_personaId?: string) => {
