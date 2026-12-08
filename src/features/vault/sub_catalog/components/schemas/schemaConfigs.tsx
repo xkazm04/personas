@@ -64,8 +64,14 @@ export function getMcpSchema(t: Translations): SchemaFormConfig {
         addButtonClass: 'text-role-highlight hover:text-role-highlight bg-role-highlight/10 hover:bg-role-highlight/15 border-role-highlight/20',
       },
     ],
+    // The connector DEFINITION's metadata is unencrypted and returned by
+    // every definition fetch, so only the variable NAMES go there. The
+    // values live in the sealed credential field `env_vars` (below), which
+    // is what `mcp_tools::parse_env_vars` spawns the server from. Rows
+    // written before this carried the values too; migration step
+    // `e76_mcp_env_values_out_of_definition` scrubs them.
     buildExtraMetadata: (_subTypeId, extras) => ({
-      env_vars: buildEnvMap(extras),
+      env_var_keys: Object.keys(buildEnvMap(extras)),
     }),
     buildExtraCredData: (subTypeId, extras) => {
       const result: Record<string, string> = { connection_type: subTypeId };

@@ -102,6 +102,7 @@ mod e72_scan_finding_contract;
 mod e73_host_utilization;
 mod e74_rotation_anomaly_opt_in;
 mod e75_incident_continuation_outcome;
+mod e76_mcp_env_values_out_of_definition;
 
 mod c01_plugin_tables;
 mod c02_dev_goals_and_kpis;
@@ -200,6 +201,7 @@ pub(super) fn run_incremental(conn: &Connection) -> Result<(), AppError> {
     e73_host_utilization::run(conn)?;
     e74_rotation_anomaly_opt_in::run(conn)?;
     e75_incident_continuation_outcome::run(conn)?;
+    e76_mcp_env_values_out_of_definition::run(conn)?;
 
     Ok(())
 }
