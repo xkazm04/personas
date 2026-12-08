@@ -8,11 +8,11 @@
 // via the all-or-none "Include KPI setup" control in the cart.
 import ScenarioEmptyState from '@/features/shared/components/feedback/ScenarioEmptyState';
 import { useMemo, useState, type ReactNode } from 'react';
-import { Search, X, CheckCheck, HardDriveDownload } from 'lucide-react';
+import { Search, X, CheckCheck, HardDriveDownload, AlertTriangle } from 'lucide-react';
 import { BaseModal } from '@/lib/ui/BaseModal';
 import { useTranslation } from '@/i18n/useTranslation';
 import { useExportPicker } from './export-prototype/useExportPicker';
-import { ScopeRail } from './export-prototype/ScopeRail';
+import { ScopeRail, scopeLabelOf } from './export-prototype/ScopeRail';
 import { ManifestCart } from './export-prototype/ManifestCart';
 import {
   PersonaPickRow,
@@ -239,6 +239,30 @@ export function ExportSelectionModal({ isOpen, onClose, onExport, exporting }: E
         </Button>
       </div>
 
+      {/* A scope whose read failed is named here, beside everything the export
+          would ship, so an incomplete backup is never produced silently. */}
+      {inv.failedScopes.length > 0 && (
+        <div
+          role="alert"
+          data-testid="portability-failed-scopes"
+          className="flex items-center gap-3 px-6 py-2.5 border-b border-hair bg-status-error/5 flex-shrink-0"
+        >
+          <AlertTriangle className="w-4 h-4 text-status-error flex-shrink-0" aria-label={p.inventory_failed_title} />
+          <p className="typo-body text-foreground flex-1 min-w-0">
+            {tx(p.inventory_failed_detail, { scopes: inv.failedScopes.map((k) => scopeLabelOf(p, k)).join(', ') })}
+          </p>
+          <Button
+            type="button"
+            onClick={() => { for (const k of inv.failedScopes) picker.retry(k); }}
+            data-testid="portability-retry-failed"
+            variant="secondary"
+            size="xs"
+          >
+            {t.common.retry}
+          </Button>
+        </div>
+      )}
+
       <div className="flex flex-1 min-h-0">
         <ScopeRail scope={scope} onScope={(k) => { setScope(k); setQuery(''); }} picker={picker} />
 
@@ -303,6 +327,14 @@ export function ExportSelectionModal({ isOpen, onClose, onExport, exporting }: E
           <div className="flex-1 overflow-y-auto px-3 py-2 space-y-0.5">
             {inv.pending[scope] && shownIds.length === 0 ? (
               <ExportListGhostRows />
+            ) : inv.failed[scope] && shownIds.length === 0 ? (
+              <ScenarioEmptyState
+                icon={AlertTriangle}
+                size="sm"
+                title={p.inventory_failed_title}
+                description={tx(p.inventory_failed_detail, { scopes: scopeLabelOf(p, scope) })}
+                action={{ label: t.common.retry, onClick: () => picker.retry(scope) }}
+              />
             ) : shownIds.length === 0 ? (
               <ScenarioEmptyState art="search" size="sm" title={p.no_results_title} description={p.no_results_hint} />
             ) : (
