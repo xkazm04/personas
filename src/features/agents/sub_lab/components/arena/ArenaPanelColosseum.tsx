@@ -95,7 +95,11 @@ export function formatTrustScore(score: number | null): string {
 /* ------------------------------------------------------------------ */
 
 /**
- * Pick the model that has won the most arena matches across `runs`.
+ * Find the model(s) that have won the most arena matches across `runs`.
+ *
+ * `models` holds every model sharing the top win count, sorted by id. More
+ * than one means the runs never separated them: there is no standing
+ * champion, and the banner says so instead of crowning one.
  *
  * Two correctness guards beyond the obvious tally:
  *
@@ -103,14 +107,19 @@ export function formatTrustScore(score: number | null): string {
  *    anything other than a string (e.g. `{ foo: 'bar' }`, `42`, an array)
  *    would otherwise pass the truthiness check and feed a non-string into
  *    Map keys, corrupting the tally arithmetic. We require `typeof === 'string'`.
- * 2. **Deterministic tie-breaker.** The previous implementation iterated
- *    the Map in insertion order, so when two models were tied the
- *    "Standing Champion" depended on which run JSON happened to be
- *    processed first — re-fetching `arenaRuns` could flip the displayed
- *    champion. Ties are now broken alphabetically on the model id, which
- *    is stable across fetches and makes the verdict reproducible.
+ * 2. **Deterministic result.** An implementation that iterated the Map in
+ *    insertion order made the verdict depend on which run JSON was
+ *    processed first, so a refetch could flip it. The tied set is sorted by
+ *    model id, so the same runs always produce the same result.
  */
-function computeAllTimeChampion(runs: LabArenaRun[]): { model: string; wins: number; total: number } | null {
+export interface AllTimeChampion {
+  /** Every model at the top win count, sorted by id. Length > 1 is a tie. */
+  models: string[];
+  wins: number;
+  total: number;
+}
+
+export function computeAllTimeChampion(runs: LabArenaRun[]): AllTimeChampion | null {
   if (runs.length === 0) return null;
   const tally = new Map<string, number>();
   let total = 0;
@@ -124,20 +133,13 @@ function computeAllTimeChampion(runs: LabArenaRun[]): { model: string; wins: num
       total++;
     } catch (err) { silentCatch("features/agents/sub_lab/components/arena/ArenaPanelColosseum:catch1")(err); }
   }
-  let best: { model: string; wins: number } | null = null;
-  for (const [model, wins] of tally) {
-    if (
-      !best ||
-      wins > best.wins ||
-      // Stable tie-breaker: alphabetically first wins. Ties are common
-      // after a few runs, and without this the champion silently flipped
-      // depending on backend ordering on each refetch.
-      (wins === best.wins && model < best.model)
-    ) {
-      best = { model, wins };
-    }
-  }
-  return best ? { ...best, total } : null;
+  if (tally.size === 0) return null;
+  const wins = Math.max(...tally.values());
+  const models = [...tally.entries()]
+    .filter(([, w]) => w === wins)
+    .map(([model]) => model)
+    .sort();
+  return { models, wins, total };
 }
 
 /* ================================================================== */
@@ -1087,8 +1089,30 @@ function ChampionCard({
 
 function StandingChampionBanner({
   champion, totalRuns,
-}: { champion: { model: string; wins: number; total: number } | null; totalRuns: number }) {
+}: { champion: AllTimeChampion | null; totalRuns: number }) {
   const { t, tx } = useTranslation();
+  if (champion && champion.models.length > 1) {
+    // The runs never separated these models: name them as tied, crown none.
+    return (
+      <div data-testid="arena-champion-tied" className="rounded-modal border border-hair bg-surface-1 px-4 py-3 flex items-center gap-3">
+        <Trophy className="w-4 h-4 text-ink-1" />
+        <div className="flex-1 min-w-0">
+          <p className="typo-label text-ink-2">{t.agents.lab.arena_champion_tied}</p>
+          <p className="typo-heading-lg text-ink-1 capitalize mt-0.5 truncate">
+            {champion.models.join(' · ')}
+          </p>
+          <p className="typo-body text-ink-1">
+            {tx(t.agents.lab.arena_champion_tied_record, {
+              count: champion.models.length,
+              wins: champion.wins,
+              total: champion.total,
+              runs: totalRuns,
+            })}
+          </p>
+        </div>
+      </div>
+    );
+  }
   if (!champion) {
     return (
       <div className="rounded-modal border border-hair bg-surface-1 px-4 py-3 flex items-center gap-3">
@@ -1099,7 +1123,8 @@ function StandingChampionBanner({
       </div>
     );
   }
-  const heraldry = HERALDRY[champion.model] ?? heraldryFor(champion.model, 'unknown');
+  const leader = champion.models[0]!;
+  const heraldry = HERALDRY[leader] ?? heraldryFor(leader, 'unknown');
   const Sigil = heraldry.sigil;
   return (
     <div className="relative rounded-modal border border-primary/30 bg-surface-1 backdrop-blur-sm overflow-hidden">
@@ -1114,7 +1139,7 @@ function StandingChampionBanner({
             <DebtText k="auto_standing_champion_97e028f7" />
           </p>
           <p className="typo-heading-lg text-ink-1 capitalize mt-0.5 truncate">
-            {champion.model}
+            {leader}
           </p>
           <p className="typo-body text-ink-1">
             {tx(t.agents.lab.arena_champion_record, { wins: champion.wins, total: champion.total, runs: totalRuns })}
