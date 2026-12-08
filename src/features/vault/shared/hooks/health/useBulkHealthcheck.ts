@@ -26,8 +26,6 @@ export interface BulkSummary {
    *  as "every credential verified" when some were never probed. */
   unverifiable: number;
   results: BulkResult[];
-  slowest: BulkResult[];
-  needsAttention: BulkResult[];
   completedAt: string;
 }
 
@@ -83,8 +81,11 @@ export function useBulkHealthcheck() {
 
       // Mirror each outcome into the shared per-card health cache so
       // CredentialCard reflects the fresh result without waiting for a reload.
+      // The typed `state` rides along: this cache is authoritative for the
+      // session, and without it `unverifiable` (success: true) read as a green
+      // "verified" banner and `unreachable` (success: false) as a red "failed".
       const results: BulkResult[] = result.results.map((r) => {
-        setHealthResultStatic(r.credentialId, { success: r.success, message: r.message });
+        setHealthResultStatic(r.credentialId, { success: r.success, message: r.message, state: r.state });
         return {
           credentialId: r.credentialId,
           credentialName: r.credentialName,
@@ -94,16 +95,12 @@ export function useBulkHealthcheck() {
         };
       });
 
-      const slowest = [...results].sort((a, b) => b.durationMs - a.durationMs).slice(0, 3);
-      const needsAttention = results.filter((r) => !r.success);
       const bulkSummary: BulkSummary = {
         total: result.total,
         passed: result.passed,
         failed: result.failed,
         unverifiable: result.unverifiable,
         results,
-        slowest,
-        needsAttention,
         completedAt: result.completedAt,
       };
       bulkSummaryCache.set('latest', bulkSummary);
