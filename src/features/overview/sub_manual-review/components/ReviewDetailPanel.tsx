@@ -20,6 +20,30 @@ import type { ReviewMessage } from '@/lib/bindings/ReviewMessage';
 import type { ReviewMessageAddedPayload } from '@/lib/eventRegistry';
 import { useReviewMessageAddedListener } from '@/hooks/realtime/useReviewMessageAddedListener';
 
+/**
+ * The reviewer notes a verdict carries. Nothing in the backend reads
+ * `review_messages` except the command that lists them back to this pane: the
+ * persona, the learned memory and the follow-up run all see `reviewer_notes`
+ * only. So the thread's sent `user` replies (in order) are folded in here,
+ * followed by the unsent draft unless it repeats a sent reply, followed by the
+ * multi-decision summary. Returns undefined when there is nothing to say.
+ */
+export function composeReviewNotes(
+  messages: ReadonlyArray<Pick<ReviewMessage, 'role' | 'content'>>,
+  input: string,
+  decisionSummary?: string,
+): string | undefined {
+  const replies = messages
+    .filter((m) => m.role === 'user')
+    .map((m) => m.content.trim())
+    .filter((c) => c.length > 0);
+  const draft = input.trim();
+  if (draft && !replies.includes(draft)) replies.push(draft);
+  const text = replies.join('\n\n');
+  if (!decisionSummary) return text || undefined;
+  return text ? `${text}\n\nDecisions:\n${decisionSummary}` : `Decisions:\n${decisionSummary}`;
+}
+
 interface ConversationThreadProps {
   review: ManualReviewItem;
   onAction: (status: ManualReviewStatus, notes?: string) => Promise<void>;
@@ -141,6 +165,18 @@ export function ConversationThread({ review, onAction, isProcessing }: Conversat
   const rejectedCount = Object.values(decisionStates).filter((v) => v === 'rejected').length;
   const hasDecisions = decisions.length > 0;
   const autoResolution = detectAutoResolution(review);
+
+  // Sent replies + unsent draft + per-item decisions, so a reply sent with
+  // Enter before Approve/Reject reaches the decision instead of a dead thread.
+  const buildNotes = (): string | undefined => {
+    const decisionSummary = hasDecisions && (acceptedCount > 0 || rejectedCount > 0)
+      ? decisions
+        .filter((d) => decisionStates[d.id])
+        .map((d) => `${decisionStates[d.id] === 'accepted' ? '+' : '-'} ${d.label}`)
+        .join('\n')
+      : undefined;
+    return composeReviewNotes(messages, input, decisionSummary);
+  };
 
   return (
     <div className="flex flex-col h-full">
@@ -362,33 +398,12 @@ export function ConversationThread({ review, onAction, isProcessing }: Conversat
             )}
           </div>
           <div className="flex items-center justify-between">
-            <span className="typo-caption text-ink-3">{isCloud ? t.overview.review.cloud_action_hint : t.overview.review.reply_hint}</span>
+            <span className="typo-caption text-ink-3">{isCloud ? t.overview.review.cloud_action_hint : t.overview.review.reply_hint_attached}</span>
             <div className="flex items-center gap-2">
-              <Button onClick={() => {
-                // Include per-item decisions in reviewer notes for multi-decision reviews
-                let notes = input.trim() || undefined;
-                if (hasDecisions && (acceptedCount > 0 || rejectedCount > 0)) {
-                  const decisionSummary = decisions
-                    .filter((d) => decisionStates[d.id])
-                    .map((d) => `${decisionStates[d.id] === 'accepted' ? '+' : '-'} ${d.label}`)
-                    .join('\n');
-                  notes = notes ? `${notes}\n\nDecisions:\n${decisionSummary}` : `Decisions:\n${decisionSummary}`;
-                }
-                handleAction('approved', notes);
-              }} disabled={actionFiredRef.current} loading={isProcessing} loadingLabel={t.overview.review.processing} variant="accent" tone="success" icon={<Check className="w-3.5 h-3.5" />}>
+              <Button onClick={() => handleAction('approved', buildNotes())} disabled={actionFiredRef.current} loading={isProcessing} loadingLabel={t.overview.review.processing} variant="accent" tone="success" icon={<Check className="w-3.5 h-3.5" />}>
                 {hasDecisions && acceptedCount > 0 ? tx(t.overview.review.approve_with_count, { accepted: acceptedCount, total: decisions.length }) : t.overview.review.approve}
               </Button>
-              <Button onClick={() => {
-                let notes = input.trim() || undefined;
-                if (hasDecisions && (acceptedCount > 0 || rejectedCount > 0)) {
-                  const decisionSummary = decisions
-                    .filter((d) => decisionStates[d.id])
-                    .map((d) => `${decisionStates[d.id] === 'accepted' ? '+' : '-'} ${d.label}`)
-                    .join('\n');
-                  notes = notes ? `${notes}\n\nDecisions:\n${decisionSummary}` : `Decisions:\n${decisionSummary}`;
-                }
-                handleAction('rejected', notes);
-              }} disabled={actionFiredRef.current} loading={isProcessing} loadingLabel={t.overview.review.processing} variant="accent" tone="error" icon={<X className="w-3.5 h-3.5" />}>
+              <Button onClick={() => handleAction('rejected', buildNotes())} disabled={actionFiredRef.current} loading={isProcessing} loadingLabel={t.overview.review.processing} variant="accent" tone="error" icon={<X className="w-3.5 h-3.5" />}>
                 {t.overview.review.reject}
               </Button>
             </div>
