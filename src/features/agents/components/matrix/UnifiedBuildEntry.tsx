@@ -662,9 +662,14 @@ export function UnifiedBuildEntry() {
           useOverviewStore.getState().processEnded('agent_build', 'failed', personaId);
         });
       } catch (err) { silentCatch("features/agents/components/matrix/UnifiedBuildEntry:catch5")(err); }
-      try {
-        await deletePersona(personaId);
-      } catch (err) { silentCatch("features/agents/components/matrix/UnifiedBuildEntry:catch6")(err); }
+      // Roll back only a draft THIS launch created. A re-opened existing
+      // draft (roster click sets buildPersonaId) is the user's: its name,
+      // channels and earlier build sessions must survive a failed start.
+      if (wasFreshCreate) {
+        try {
+          await deletePersona(personaId);
+        } catch (err) { silentCatch("features/agents/components/matrix/UnifiedBuildEntry:catch6")(err); }
+      }
       // Don't call setDraftPersonaId(null) — that calls resetBuildSession()
       // unconditionally, which would wipe whatever session is currently active
       // (potentially a *different* persona's in-progress build that the user
