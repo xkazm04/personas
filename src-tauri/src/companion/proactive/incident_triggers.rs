@@ -85,7 +85,8 @@ pub fn build_incident_nudge(incidents: &[AuditIncident]) -> Option<Nudge> {
 /// incidents and surface a single priority-ordered nudge. DB-shell around
 /// [`build_incident_nudge`] — reuses `audit_incidents::list` (filtered to
 /// `status='open'` and `severity in (high, critical)`) rather than raw SQL.
-/// Errors degrade to no nudge (consistent with `dev_goal_nudges`).
+/// Errors degrade to no nudge (consistent with `dev_goal_nudges`), and are
+/// logged so a broken read does not pass for "no open incidents".
 pub fn incident_blocker_nudges(sys_db: &DbPool) -> Vec<Nudge> {
     let filters = IncidentFilters {
         statuses: Some(vec!["open".to_string()]),
@@ -96,7 +97,10 @@ pub fn incident_blocker_nudges(sys_db: &DbPool) -> Vec<Nudge> {
     };
     let incidents = match audit_incidents::list(sys_db, &filters, INCIDENT_SCAN_LIMIT, 0) {
         Ok(rows) => rows,
-        Err(_) => return Vec::new(),
+        Err(e) => {
+            tracing::warn!(evaluator = "incident_blocker_nudges", error = %e, "proactive trigger evaluator failed; skipped this pass");
+            return Vec::new();
+        }
     };
     build_incident_nudge(&incidents).into_iter().collect()
 }
