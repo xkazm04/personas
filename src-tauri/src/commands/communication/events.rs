@@ -163,6 +163,7 @@ pub fn test_event_flow(
     state: State<'_, Arc<AppState>>,
     event_type: String,
     payload: Option<String>,
+    source_id: Option<String>,
 ) -> Result<PersonaEvent, AppError> {
     require_auth_sync(&state)?;
     let event_source_max = state
@@ -181,18 +182,29 @@ pub fn test_event_flow(
         )));
     }
 
-    let input = CreatePersonaEventInput {
+    let event = repo::publish(&state.db, test_event_input(event_type, payload, source_id))?;
+    // CDC auto-emits on persona_events INSERT
+    Ok(event)
+}
+
+/// The event a Test-tab fire publishes. `source_id` is the persona the tab
+/// names as the publisher, so a listener with a source filter can be reached;
+/// `source_type` stays "test" so the fire is never mistaken for a real emission.
+/// An empty id (no persona chosen) is no source at all.
+fn test_event_input(
+    event_type: String,
+    payload: Option<String>,
+    source_id: Option<String>,
+) -> CreatePersonaEventInput {
+    CreatePersonaEventInput {
         event_type,
         source_type: "test".into(),
         project_id: None,
-        source_id: None,
+        source_id: source_id.filter(|s| !s.trim().is_empty()),
         target_persona_id: None,
         payload,
         use_case_id: None,
-    };
-    let event = repo::publish(&state.db, input)?;
-    // CDC auto-emits on persona_events INSERT
-    Ok(event)
+    }
 }
 
 // -- Dead Letter Queue commands --------------------------------------------------
@@ -317,6 +329,38 @@ mod dev_seed_guard_tests {
     fn release_builds_refuse_dev_seeds() {
         assert!(ensure_dev_seed_allowed(false, "seed_mock_event").is_err());
         assert!(ensure_dev_seed_allowed(true, "seed_mock_event").is_ok());
+    }
+}
+
+#[cfg(test)]
+mod test_event_input_tests {
+    use super::*;
+
+    /// Before: the Test tab's chosen persona was never sent and the fire went
+    /// out with `source_id: None`, so a source-filtered listener was unreachable.
+    #[test]
+    fn a_test_fire_carries_the_chosen_persona_as_its_source() {
+        let input = test_event_input("deal.won".into(), None, Some("p1".into()));
+        assert_eq!(input.source_id.as_deref(), Some("p1"));
+        assert_eq!(input.source_type, "test");
+        assert_eq!(input.target_persona_id, None);
+        assert!(engine_source_filter_matches(
+            "p1",
+            input.source_id.as_deref()
+        ));
+    }
+
+    #[test]
+    fn no_persona_is_no_source() {
+        assert_eq!(test_event_input("x".into(), None, None).source_id, None);
+        assert_eq!(
+            test_event_input("x".into(), None, Some("  ".into())).source_id,
+            None
+        );
+    }
+
+    fn engine_source_filter_matches(filter: &str, source_id: Option<&str>) -> bool {
+        personas_engine::bus::source_filter_matches(filter, source_id)
     }
 }
 

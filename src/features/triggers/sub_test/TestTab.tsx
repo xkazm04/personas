@@ -214,7 +214,9 @@ export function TestTab() {
       const normalised = payload.trim()
         ? JSON.stringify(JSON.parse(payload))
         : undefined;
-      const result = await testEventFlow(activeEventType, normalised);
+      // The chosen persona is the publisher: it travels as the event's
+      // source_id, which is what a listener's source filter matches on.
+      const result = await testEventFlow(activeEventType, normalised, selectedPersonaId || undefined);
       setTestResult(result);
       // Append the new event so the next prefill refresh sees it as history.
       lastFiredIdRef.current = result.id;

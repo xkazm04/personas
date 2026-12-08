@@ -44,10 +44,16 @@ export const updateSubscription = (
 export const deleteSubscription = (id: string) =>
   invoke<boolean>("delete_subscription", { id });
 
-export const testEventFlow = (eventType: string, payload?: string) =>
+/**
+ * Publish a test event. `sourceId` is the persona the Test tab names as the
+ * publisher: it becomes the event's `source_id` (with `source_type` "test"),
+ * so a listener with a source filter can be reached from the tab.
+ */
+export const testEventFlow = (eventType: string, payload?: string, sourceId?: string) =>
   invoke<PersonaEvent>("test_event_flow", {
     eventType,
     payload: payload,
+    sourceId: sourceId ?? null,
   });
 
 export const seedMockEvent = () =>
