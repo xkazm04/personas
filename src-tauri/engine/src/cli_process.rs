@@ -48,6 +48,22 @@ pub fn force_subscription_auth(cmd: &mut Command) {
     }
 }
 
+/// Apply a [`CliArgs`]' environment to a Claude CLI `Command` in the one safe
+/// order: its `env_removals`, then its `env_overrides`, then
+/// [`force_subscription_auth`] LAST, so neither the parent env nor an override
+/// can put API-account auth back. Every hand-built `Command::new(&cli_args.command)`
+/// goes through this instead of repeating the three steps (and forgetting the
+/// third, which is how two commands came to bill a metered API key).
+pub fn apply_cli_env(cmd: &mut Command, cli_args: &CliArgs) {
+    for key in &cli_args.env_removals {
+        cmd.env_remove(key);
+    }
+    for (key, val) in &cli_args.env_overrides {
+        cmd.env(key, val);
+    }
+    force_subscription_auth(cmd);
+}
+
 /// Resolve the Claude CLI invocation as `(program, leading_args)`.
 ///
 /// On Windows the legacy path was `cmd /C claude.cmd`, resolved by `cmd` against
@@ -506,14 +522,8 @@ pub fn spawn_headless_claude_tier(
         cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
 
-    for key in &cli_args.env_removals {
-        cmd.env_remove(key);
-    }
-    for (key, val) in &cli_args.env_overrides {
-        cmd.env(key, val);
-    }
     // Mandatory — see doc comment above. No caller may opt out.
-    force_subscription_auth(&mut cmd);
+    apply_cli_env(&mut cmd, &cli_args);
 
     let mut child = cmd.spawn().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
@@ -942,13 +952,7 @@ pub async fn capture_output(
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
-    for key in &cli_args.env_removals {
-        cmd.env_remove(key);
-    }
-    for (key, val) in &cli_args.env_overrides {
-        cmd.env(key, val);
-    }
-    force_subscription_auth(&mut cmd);
+    apply_cli_env(&mut cmd, cli_args);
 
     let mut child = cmd.spawn().map_err(|e| format!("{program}: {e}"))?;
     let mut stdout = child
@@ -1160,15 +1164,9 @@ impl CliProcessDriver {
         if scrub {
             apply_scrubbed_env(&mut cmd);
         }
-        for key in &cli_args.env_removals {
-            cmd.env_remove(key);
-        }
-        for (key, val) in &cli_args.env_overrides {
-            cmd.env(key, val);
-        }
         // Always force the subscription path — strip any API-account auth that
         // was inherited from the OS env or slipped through env_overrides.
-        force_subscription_auth(&mut cmd);
+        apply_cli_env(&mut cmd, cli_args);
 
         cmd.spawn()
     }

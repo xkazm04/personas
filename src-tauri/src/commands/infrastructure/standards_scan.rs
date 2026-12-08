@@ -301,16 +301,10 @@ const STANDARDS_SCAN_CLASS: personas_core::model_class::CallClass =
 /// before the scan stops waiting and treats the status as unknown.
 const EXIT_STATUS_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
-async fn run_standards_scan(
-    pool: &crate::db::DbPool,
-    scan_id: &str,
-    project_id: &str,
-    root_path: &str,
-    prompt_text: String,
-) -> Result<i32, AppError> {
-    let route = STANDARDS_SCAN_CLASS.route();
-    let cli_args = crate::engine::cli_process::headless_claude_args(route.model, route.effort, &[]);
-
+/// The scan's Claude CLI command, rooted at the project. Its env goes through
+/// `apply_cli_env`, which ends in `force_subscription_auth`: the scan runs on
+/// the subscription even when the parent env exports an API key.
+fn build_scan_command(cli_args: &crate::engine::types::CliArgs, root_path: &str) -> Command {
     let mut cmd = Command::new(&cli_args.command);
     cmd.args(&cli_args.args)
         .current_dir(std::path::PathBuf::from(root_path))
@@ -326,12 +320,21 @@ async fn run_standards_scan(
         cmd.creation_flags(0x08000000);
     }
 
-    for key in &cli_args.env_removals {
-        cmd.env_remove(key);
-    }
-    for (key, val) in &cli_args.env_overrides {
-        cmd.env(key, val);
-    }
+    crate::engine::cli_process::apply_cli_env(&mut cmd, cli_args);
+    cmd
+}
+
+async fn run_standards_scan(
+    pool: &crate::db::DbPool,
+    scan_id: &str,
+    project_id: &str,
+    root_path: &str,
+    prompt_text: String,
+) -> Result<i32, AppError> {
+    let route = STANDARDS_SCAN_CLASS.route();
+    let cli_args = crate::engine::cli_process::headless_claude_args(route.model, route.effort, &[]);
+
+    let mut cmd = build_scan_command(&cli_args, root_path);
 
     let mut child = cmd.spawn().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
@@ -501,6 +504,49 @@ async fn run_standards_scan(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The scan's command removes the three API-account names even when the
+    /// CLI args try to set them, so an exported key can never reach the child
+    /// (an explicit removal also beats the inherited parent env).
+    #[test]
+    fn scan_command_strips_api_auth_even_over_overrides() {
+        let cli_args = crate::engine::types::CliArgs {
+            command: "claude".into(),
+            args: vec![],
+            env_overrides: vec![
+                ("ANTHROPIC_API_KEY".into(), "sk-poisoned".into()),
+                ("ANTHROPIC_AUTH_TOKEN".into(), "tok-poisoned".into()),
+                (
+                    "ANTHROPIC_BASE_URL".into(),
+                    "https://api.example.com".into(),
+                ),
+                ("PERSONAS_TEST_CONTROL".into(), "1".into()),
+            ],
+            env_removals: vec![],
+            cwd: None,
+        };
+        let cmd = build_scan_command(&cli_args, ".");
+        let env: Vec<(String, Option<String>)> = cmd
+            .as_std()
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|v| v.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        for key in crate::engine::cli_process::CLI_SUBSCRIPTION_RESERVED_ENV {
+            assert!(
+                env.contains(&(key.to_string(), None)),
+                "{key} must be explicitly removed: {env:?}"
+            );
+        }
+        assert!(
+            env.contains(&("PERSONAS_TEST_CONTROL".into(), Some("1".into()))),
+            "other overrides still apply"
+        );
+    }
 
     #[test]
     fn ruleset_has_the_22_documented_keys() {
