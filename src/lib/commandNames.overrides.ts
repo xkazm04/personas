@@ -11,7 +11,6 @@ export type UnregisteredCommand =
   | "dev_tools_generate_context_description"
   | "dev_tools_get_batch_status"
   | "dev_tools_move_context"
-  | "dev_tools_record_goal_signal"
   | "dev_tools_scan_directory"
   | "dev_tools_start_task"
   | "gitlab_get_pipeline"

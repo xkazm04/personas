@@ -102,6 +102,7 @@ pub(super) fn shard(
         commands::infrastructure::dev_tools::dev_tools_remove_goal_dependency,
         // Dev Tools -- Goal Signals
         commands::infrastructure::dev_tools::dev_tools_list_goal_signals,
+        commands::infrastructure::dev_tools::dev_tools_record_goal_signal,
         // Dev Tools -- Goal Items + progress resolver (goals hub)
         commands::infrastructure::dev_tools::dev_tools_list_goal_items,
         commands::infrastructure::dev_tools::dev_tools_create_goal_item,

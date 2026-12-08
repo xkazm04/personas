@@ -188,8 +188,10 @@ export const deleteGoal = (id: string) =>
 export const reorderGoals = (_projectId: string, goalIds: string[]) =>
   invoke<void>("dev_tools_reorder_goals", { ids: goalIds });
 
+// Plain `invoke`, no fallback: a signal that did not land must reject, never
+// resolve an id-less `{}` that the store would append to `goalSignals`.
 export const recordGoalSignal = (goalId: string, signalType: string, delta?: number, message?: string, sourceId?: string) =>
-  safeInvoke<DevGoalSignal>({} as DevGoalSignal, "dev_tools_record_goal_signal", {
+  invoke<DevGoalSignal>("dev_tools_record_goal_signal", {
     goalId,
     signalType,
     delta: delta,
