@@ -26,7 +26,7 @@ const RESULT_DISPLAY_MS = 15_000;
  *
  * The test runs THROUGH THE CLOUD ORCHESTRATOR (`cloud_execute_persona`), not
  * locally: a deployment's verdict must come from the deployment. That command
- * returns the id of a local mirror row which its runner finalizes with the
+ * returns the id of a local execution row which its runner finalizes with the
  * cloud run's own status, error, duration and cost
  * (src-tauri/src/commands/infrastructure/cloud.rs, `run_cloud_execution` ->
  * `update_status_if_not_final`), so waiting on that row reads the cloud
