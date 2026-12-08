@@ -174,12 +174,26 @@ pub fn run_assignment(
                     error = %e,
                     "Team-assignment orchestrator loop failed",
                 );
-                let _ = assignment_repo::update_assignment_status(
+                // Guarded: a loop that crashed after the user aborted (or
+                // after it already wrote `done`) must not overwrite that.
+                match assignment_repo::update_assignment_status(
                     &deps.pool,
                     &assignment_id,
                     "failed",
+                    LIVE_ASSIGNMENT_STATES,
                     Some(&e.to_string()),
-                );
+                ) {
+                    Ok(true) => {}
+                    Ok(false) => return,
+                    Err(write_err) => {
+                        tracing::warn!(
+                            assignment_id = %assignment_id,
+                            error = %write_err,
+                            "could not record the loop failure on the assignment",
+                        );
+                        return;
+                    }
+                }
                 emit_progress(&deps.app, &assignment_id, "failed", None);
                 // Self-Evolving Team: even a loop-crash failure is a learning
                 // signal — record the outcome (idempotent) + update trust.
@@ -359,7 +373,18 @@ pub fn resolve_review_abort(
     assignment_id: String,
     reason: Option<String>,
 ) -> Result<(), AppError> {
-    assignment_repo::update_assignment_status(&pool, &assignment_id, "aborted", reason.as_deref())?;
+    // Abortable from any live state and from a crash-`failed`; a `done` or
+    // already-`aborted` mission is left as it is (no event, no second outcome).
+    if !assignment_repo::update_assignment_status(
+        &pool,
+        &assignment_id,
+        "aborted",
+        RESUMABLE_ASSIGNMENT_STATES,
+        reason.as_deref(),
+    )? {
+        tracing::info!(assignment_id = %assignment_id, "abort refused: assignment already finished");
+        return Ok(());
+    }
     emit_progress(&app, &assignment_id, "aborted", None);
     // Self-Evolving Team: an abort is terminal — record the outcome so the
     // ledger stays complete (no retrospective is convened for aborts).
@@ -600,9 +625,38 @@ pub fn resume_assignment(
     embedding_manager: Option<Arc<EmbeddingManager>>,
     assignment_id: String,
 ) {
-    let _ = assignment_repo::update_assignment_status(&pool, &assignment_id, "running", None);
-    run_assignment(pool, app, engine, embedding_manager, assignment_id);
+    // A `done` / `aborted` mission is never flipped back to `running`, and no
+    // tick loop is spawned for it. `running`/`queued` are in the set so a
+    // resume racing a live loop still reaches `run_assignment`, whose
+    // single-flight guard (and `respawn_if_resume_dropped`) owns that case.
+    match assignment_repo::update_assignment_status(
+        &pool,
+        &assignment_id,
+        "running",
+        RESUMABLE_ASSIGNMENT_STATES,
+        None,
+    ) {
+        Ok(true) => run_assignment(pool, app, engine, embedding_manager, assignment_id),
+        Ok(false) => tracing::info!(
+            assignment_id = %assignment_id,
+            "resume refused: assignment is done or aborted",
+        ),
+        Err(e) => tracing::warn!(
+            assignment_id = %assignment_id,
+            error = %e,
+            "resume: could not move the assignment to running",
+        ),
+    }
 }
+
+/// States a tick loop (or its crash handler) may legitimately leave: the
+/// loop only runs while the row is `queued` or `running`.
+const LIVE_ASSIGNMENT_STATES: &[&str] = &["queued", "running"];
+
+/// States a resume or an abort may move an assignment out of. Excludes the
+/// sticky `done` / `aborted` (see `STICKY_ASSIGNMENT_STATES` in the repo).
+const RESUMABLE_ASSIGNMENT_STATES: &[&str] =
+    &["queued", "running", "paused", "awaiting_review", "failed"];
 
 /// C4 soft-pause: request a running/queued assignment stop launching new steps.
 /// The live tick loop sees the `paused` status on its next tick and exits;
@@ -613,14 +667,21 @@ pub fn pause_assignment(
     app: &AppHandle,
     assignment_id: &str,
 ) -> Result<(), AppError> {
-    let assignment = assignment_repo::get_by_id(pool, assignment_id)?;
-    if !matches!(assignment.status.as_str(), "running" | "queued") {
+    // The guard lives in the row: a read-then-write here let a tick's exit
+    // write land between the check and the pause.
+    if !assignment_repo::update_assignment_status(
+        pool,
+        assignment_id,
+        "paused",
+        LIVE_ASSIGNMENT_STATES,
+        None,
+    )? {
+        let assignment = assignment_repo::get_by_id(pool, assignment_id)?;
         return Err(AppError::Validation(format!(
             "Assignment cannot be paused from status '{}'",
             assignment.status
         )));
     }
-    assignment_repo::update_assignment_status(pool, assignment_id, "paused", None)?;
     emit_progress(app, assignment_id, "paused", None);
     Ok(())
 }
@@ -636,7 +697,13 @@ async fn tick_loop(deps: &OrchestratorDeps, assignment_id: &str) -> Result<(), A
     // this is a no-op except for emitting the event.
     let assignment = assignment_repo::get_by_id(pool, assignment_id)?;
     if assignment.status == "queued" {
-        assignment_repo::update_assignment_status(pool, assignment_id, "running", None)?;
+        assignment_repo::update_assignment_status(
+            pool,
+            assignment_id,
+            "running",
+            &["queued"],
+            None,
+        )?;
     }
     emit_progress(app, assignment_id, "running", None);
 
@@ -705,13 +772,18 @@ async fn tick_loop(deps: &OrchestratorDeps, assignment_id: &str) -> Result<(), A
             .any(|s| matches!(s.status.as_str(), "pending" | "matching" | "running"));
 
         if any_failed && !any_pending_or_running && in_flight.is_empty() {
-            // Stop the loop; user must resolve via review modal.
-            assignment_repo::update_assignment_status(
+            // Stop the loop; user must resolve via review modal. Guarded on
+            // the state this tick read: an Abort or Pause that landed since
+            // wins, and nothing is announced for a write that did not land.
+            if !assignment_repo::update_assignment_status(
                 pool,
                 assignment_id,
                 "awaiting_review",
+                LIVE_ASSIGNMENT_STATES,
                 None,
-            )?;
+            )? {
+                return Ok(());
+            }
             emit_progress(app, assignment_id, "awaiting_review", None);
             record_assignment_goal_signal(
                 pool,
@@ -728,7 +800,17 @@ async fn tick_loop(deps: &OrchestratorDeps, assignment_id: &str) -> Result<(), A
             } else {
                 "done"
             };
-            assignment_repo::update_assignment_status(pool, assignment_id, final_status, None)?;
+            if !assignment_repo::update_assignment_status(
+                pool,
+                assignment_id,
+                final_status,
+                LIVE_ASSIGNMENT_STATES,
+                None,
+            )? {
+                // Aborted or paused mid-tick: the user's state stands, and no
+                // goal signal / progress close / outcome is recorded for it.
+                return Ok(());
+            }
             emit_progress(app, assignment_id, final_status, None);
             record_assignment_goal_signal(
                 pool,
