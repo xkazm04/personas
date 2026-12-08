@@ -179,6 +179,7 @@ pub mod process_activity;
 pub mod prompt;
 pub mod protocol;
 pub mod provider;
+pub mod provider_secrets;
 pub mod queue;
 pub mod rate_limiter;
 pub mod recipe_eligibility;

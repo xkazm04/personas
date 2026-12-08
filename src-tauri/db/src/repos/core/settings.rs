@@ -582,12 +582,12 @@ mod tests {
     #[test]
     fn audit_sanitizes_secret_values() {
         let pool = audit_pool();
-        // OLLAMA_API_KEY is categorized as api_keys → its value IS the secret,
+        // BROWSER_BRIDGE_PAIRING_TOKEN is categorized as api_keys → its value IS the secret,
         // so the audit layer redacts it STRUCTURALLY (pattern-based
         // sanitize_secrets cannot recognize a bare token). A bare `ghp_…` token
         // is exactly the shape the pattern pass misses.
         let leaky = "ghp_0123456789abcdefghijABCDEFGHIJ0123";
-        set(&pool, settings_keys::OLLAMA_API_KEY, leaky).unwrap();
+        set(&pool, settings_keys::BROWSER_BRIDGE_PAIRING_TOKEN, leaky).unwrap();
         let rows = settings_audit_log::list(&pool, 100, None).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].category, "api_keys");
@@ -601,7 +601,12 @@ mod tests {
 
         // An update between two secrets still audits (raw values differ) but
         // stores only redaction markers on both sides.
-        set(&pool, settings_keys::OLLAMA_API_KEY, "another-secret-value").unwrap();
+        set(
+            &pool,
+            settings_keys::BROWSER_BRIDGE_PAIRING_TOKEN,
+            "another-secret-value",
+        )
+        .unwrap();
         let rows = settings_audit_log::list(&pool, 100, None).unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].action, "update");

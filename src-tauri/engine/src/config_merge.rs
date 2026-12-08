@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::prompt;
+use crate::provider_secrets::{self, ProviderSecret};
 use personas_core::types::ModelProfile;
 use personas_db::models::Persona;
 use personas_db::models::PersonaTeam;
@@ -102,19 +103,15 @@ pub struct GlobalConfigContext {
 }
 
 impl GlobalConfigContext {
-    /// Load the global-tier config from `app_settings`. Three DB reads,
-    /// independent of how many personas are resolved against the result.
+    /// Load the global-tier config: the model profile from `app_settings` and
+    /// the two provider keys from the OS keyring (`provider_secrets`; they no
+    /// longer live in `app_settings`). Independent of how many personas are
+    /// resolved against the result.
     pub fn load(pool: &DbPool) -> Self {
         Self {
             global_profile: resolve_global_model_profile(pool),
-            ollama_api_key: settings::get(pool, settings_keys::OLLAMA_API_KEY)
-                .ok()
-                .flatten()
-                .filter(|k| !k.is_empty()),
-            litellm_master_key: settings::get(pool, settings_keys::LITELLM_MASTER_KEY)
-                .ok()
-                .flatten()
-                .filter(|k| !k.is_empty()),
+            ollama_api_key: provider_secrets::load(ProviderSecret::OllamaApiKey),
+            litellm_master_key: provider_secrets::load(ProviderSecret::LitellmMasterKey),
         }
     }
 }

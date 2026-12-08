@@ -24,14 +24,26 @@
 // Exact keys
 // =============================================================================
 
-/// Ollama Cloud API key (free tier models like Qwen3, GLM-5, Kimi K2.5).
+/// RETIRED: the Ollama Cloud API key lives in the OS keyring now
+/// (`personas_engine::provider_secrets`), and [`validate_key`] refuses this key
+/// on every repo door (see [`RETIRED_SECRET_KEYS`]). The name remains only
+/// for the boot-time move of the legacy row and for one remaining reader
+/// (`src/engine/runner/mod.rs`, the llm_delegate wiring) that must switch to
+/// `provider_secrets::load`; delete this constant once it has.
 pub const OLLAMA_API_KEY: &str = "ollama_api_key";
 
 /// LiteLLM proxy base URL (e.g., `http://localhost:4000`).
 pub const LITELLM_BASE_URL: &str = "litellm_base_url";
 
-/// LiteLLM proxy master authentication key (`sk-...`).
-pub const LITELLM_MASTER_KEY: &str = "litellm_master_key";
+/// RETIRED row name of the LiteLLM master key, which lives in the OS keyring
+/// now (`personas_engine::provider_secrets`). Kept only so the boot-time move
+/// can find and delete the legacy plain row; refused by [`validate_key`].
+pub const LEGACY_LITELLM_MASTER_KEY_ROW: &str = "litellm_master_key";
+
+/// Keys that used to hold a provider secret in plain text and are now refused
+/// by [`validate_key`]: the secret moved to the OS keyring, so no settings door
+/// may write it back here or read it out to the renderer.
+pub const RETIRED_SECRET_KEYS: &[&str] = &[OLLAMA_API_KEY, LEGACY_LITELLM_MASTER_KEY_ROW];
 
 /// Remote HTTP engine (Phase 1 split): Qwen/DashScope OpenAI-compatible base URL.
 /// Default applied in `engine::http_engine` when unset.
@@ -1372,9 +1384,9 @@ pub const FLEET_COMPANION_DEVICES: &str = "fleet_companion_devices";
 /// read from the `KP_AUTOMATION_TOKEN` environment variable, because
 /// `app_settings.value` is plain `TEXT NOT NULL` with no encryption hook on the
 /// write path — which is exactly the condition the `settings-key-holding-secret`
-/// census rule names, and the three keys it already counts (`OLLAMA_API_KEY`,
-/// `LITELLM_MASTER_KEY`, `BROWSER_BRIDGE_PAIRING_TOKEN`) are the debt it exists
-/// to stop growing.
+/// census rule names. Of the three keys it counted, the two BYOM provider keys
+/// moved to the OS keyring (2026-12-08, [`RETIRED_SECRET_KEYS`]);
+/// `BROWSER_BRIDGE_PAIRING_TOKEN` is the debt that remains.
 pub const KP_BASE_URL: &str = "kp_base_url";
 /// Default for [`KP_BASE_URL`] — none. An unset key means "this install has no
 /// kp to ask", and the hire refuses rather than guessing a localhost port.
@@ -1496,12 +1508,10 @@ const ALLOWED_KEYS: &[&str] = &[
     KP_GIG_PERSONA_POLICY,
     EXECUTIONS_FTS_STALE,
     MIGRATION_E31_NOTES_ADOPT_MILESTONES,
-    OLLAMA_API_KEY,
     DELEGATE_MODEL,
     ATHENA_WAKE_WINDOW_MINUTES,
     DELEGATE_BASE_URL,
     LITELLM_BASE_URL,
-    LITELLM_MASTER_KEY,
     QWEN_BASE_URL,
     QWEN_MODEL,
     QWEN_CONNECTOR_TOOLS,
@@ -1684,6 +1694,12 @@ fn is_valid_prefix_suffix(suffix: &str) -> bool {
 /// well-formed prefix key (`prefix:<non-empty persona_id>`).
 /// Returns `Err` with a descriptive message otherwise.
 pub fn validate_key(key: &str) -> Result<(), String> {
+    if RETIRED_SECRET_KEYS.contains(&key) {
+        return Err(format!(
+            "settings key '{key}' is retired: the provider key lives in the OS keyring now \
+             (set_byom_provider_key / get_byom_provider_key_status)"
+        ));
+    }
     if ALLOWED_KEYS.contains(&key) {
         return Ok(());
     }
@@ -2384,7 +2400,7 @@ pub fn audit_category(key: &str) -> Option<&'static str> {
 
     let category = match key {
         // Secrets / credentials.
-        OLLAMA_API_KEY | LITELLM_MASTER_KEY | BROWSER_BRIDGE_PAIRING_TOKEN => "api_keys",
+        BROWSER_BRIDGE_PAIRING_TOKEN => "api_keys",
         // The management API's containment boundary.
         MANAGEMENT_HTTP_PROJECT_ROOTS | KP_GIG_PERSONA_POLICY => "security",
         // Engine wiring: which CLI/remote engine, routing, capabilities, concurrency.
@@ -3243,8 +3259,19 @@ mod tests {
     }
 
     #[test]
+    fn retired_secret_keys_are_refused() {
+        for key in RETIRED_SECRET_KEYS {
+            let err = validate_key(key).expect_err("a retired secret key must be refused");
+            assert!(err.contains("keyring"), "{err}");
+        }
+    }
+
+    #[test]
     fn audit_category_maps_user_facing_keys() {
-        assert_eq!(audit_category(OLLAMA_API_KEY), Some("api_keys"));
+        assert_eq!(
+            audit_category(BROWSER_BRIDGE_PAIRING_TOKEN),
+            Some("api_keys")
+        );
         assert_eq!(audit_category(CLI_ENGINE), Some("engine"));
         assert_eq!(audit_category(MAX_PARALLEL_EXECUTIONS), Some("engine"));
         assert_eq!(audit_category(MONTHLY_COST_CEILING_USD), Some("limits"));

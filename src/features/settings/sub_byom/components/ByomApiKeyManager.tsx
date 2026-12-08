@@ -2,6 +2,9 @@ import { useState, useCallback, useEffect, useId, useMemo, useRef } from 'react'
 import { Eye, EyeOff, Trash2, Check, X, Loader2, Copy } from 'lucide-react';
 import { getAppSetting, getAppSettingsBulk, setAppSetting, deleteAppSetting } from '@/api/system/settings';
 import { getQwenStatus, setQwenCredentials, clearQwenCredentials } from '@/api/system/qwen';
+import {
+  getByomProviderKeyStatus, setByomProviderKey, clearByomProviderKey, type ByomKeyProvider,
+} from '@/api/system/providerKeys';
 import { PasswordToggleField } from '@/features/shared/components/forms/PasswordToggleField';
 import Button from '@/features/shared/components/buttons/Button';
 import { useKeyedCopyFlag } from '@/hooks/utility/interaction/useKeyedCopyFlag';
@@ -24,14 +27,8 @@ function logSecretSafeError(op: string, settingsKey: string, err: unknown): void
 }
 
 /** Definition of a provider API key entry that maps to a backend settings_key. */
-type ProviderLabelKey =
-  | 'provider_ollama_label'
-  | 'provider_litellm_base_url_label'
-  | 'provider_litellm_master_key_label';
-type ProviderDescriptionKey =
-  | 'provider_ollama_description'
-  | 'provider_litellm_base_url_description'
-  | 'provider_litellm_master_key_description';
+type ProviderLabelKey = 'provider_litellm_base_url_label';
+type ProviderDescriptionKey = 'provider_litellm_base_url_description';
 
 interface ProviderKeyDef {
   /** The settings key used in the app_settings table. */
@@ -46,13 +43,10 @@ interface ProviderKeyDef {
   placeholder: string;
 }
 
+// Only non-secret settings remain here. The Ollama and LiteLLM keys are
+// keyring-backed and write-only (KeyringKeyRow), like the Qwen key: the page
+// never receives a stored key back, it only learns whether one is stored.
 const PROVIDER_KEYS: ProviderKeyDef[] = [
-  {
-    settingsKey: 'ollama_api_key',
-    labelKey: 'provider_ollama_label',
-    descriptionKey: 'provider_ollama_description',
-    placeholder: 'sk-...',
-  },
   {
     settingsKey: 'litellm_base_url',
     labelKey: 'provider_litellm_base_url_label',
@@ -60,13 +54,25 @@ const PROVIDER_KEYS: ProviderKeyDef[] = [
     isUrl: true,
     placeholder: 'http://localhost:4000',
   },
-  {
-    settingsKey: 'litellm_master_key',
-    labelKey: 'provider_litellm_master_key_label',
-    descriptionKey: 'provider_litellm_master_key_description',
-    placeholder: 'sk-...',
-  },
 ];
+
+/** Keyring-backed provider key row config (Ollama, LiteLLM). */
+function providerKeyRow(provider: ByomKeyProvider) {
+  return {
+    logKey: `${provider}-provider-key`,
+    loadConfigured: () => getByomProviderKeyStatus().then((st) => st[provider]),
+    save: (v: string) => setByomProviderKey(provider, v),
+    clear: () => clearByomProviderKey(provider),
+  };
+}
+const OLLAMA_KEY_ROW = providerKeyRow('ollama');
+const LITELLM_KEY_ROW = providerKeyRow('litellm');
+const QWEN_KEY_ROW = {
+  logKey: 'qwen-api-key',
+  loadConfigured: () => getQwenStatus().then((st) => st.configured),
+  save: (v: string) => setQwenCredentials(v),
+  clear: () => clearQwenCredentials(),
+};
 
 /**
  * Honest naming: 'stored' means we verified the key round-trips through the
@@ -248,21 +254,39 @@ export function ByomApiKeyManager() {
             <ByomKeyGhostRows />
           ) : loadFailed ? (
             <InlineErrorBanner severity="error" message={s.keys_load_failed} onRetry={retryLoad} />
-          ) : entries.map((entry, index) => (
-            <KeyEntryRow
-              key={entry.def.settingsKey}
-              entry={entry}
-              onToggleReveal={() => updateEntry(index, { revealed: !entry.revealed })}
-              onStartEdit={() => updateEntry(index, { editing: true, revealed: true })}
-              onChange={(value) => updateEntry(index, { value })}
-              onSave={() => handleSave(index)}
-              onCancel={() => handleCancel(index)}
-              onDelete={() => handleDelete(index)}
-              onTest={() => handleTest(index)}
-            />
-          ))}
+          ) : (
+            <>
+              <KeyringKeyRow
+                {...OLLAMA_KEY_ROW}
+                label={s.provider_ollama_label}
+                description={s.provider_ollama_description}
+              />
+              {entries.map((entry, index) => (
+                <KeyEntryRow
+                  key={entry.def.settingsKey}
+                  entry={entry}
+                  onToggleReveal={() => updateEntry(index, { revealed: !entry.revealed })}
+                  onStartEdit={() => updateEntry(index, { editing: true, revealed: true })}
+                  onChange={(value) => updateEntry(index, { value })}
+                  onSave={() => handleSave(index)}
+                  onCancel={() => handleCancel(index)}
+                  onDelete={() => handleDelete(index)}
+                  onTest={() => handleTest(index)}
+                />
+              ))}
+              <KeyringKeyRow
+                {...LITELLM_KEY_ROW}
+                label={s.provider_litellm_master_key_label}
+                description={s.provider_litellm_master_key_description}
+              />
+            </>
+          )}
           {/* Qwen Cloud — keyring-backed (set_qwen_credentials), not app_settings. */}
-          <QwenKeyRow />
+          <KeyringKeyRow
+            {...QWEN_KEY_ROW}
+            label={s.provider_qwen_label}
+            description={s.provider_qwen_description}
+          />
         </div>
       </div>
     </div>
@@ -270,10 +294,20 @@ export function ByomApiKeyManager() {
 }
 
 // =============================================================================
-// Qwen Cloud API key (keyring-backed)
+// Keyring-backed, write-only key row (Qwen, Ollama, LiteLLM master key)
 // =============================================================================
 
-function QwenKeyRow() {
+interface KeyringKeyRowProps {
+  label: string;
+  description: string;
+  /** Settings-key-shaped name for secret-safe logs (never the value). */
+  logKey: string;
+  loadConfigured: () => Promise<boolean>;
+  save: (value: string) => Promise<void>;
+  clear: () => Promise<void>;
+}
+
+function KeyringKeyRow({ label, description, logKey, loadConfigured, save: saveKey, clear }: KeyringKeyRowProps) {
   const { t } = useTranslation();
   const s = t.settings.byom;
   const [configured, setConfigured] = useState(false);
@@ -288,14 +322,14 @@ function QwenKeyRow() {
 
   useEffect(() => {
     let cancelled = false;
-    getQwenStatus()
-      .then((st) => { if (!cancelled) setConfigured(st.configured); })
+    loadConfigured()
+      .then((c) => { if (!cancelled) setConfigured(c); })
       .catch((err) => {
-        silentCatch('ByomApiKeyManager:getQwenStatus')(err);
+        silentCatch(`ByomApiKeyManager:status:${logKey}`)(err);
         setConfigured(false);
       });
     return () => { cancelled = true; };
-  }, []);
+  }, [loadConfigured, logKey]);
 
   const save = useCallback(async () => {
     const v = value.trim();
@@ -303,33 +337,33 @@ function QwenKeyRow() {
     setBusy(true);
     setFailed(false);
     try {
-      await setQwenCredentials(v);
+      await saveKey(v);
       setConfigured(true);
       setEditing(false);
       setValue('');
     } catch (err) {
-      logSecretSafeError('save', 'qwen-api-key', err);
+      logSecretSafeError('save', logKey, err);
       setFailed(true);
     } finally {
       setBusy(false);
     }
-  }, [value]);
+  }, [value, saveKey, logKey]);
 
   const remove = useCallback(async () => {
     setBusy(true);
     setFailed(false);
     try {
-      await clearQwenCredentials();
+      await clear();
       setConfigured(false);
       setValue('');
       setEditing(false);
     } catch (err) {
-      logSecretSafeError('delete', 'qwen-api-key', err);
+      logSecretSafeError('delete', logKey, err);
       setFailed(true);
     } finally {
       setBusy(false);
     }
-  }, []);
+  }, [clear, logKey]);
 
   const showEditor = editing || !configured;
   const [confirmingRemove, setConfirmingRemove] = useState(false);
@@ -338,7 +372,7 @@ function QwenKeyRow() {
     <div className="rounded-card border border-hair bg-surface-1 p-3 space-y-2">
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
-          <span id={labelId} className="typo-body text-foreground">{s.provider_qwen_label}</span>
+          <span id={labelId} className="typo-body text-foreground">{label}</span>
           {failed && <ConnectionBadge state="error" />}
           {configured && (
             <span className="flex items-center gap-1 typo-caption px-1.5 py-0.5 rounded-input bg-surface-2 border border-hair text-foreground">
@@ -361,7 +395,7 @@ function QwenKeyRow() {
         )}
       </div>
 
-      <p className="typo-caption text-foreground">{s.provider_qwen_description}</p>
+      <p className="typo-caption text-foreground">{description}</p>
 
       {showEditor ? (
         <div className="flex items-center gap-2">

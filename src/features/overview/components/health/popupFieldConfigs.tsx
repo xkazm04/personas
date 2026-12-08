@@ -6,7 +6,7 @@ import type { ConfigField } from '@/features/overview/components/health/Configur
 type PopupFieldStrings = Translations['overview']['popup_fields'];
 
 export const ollamaFields = (p: PopupFieldStrings): ConfigField[] => [
-  { key: 'ollama_api_key', label: p.api_key_label, type: 'password', placeholder: p.ollama_key_placeholder, autoFocus: true },
+  { key: 'ollama_api_key', label: p.api_key_label, type: 'password', placeholder: p.ollama_key_placeholder, autoFocus: true, secretProvider: 'ollama' },
 ];
 
 export function OllamaFooter() {
@@ -29,5 +29,5 @@ export function OllamaFooter() {
 
 export const litellmFields = (p: PopupFieldStrings): ConfigField[] => [
   { key: 'litellm_base_url', label: p.litellm_base_url_label, type: 'text', placeholder: 'http://localhost:4000', autoFocus: true },
-  { key: 'litellm_master_key', label: p.litellm_master_key_label, type: 'password', placeholder: 'sk-...' },
+  { key: 'litellm_master_key', label: p.litellm_master_key_label, type: 'password', placeholder: 'sk-...', secretProvider: 'litellm' },
 ];

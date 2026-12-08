@@ -570,11 +570,10 @@ fn build_local_section(
 fn build_agents_section(db: &crate::db::DbPool) -> HealthCheckSection {
     let mut agent_items = Vec::new();
 
-    let ollama_key_configured =
-        crate::db::repos::core::settings::get(db, settings_keys::OLLAMA_API_KEY)
-            .ok()
-            .flatten()
-            .is_some_and(|k| !k.is_empty());
+    // The provider keys live in the OS keyring (`provider_secrets`), not app_settings.
+    let ollama_key_configured = crate::engine::provider_secrets::is_configured(
+        crate::engine::provider_secrets::ProviderSecret::OllamaApiKey,
+    );
 
     agent_items.push(HealthCheckItem {
         id: "ollama_api_key".into(),
@@ -594,11 +593,9 @@ fn build_agents_section(db: &crate::db::DbPool) -> HealthCheckSection {
             .ok()
             .flatten()
             .is_some_and(|u| !u.is_empty());
-    let litellm_key_configured =
-        crate::db::repos::core::settings::get(db, settings_keys::LITELLM_MASTER_KEY)
-            .ok()
-            .flatten()
-            .is_some_and(|k| !k.is_empty());
+    let litellm_key_configured = crate::engine::provider_secrets::is_configured(
+        crate::engine::provider_secrets::ProviderSecret::LitellmMasterKey,
+    );
     let litellm_configured = litellm_url_configured && litellm_key_configured;
 
     agent_items.push(HealthCheckItem {

@@ -61,6 +61,7 @@ pub mod memory_health;
 pub mod memory_ledger;
 pub mod overnight;
 pub mod project_scaffold;
+pub mod provider_keys;
 pub mod qwen_engine;
 /// The registry's topology as the Council page draws it - a reader, beside
 /// `registry_probe`, sharing its probe and its cache shape.

@@ -6,6 +6,7 @@
 //! back to the app-wide value — and a few callers also need a canonical "all
 //! fields zeroed" `ExecutionResult` to short-circuit with.
 
+use crate::provider_secrets::ProviderSecret;
 use personas_db::settings_keys;
 use personas_db::DbPool;
 
@@ -23,20 +24,28 @@ pub fn apply_global_setting(pool: &DbPool, field: &mut Option<String>, settings_
     }
 }
 
-/// Resolve global provider settings (API keys, base URLs) from the app settings DB
-/// when the per-persona model profile doesn't specify them.
+/// Apply a provider secret from the OS keyring to a profile field when the
+/// field is empty. The BYOM provider keys left `app_settings` for the keyring
+/// (`provider_secrets`), so they are not read through [`apply_global_setting`].
+fn apply_global_secret(field: &mut Option<String>, secret: ProviderSecret) {
+    if field.as_ref().map_or(true, |v| v.is_empty()) {
+        if let Some(value) = crate::provider_secrets::load(secret) {
+            *field = Some(value);
+        }
+    }
+}
+
+/// Resolve global provider settings (API keys from the OS keyring, base URLs
+/// from the app settings DB) when the per-persona model profile doesn't
+/// specify them.
 pub fn resolve_global_provider_settings(pool: &DbPool, profile: &mut ModelProfile) {
     match profile.provider.as_deref() {
         Some(providers::OLLAMA) => {
-            apply_global_setting(pool, &mut profile.auth_token, settings_keys::OLLAMA_API_KEY);
+            apply_global_secret(&mut profile.auth_token, ProviderSecret::OllamaApiKey);
         }
         Some(providers::LITELLM) => {
             apply_global_setting(pool, &mut profile.base_url, settings_keys::LITELLM_BASE_URL);
-            apply_global_setting(
-                pool,
-                &mut profile.auth_token,
-                settings_keys::LITELLM_MASTER_KEY,
-            );
+            apply_global_secret(&mut profile.auth_token, ProviderSecret::LitellmMasterKey);
         }
         Some(providers::QWEN) => {
             // Phase 1 split engine: fill the Qwen base URL from settings; the API

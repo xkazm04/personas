@@ -72,6 +72,25 @@ pub fn encrypt_legacy_secrets(pool: &DbPool, st: &mut StartupTimer) {
             tracing::warn!("Trigger config secret migration skipped: {}", e);
         }
     }
+
+    // Move the BYOM provider keys (Ollama, LiteLLM) out of plain app_settings
+    // rows into the OS keyring. A row is deleted only after the keyring read
+    // returns the written value; a failed write keeps it for the next boot.
+    match engine::provider_secrets::move_legacy_rows(pool) {
+        Ok(r) => {
+            if r.moved > 0 || r.dropped_superseded > 0 || r.kept > 0 {
+                tracing::info!(
+                    moved = r.moved,
+                    superseded = r.dropped_superseded,
+                    kept_for_retry = r.kept,
+                    "Provider key move to keyring"
+                );
+            }
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "Provider key move to keyring skipped");
+        }
+    }
     st.checkpoint("credential_migrations");
 }
 
