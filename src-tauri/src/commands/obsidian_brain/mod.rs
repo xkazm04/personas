@@ -674,6 +674,26 @@ pub(crate) fn push_sync(
                 };
                 let file_path = vault_base.join(&rel_path);
 
+                // Before overwriting, re-read the on-disk note: refuse to
+                // clobber a divergent vault edit, and never re-create a note
+                // the operator deleted (symmetry with the pull path). Runs
+                // before the mkdir so a deleted folder is not re-created.
+                if let Some(ref es) = existing {
+                    if !push_gate(
+                        pool,
+                        es,
+                        "memory",
+                        &memory.id,
+                        &file_path,
+                        &rel_path,
+                        &md_content,
+                        &memory.title,
+                        &mut result,
+                    ) {
+                        continue;
+                    }
+                }
+
                 // Ensure directory exists (parent of the resolved file path).
                 let write_dir = file_path.parent().unwrap_or(cat_dir.as_path());
                 if let Err(e) = std::fs::create_dir_all(write_dir) {
@@ -681,42 +701,6 @@ pub(crate) fn push_sync(
                         .errors
                         .push(format!("Failed to create dir {}: {e}", write_dir.display()));
                     continue;
-                }
-
-                // Before overwriting, re-read the on-disk note and refuse to
-                // clobber a divergent vault edit (symmetry with the pull path).
-                if is_update {
-                    let base_hash = existing
-                        .as_ref()
-                        .map(|e| e.content_hash.as_str())
-                        .unwrap_or("");
-                    match classify_push(
-                        "memory",
-                        &memory.id,
-                        &file_path,
-                        &rel_path,
-                        base_hash,
-                        &md_content,
-                    ) {
-                        ThreeWayResult::Conflict(_) | ThreeWayResult::VaultChanged => {
-                            // Vault note diverged from what we last pushed — the
-                            // user edited it directly in Obsidian. Skip + record
-                            // instead of overwriting their edit (the data loss
-                            // this guard fixes); they can resolve via pull.
-                            result.skipped += 1;
-                            log_sync(
-                                pool,
-                                "push",
-                                "memory",
-                                Some(&memory.id),
-                                Some(&rel_path),
-                                "skipped_vault_conflict",
-                                Some(&memory.title),
-                            );
-                            continue;
-                        }
-                        _ => {}
-                    }
                 }
 
                 // Write file atomically so a kill mid-write doesn't corrupt
@@ -796,41 +780,25 @@ pub(crate) fn push_sync(
                 }
             }
 
-            if let Err(e) = std::fs::create_dir_all(&persona_dir) {
-                result.errors.push(format!("Failed to create dir: {e}"));
-                continue;
-            }
-
-            if is_update {
-                let base_hash = existing
-                    .as_ref()
-                    .map(|e| e.content_hash.as_str())
-                    .unwrap_or("");
-                match classify_push(
+            if let Some(ref es) = existing {
+                if !push_gate(
+                    pool,
+                    es,
                     "persona",
                     &persona.id,
                     &file_path,
                     &rel_path,
-                    base_hash,
                     &md_content,
+                    &persona.name,
+                    &mut result,
                 ) {
-                    ThreeWayResult::Conflict(_) | ThreeWayResult::VaultChanged => {
-                        // Vault profile diverged from our last push — skip rather
-                        // than overwrite the user's direct edit.
-                        result.skipped += 1;
-                        log_sync(
-                            pool,
-                            "push",
-                            "persona",
-                            Some(&persona.id),
-                            Some(&rel_path),
-                            "skipped_vault_conflict",
-                            Some(&persona.name),
-                        );
-                        continue;
-                    }
-                    _ => {}
+                    continue;
                 }
+            }
+
+            if let Err(e) = std::fs::create_dir_all(&persona_dir) {
+                result.errors.push(format!("Failed to create dir: {e}"));
+                continue;
             }
 
             if let Err(e) = atomic_write(&file_path, md_content.as_bytes()) {
@@ -897,35 +865,19 @@ pub(crate) fn push_sync(
                 }
             }
 
-            if is_update {
-                let base_hash = existing
-                    .as_ref()
-                    .map(|e| e.content_hash.as_str())
-                    .unwrap_or("");
-                match classify_push(
+            if let Some(ref es) = existing {
+                if !push_gate(
+                    pool,
+                    es,
                     "connector",
                     &connector.id,
                     &file_path,
                     &rel_path,
-                    base_hash,
                     &md_content,
+                    &connector.label,
+                    &mut result,
                 ) {
-                    ThreeWayResult::Conflict(_) | ThreeWayResult::VaultChanged => {
-                        // Vault note diverged from our last push — skip rather
-                        // than overwrite the user's direct edit.
-                        result.skipped += 1;
-                        log_sync(
-                            pool,
-                            "push",
-                            "connector",
-                            Some(&connector.id),
-                            Some(&rel_path),
-                            "skipped_vault_conflict",
-                            Some(&connector.label),
-                        );
-                        continue;
-                    }
-                    _ => {}
+                    continue;
                 }
             }
 
@@ -959,33 +911,113 @@ pub(crate) fn push_sync(
         }
     }
 
+    prune_sync_log(pool);
     Ok(result)
 }
 
-/// Re-read the on-disk vault file and classify a pending push against it, so the
-/// push path can refuse to overwrite a note the user edited directly in Obsidian.
-/// The pull path already three-way-compares; push previously blind-wrote and
-/// silently destroyed such edits. A missing/unreadable file is reported as
-/// AppChanged (safe to create). `base_hash` is the content_hash recorded at the
-/// last push.
-fn classify_push(
+/// Ledger `sync_direction` marking a note the operator deleted in the vault.
+/// The column has no CHECK, so the marker needs no migration.
+pub(crate) const VAULT_DELETED: &str = "vault_deleted";
+/// Ledger `sync_direction` marking an entity that no longer exists in the app.
+/// The row is KEPT (not deleted) so the pull's new-note scan still sees the
+/// note's path as tracked and does not re-import the deleted memory from it.
+pub(crate) const APP_DELETED: &str = "app_deleted";
+
+/// Most recent sync-log rows kept; older rows are pruned after each run.
+const SYNC_LOG_KEEP: i64 = 1000;
+
+/// Bound the sync log after a run. A failure here is not a sync failure.
+fn prune_sync_log(pool: &crate::db::DbPool) {
+    if let Err(e) = sync_repo::prune_sync_log(pool, SYNC_LOG_KEEP) {
+        tracing::warn!(error = %e, "obsidian sync log prune failed");
+    }
+}
+
+/// Decide whether a push may write an entity that has a ledger row, by
+/// re-reading the on-disk note first. Returns true when the write may go on.
+///
+/// - A note that diverged from the last push (edited in Obsidian) is skipped
+///   rather than overwritten.
+/// - A note that is GONE was deleted by the operator: it is not re-created
+///   (that used to happen on the next app-side edit, because a missing file
+///   read as "app changed, safe to create"). The ledger row is tombstoned
+///   once, with one log row; later pushes skip it silently. Putting the file
+///   back clears the tombstone, because the gate then reads it again.
+/// - A note that exists but cannot be read is not ours to replace: reported.
+#[allow(clippy::too_many_arguments)]
+fn push_gate(
+    pool: &crate::db::DbPool,
+    existing: &SyncState,
     entity_type: &str,
     entity_id: &str,
     file_path: &std::path::Path,
     rel_path: &str,
-    base_hash: &str,
     app_md: &str,
-) -> ThreeWayResult {
-    match std::fs::read_to_string(file_path) {
-        Ok(current) => three_way_compare(
-            entity_type,
-            entity_id,
-            rel_path,
-            base_hash,
-            app_md,
-            &current,
-        ),
-        Err(_) => ThreeWayResult::AppChanged,
+    label: &str,
+    result: &mut PushSyncResult,
+) -> bool {
+    let current = match std::fs::read_to_string(file_path) {
+        Ok(c) => c,
+        // The entity moved (a persona or connector renamed, so its note path
+        // is derived anew): nothing exists at the new path to protect.
+        Err(e)
+            if e.kind() == std::io::ErrorKind::NotFound && existing.vault_file_path != rel_path =>
+        {
+            return true;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            result.skipped += 1;
+            if existing.sync_direction != VAULT_DELETED {
+                let tomb = SyncState {
+                    sync_direction: VAULT_DELETED.into(),
+                    synced_at: Utc::now().to_rfc3339(),
+                    ..existing.clone()
+                };
+                if record_sync_state(pool, &tomb, &mut result.errors) {
+                    log_sync(
+                        pool,
+                        "push",
+                        entity_type,
+                        Some(entity_id),
+                        Some(rel_path),
+                        "skipped_vault_deleted",
+                        Some("Note was deleted in the vault; not re-creating it"),
+                    );
+                }
+            }
+            return false;
+        }
+        Err(e) => {
+            result.errors.push(format!(
+                "{entity_type} {entity_id}: could not read {rel_path} ({e}); left it untouched"
+            ));
+            return false;
+        }
+    };
+    match three_way_compare(
+        entity_type,
+        entity_id,
+        rel_path,
+        &existing.content_hash,
+        app_md,
+        &current,
+    ) {
+        ThreeWayResult::Conflict(_) | ThreeWayResult::VaultChanged => {
+            // Vault note diverged from what we last pushed: the user edited it
+            // directly in Obsidian. Skip + record instead of overwriting it.
+            result.skipped += 1;
+            log_sync(
+                pool,
+                "push",
+                entity_type,
+                Some(entity_id),
+                Some(rel_path),
+                "skipped_vault_conflict",
+                Some(label),
+            );
+            false
+        }
+        _ => true,
     }
 }
 
@@ -1022,24 +1054,77 @@ pub(crate) fn pull_sync(pool: &crate::db::DbPool) -> Result<PullSyncResult, AppE
     // Scan all tracked memory sync states and check for vault-side changes
     let tracked_memories = sync_repo::get_sync_states_by_type(pool, "memory")?;
 
+    // Deletes are deliberately NOT propagated in either direction: no app
+    // memory is deleted because its note vanished, and no vault note is
+    // deleted because its memory did. Each side's deletion is recorded ONCE
+    // on the ledger row (a tombstone), so the row stops lying, the note is
+    // not re-created, and the log gets one row instead of one per pull.
     for tracked in &tracked_memories {
-        let file_path = vault_base.join(&tracked.vault_file_path);
-        if !file_path.exists() {
-            // File deleted in vault — log but don't delete from app
-            log_sync(
-                pool,
-                "pull",
-                "memory",
-                Some(&tracked.entity_id),
-                Some(&tracked.vault_file_path),
-                "skipped",
-                Some("File removed from vault"),
-            );
-            continue;
-        }
+        // Get current app-side content first: a memory the app no longer has
+        // settles the row whatever state its note is in.
+        let memory = match mem_repo::get_by_id(pool, &tracked.entity_id) {
+            Ok(m) => m,
+            Err(AppError::NotFound(_)) => {
+                // Deleted in the app. The vault note is left alone. The row is
+                // marked, not removed: the new-note scan below treats a
+                // tracked path as known, and without the row it would re-import
+                // the deleted memory from the note it left behind.
+                if tracked.sync_direction != APP_DELETED {
+                    let ss = SyncState {
+                        sync_direction: APP_DELETED.into(),
+                        synced_at: Utc::now().to_rfc3339(),
+                        ..tracked.clone()
+                    };
+                    if record_sync_state(pool, &ss, &mut result.errors) {
+                        log_sync(
+                            pool,
+                            "pull",
+                            "memory",
+                            Some(&tracked.entity_id),
+                            Some(&tracked.vault_file_path),
+                            "skipped",
+                            Some("Memory deleted in the app; vault note left in place"),
+                        );
+                    }
+                }
+                continue;
+            }
+            Err(e) => {
+                // A real read failure is not a deletion.
+                result.errors.push(format!(
+                    "memory {}: could not be read ({e}); not synced",
+                    tracked.entity_id
+                ));
+                continue;
+            }
+        };
 
+        let file_path = vault_base.join(&tracked.vault_file_path);
         let vault_content = match std::fs::read_to_string(&file_path) {
             Ok(c) => c,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // Deleted in the vault: tombstone once; later pulls are silent
+                // and push will not re-create the note.
+                if tracked.sync_direction != VAULT_DELETED {
+                    let ss = SyncState {
+                        sync_direction: VAULT_DELETED.into(),
+                        synced_at: Utc::now().to_rfc3339(),
+                        ..tracked.clone()
+                    };
+                    if record_sync_state(pool, &ss, &mut result.errors) {
+                        log_sync(
+                            pool,
+                            "pull",
+                            "memory",
+                            Some(&tracked.entity_id),
+                            Some(&tracked.vault_file_path),
+                            "skipped",
+                            Some("File removed from vault"),
+                        );
+                    }
+                }
+                continue;
+            }
             Err(e) => {
                 result
                     .errors
@@ -1048,11 +1133,18 @@ pub(crate) fn pull_sync(pool: &crate::db::DbPool) -> Result<PullSyncResult, AppE
             }
         };
 
-        // Get current app-side content
-        let memory = match mem_repo::get_by_id(pool, &tracked.entity_id) {
-            Ok(m) => m,
-            Err(_) => continue, // Memory deleted in app or error
-        };
+        if tracked.sync_direction == VAULT_DELETED || tracked.sync_direction == APP_DELETED {
+            // The note (or the memory) is back: clear the tombstone, then
+            // compare against the last recorded base as usual.
+            let ss = SyncState {
+                sync_direction: "restored".into(),
+                synced_at: Utc::now().to_rfc3339(),
+                ..tracked.clone()
+            };
+            if !record_sync_state(pool, &ss, &mut result.errors) {
+                continue;
+            }
+        }
 
         // Look up persona name for markdown regeneration
         let persona_name = persona_repo::get_by_id(pool, &memory.persona_id)
@@ -1234,6 +1326,7 @@ pub(crate) fn pull_sync(pool: &crate::db::DbPool) -> Result<PullSyncResult, AppE
         }
     }
 
+    prune_sync_log(pool);
     Ok(result)
 }
 

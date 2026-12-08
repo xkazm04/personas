@@ -3,8 +3,8 @@
 //! temp DB (`init_test_db`) and a real temp vault directory — no mocks.
 
 use super::{
-    mirror_config, mirror_execution_knowledge_for_persona, mirror_write_note, push_sync,
-    resolve_availability, MIRROR_SETTINGS_KEY, SETTINGS_KEY,
+    mirror_config, mirror_execution_knowledge_for_persona, mirror_write_note, pull_sync, push_sync,
+    resolve_availability, APP_DELETED, MIRROR_SETTINGS_KEY, SETTINGS_KEY, VAULT_DELETED,
 };
 use crate::db::init_test_db;
 use crate::db::models::{CreatePersonaMemoryInput, ObsidianMirrorConfig, ObsidianVaultConfig};
@@ -226,4 +226,178 @@ fn a_failed_ledger_write_is_reported_not_counted() {
     assert!(ledger_row(&pool, &memory_id).is_none());
 
     let _ = std::fs::remove_dir_all(&vault);
+}
+
+/// The vault file a pushed memory was written to.
+fn note_path(pool: &DbPool, vault: &Path, memory_id: &str) -> PathBuf {
+    let row = ledger_row(pool, memory_id).expect("memory was pushed");
+    vault.join(row.vault_file_path)
+}
+
+fn edit_memory(pool: &DbPool, memory_id: &str, content: &str) {
+    pool.get()
+        .unwrap()
+        .execute(
+            "UPDATE persona_memories SET content = ?1, updated_at = datetime('now') WHERE id = ?2",
+            rusqlite::params![content, memory_id],
+        )
+        .unwrap();
+}
+
+/// Sync-log rows for one entity with one `details` text.
+fn log_rows(pool: &DbPool, entity_id: &str, details: &str) -> usize {
+    sync_repo::list_sync_log(pool, 10_000)
+        .unwrap()
+        .into_iter()
+        .filter(|e| {
+            e.entity_id.as_deref() == Some(entity_id) && e.details.as_deref() == Some(details)
+        })
+        .count()
+}
+
+/// F3: a note the operator deleted in Obsidian is not re-created by the next
+/// push after the memory changes (a missing file used to read as "app
+/// changed, safe to create").
+#[test]
+fn a_vault_deleted_note_is_not_recreated_by_push() {
+    let pool = init_test_db().unwrap();
+    let vault = temp_vault();
+    set_memory_only_vault(&pool, &vault);
+    let memory_id = seed_memory(&pool);
+
+    assert_eq!(push_sync(&pool, None).unwrap().created, 1);
+    let note = note_path(&pool, &vault, &memory_id);
+    assert!(note.exists());
+    std::fs::remove_file(&note).unwrap();
+
+    edit_memory(&pool, &memory_id, "edited after the note was deleted");
+    let res = push_sync(&pool, None).unwrap();
+
+    assert!(!note.exists(), "the deleted note was re-created");
+    assert_eq!((res.created, res.updated), (0, 0));
+    assert!(res.skipped >= 1, "{res:?}");
+    assert_eq!(
+        ledger_row(&pool, &memory_id).unwrap().sync_direction,
+        VAULT_DELETED
+    );
+
+    // A further push stays quiet: still skipped, still not re-created.
+    let res = push_sync(&pool, None).unwrap();
+    assert!(!note.exists());
+    assert!(res.errors.is_empty(), "{:?}", res.errors);
+
+    let _ = std::fs::remove_dir_all(&vault);
+}
+
+/// F3: two pulls over a vault-deleted note add one log row, not one per pull;
+/// putting the note back clears the tombstone.
+#[test]
+fn a_vault_deleted_note_is_logged_once_and_a_restore_clears_it() {
+    let pool = init_test_db().unwrap();
+    let vault = temp_vault();
+    set_memory_only_vault(&pool, &vault);
+    let memory_id = seed_memory(&pool);
+    push_sync(&pool, None).unwrap();
+    let note = note_path(&pool, &vault, &memory_id);
+    let saved = std::fs::read(&note).unwrap();
+    std::fs::remove_file(&note).unwrap();
+
+    pull_sync(&pool).unwrap();
+    pull_sync(&pool).unwrap();
+    assert_eq!(log_rows(&pool, &memory_id, "File removed from vault"), 1);
+    assert_eq!(
+        ledger_row(&pool, &memory_id).unwrap().sync_direction,
+        VAULT_DELETED
+    );
+    // The app memory itself is untouched by the vault delete.
+    assert!(mem_repo::get_by_id(&pool, &memory_id).is_ok());
+
+    // The operator puts the note back.
+    std::fs::write(&note, saved).unwrap();
+    let res = pull_sync(&pool).unwrap();
+    assert!(res.errors.is_empty(), "{:?}", res.errors);
+    assert_ne!(
+        ledger_row(&pool, &memory_id).unwrap().sync_direction,
+        VAULT_DELETED
+    );
+
+    let _ = std::fs::remove_dir_all(&vault);
+}
+
+/// F3: a memory deleted in the app keeps its vault note (no agent-side delete
+/// of vault content), its ledger row stops being compared, and the note is
+/// not re-imported as a new memory.
+#[test]
+fn an_app_deleted_memory_leaves_its_note_and_is_not_reimported() {
+    let pool = init_test_db().unwrap();
+    let vault = temp_vault();
+    set_memory_only_vault(&pool, &vault);
+    let memory_id = seed_memory(&pool);
+    push_sync(&pool, None).unwrap();
+    let note = note_path(&pool, &vault, &memory_id);
+    let bytes = std::fs::read(&note).unwrap();
+
+    pool.get()
+        .unwrap()
+        .execute(
+            "DELETE FROM persona_memories WHERE id = ?1",
+            rusqlite::params![memory_id],
+        )
+        .unwrap();
+
+    let res = pull_sync(&pool).unwrap();
+    pull_sync(&pool).unwrap();
+
+    assert!(res.errors.is_empty(), "{:?}", res.errors);
+    assert_eq!(res.created, 0, "the deleted memory was re-imported");
+    assert_eq!(
+        std::fs::read(&note).unwrap(),
+        bytes,
+        "the vault note changed"
+    );
+    assert_eq!(
+        ledger_row(&pool, &memory_id).unwrap().sync_direction,
+        APP_DELETED
+    );
+    let remaining = mem_repo::get_by_persona(&pool, "p-ledger", Some(100)).unwrap();
+    assert!(remaining.is_empty(), "re-imported: {remaining:?}");
+    assert_eq!(
+        log_rows(
+            &pool,
+            &memory_id,
+            "Memory deleted in the app; vault note left in place"
+        ),
+        1
+    );
+
+    let _ = std::fs::remove_dir_all(&vault);
+}
+
+/// F3: the sync log is bounded; pruning keeps the newest rows.
+#[test]
+fn the_sync_log_is_pruned_to_the_newest_rows() {
+    let pool = init_test_db().unwrap();
+    for i in 0..5 {
+        sync_repo::insert_sync_log(
+            &pool,
+            &crate::db::models::SyncLogEntry {
+                id: format!("log-{i}"),
+                sync_type: "pull".into(),
+                entity_type: "memory".into(),
+                entity_id: None,
+                vault_file_path: None,
+                action: "skipped".into(),
+                details: None,
+                created_at: format!("2026-01-0{}T00:00:00+00:00", i + 1),
+            },
+        )
+        .unwrap();
+    }
+    assert_eq!(sync_repo::prune_sync_log(&pool, 3).unwrap(), 2);
+    let ids: Vec<String> = sync_repo::list_sync_log(&pool, 100)
+        .unwrap()
+        .into_iter()
+        .map(|e| e.id)
+        .collect();
+    assert_eq!(ids, vec!["log-4", "log-3", "log-2"]);
 }
