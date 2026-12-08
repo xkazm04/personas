@@ -499,12 +499,12 @@ struct Finding {
 /// How much of the tool's stderr an error scan keeps.
 const STDERR_EXCERPT_BYTES: usize = 1024;
 
+/// Human-readable excerpt for an error message. A cut says so in words, with
+/// the full size, so a reader never mistakes the excerpt for the whole text.
 fn excerpt(s: &str, max_bytes: usize) -> String {
     if s.len() > max_bytes {
-        format!(
-            "{}…",
-            crate::utils::text::truncate_on_char_boundary(s, max_bytes)
-        )
+        let head = crate::utils::text::truncate_on_char_boundary(s, max_bytes);
+        format!("{head} [first {} of {} bytes]", head.len(), s.len())
     } else {
         s.to_string()
     }
@@ -937,6 +937,12 @@ mod tests {
         assert_eq!(read(StaticScanTool::Fallow, out, Some(1)), Ok(1));
         // ...but zero findings from a failed run is not a clean bill of health.
         assert!(read(StaticScanTool::Fallow, r#"{"findings":[]}"#, Some(2)).is_err());
+    }
+
+    #[test]
+    fn an_excerpt_says_when_it_was_cut() {
+        assert_eq!(excerpt("short", 10), "short");
+        assert_eq!(excerpt("abcdefghij", 4), "abcd [first 4 of 10 bytes]");
     }
 
     #[test]
