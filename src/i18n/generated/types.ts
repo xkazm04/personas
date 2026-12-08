@@ -15733,6 +15733,7 @@ export type Translations = {
     light_themes: string;
     approve_failed: string;
     execution_ended: string;
+    approve_no_manifest: string;
   };
   system_health: {
     install_all: string;

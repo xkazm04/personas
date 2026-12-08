@@ -15726,7 +15726,8 @@
     "dark_themes": "Dark Themes",
     "light_themes": "Light Themes",
     "approve_failed": "Could not approve {name}. You can approve it later from Connectors.",
-    "execution_ended": "Execution {status}"
+    "execution_ended": "Execution {status}",
+    "approve_no_manifest": "No connector for this app yet, so nothing was approved."
   },
   "system_health": {
     "install_all": "Install All Dependencies",
