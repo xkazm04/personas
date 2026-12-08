@@ -9,6 +9,9 @@ const shipped = (id: string, order: number, cut: string, days: number) => milest
   shippedAt: new Date(Date.parse(`${cut}T00:00:00Z`) + days * 86_400_000).toISOString(),
 });
 
+/** A clock just after the active cut, so its forecast day is still ahead. */
+const BEFORE = new Date('2026-02-11T12:00:00Z');
+
 describe('buildCoverRoadmap', () => {
   it('orders pips by order_index and names the next milestone', () => {
     const vm = buildCoverRoadmap([
@@ -26,9 +29,19 @@ describe('buildCoverRoadmap', () => {
       shipped('a', 0, '2026-01-01', 10),
       shipped('b', 1, '2026-01-20', 20),
       milestone({ id: 'c', name: 'v3', orderIndex: 2, status: 'active', cutAt: '2026-02-10T00:00:00Z' }),
-    ]);
+    ], BEFORE);
     // median of [10, 20] = 15 days from the cut
-    expect(vm.forecast).toEqual({ date: '2026-02-25', late: false });
+    expect(vm.forecast).toEqual({ date: '2026-02-25', late: false, overdue: false, overdueDays: 0 });
+  });
+
+  it('says a forecast day already gone by is overdue, by how many days', () => {
+    const vm = buildCoverRoadmap([
+      shipped('a', 0, '2026-01-01', 10),
+      shipped('b', 1, '2026-01-20', 10),
+      milestone({ id: 'c', name: 'v3', orderIndex: 2, status: 'active', cutAt: '2026-02-10T00:00:00Z' }),
+    ], new Date('2026-03-12T09:00:00Z'));
+    // cut 30 days ago, median 10: the projected 2026-02-20 is 20 days behind.
+    expect(vm.forecast).toMatchObject({ date: '2026-02-20', overdue: true, overdueDays: 20 });
   });
 
   it('shows no forecast below the evidence bar', () => {
@@ -44,8 +57,8 @@ describe('buildCoverRoadmap', () => {
       shipped('a', 0, '2026-01-01', 30),
       shipped('b', 1, '2026-01-20', 30),
       milestone({ id: 'c', name: 'v3', orderIndex: 2, status: 'active', cutAt: '2026-02-10T00:00:00Z', targetDate: '2026-03-01' }),
-    ]);
-    expect(vm.forecast).toEqual({ date: '2026-03-12', late: true });
+    ], BEFORE);
+    expect(vm.forecast).toEqual({ date: '2026-03-12', late: true, overdue: false, overdueDays: 0 });
   });
 
   it('has no forecast when every milestone is shipped', () => {

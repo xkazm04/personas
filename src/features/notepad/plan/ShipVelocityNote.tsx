@@ -35,7 +35,15 @@ export function ShipVelocityNote({ rows, vm }: {
       <span className="num">
         {tx(t.ship.velocity_typical, { days: velocity.medianDays, count: velocity.sampleSize })}
       </span>
-      {forecast && (
+      {forecast?.overdue && (
+        <>
+          <span aria-hidden>·</span>
+          <span className="num text-status-warning" data-testid="ship-velocity-overdue">
+            {tx(t.ship.forecast_overdue, { days: forecast.overdueDays })}
+          </span>
+        </>
+      )}
+      {forecast && !forecast.overdue && (
         <>
           <span aria-hidden>·</span>
           <span className="num text-primary" data-testid="ship-velocity-forecast">

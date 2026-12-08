@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { deriveShipVelocity, median, nextUnshipped, observedCycles } from '../shipVelocity';
+import { deriveShipVelocity, median, nextUnshipped, observedCycles, projectShipDay } from '../shipVelocity';
 
 import { milestone } from './shipFixtures';
 
@@ -111,6 +111,32 @@ describe('deriveShipVelocity', () => {
       milestone({ id: 'next', orderIndex: 2, status: 'active', cutAt: '2026-02-10T00:00:00Z', targetDate: '2026-02-20' }),
     ];
     expect(deriveShipVelocity(rows, NOW)?.forecast).toMatchObject({ date: '2026-02-20', late: false });
+  });
+
+  it('calls a forecast day already gone by overdue, and counts the days', () => {
+    // Cut 30 days before NOW, median 10: cut + median is 20 days in the past.
+    const rows = [
+      shipped('a', 0, '2026-01-01', 10),
+      shipped('b', 1, '2026-01-15', 10),
+      milestone({ id: 'next', orderIndex: 2, status: 'active', cutAt: '2026-01-30T00:00:00Z' }),
+    ];
+    expect(deriveShipVelocity(rows, NOW)?.forecast).toMatchObject({
+      basis: 'cut', date: '2026-02-09', overdue: true, overdueDays: 20,
+    });
+  });
+
+  it('is not overdue on the projected day itself, nor ahead of it', () => {
+    const rows = [
+      shipped('a', 0, '2026-01-01', 10),
+      shipped('b', 1, '2026-01-15', 10),
+      milestone({ id: 'next', orderIndex: 2, status: 'active', cutAt: '2026-02-19T00:00:00Z' }),
+    ];
+    // 2026-02-19 + 10 = 2026-03-01, which is NOW's UTC day.
+    expect(deriveShipVelocity(rows, NOW)?.forecast).toMatchObject({ date: '2026-03-01', overdue: false, overdueDays: 0 });
+  });
+
+  it('never calls an uncut milestone overdue: its clock starts today', () => {
+    expect(projectShipDay(null, 0, NOW)).toEqual({ basis: 'today', date: '2026-03-01', overdue: false, overdueDays: 0 });
   });
 
   it('reports the cycle time with no forecast once everything is shipped', () => {
