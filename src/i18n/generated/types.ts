@@ -14013,6 +14013,17 @@ export type Translations = {
     webhooks_load_failed: string;
     webhooks_load_failed_desc: string;
     replay_unavailable_not_kept: string;
+    author_gate: {
+      label: string;
+      help: string;
+      mode_owner: string;
+      mode_listed: string;
+      mode_anyone: string;
+      logins_placeholder: string;
+      listed_empty: string;
+      save: string;
+      not_run: string;
+    };
   };
   remote_approval: {
     title: string;

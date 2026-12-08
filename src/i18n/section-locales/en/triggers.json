@@ -956,5 +956,16 @@
   "live_status_skipped": "Skipped",
   "webhooks_load_failed": "Couldn't load webhook triggers",
   "webhooks_load_failed_desc": "The list could not be read, so an empty one here would be misleading. Your triggers are not gone - try again.",
-  "replay_unavailable_not_kept": "This request was not accepted, so its body was not kept. It cannot be replayed or copied."
+  "replay_unavailable_not_kept": "This request was not accepted, so its body was not kept. It cannot be replayed or copied.",
+  "author_gate": {
+    "label": "Who can wake it",
+    "help": "A signed GitHub or GitLab delivery runs this agent only if its author is allowed here. Deliveries that name no author are not affected.",
+    "mode_owner": "Owner only",
+    "mode_listed": "Listed people",
+    "mode_anyone": "Anyone",
+    "logins_placeholder": "GitHub or GitLab logins, comma-separated",
+    "listed_empty": "Nobody can wake it: add at least one login, or choose Owner only.",
+    "save": "Save",
+    "not_run": "not run"
+  }
 }
