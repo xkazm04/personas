@@ -1331,7 +1331,9 @@ export interface EventPayloadMap {
   // means the backend could not measure her, NOT that she is idle, and the
   // client re-reads rather than being handed a zero.
   [EventName.CURATOR_PULSE]: CuratorPulsePayload;
-  [EventName.STANDARDS_SCAN_STATUS]: { project_id?: string; status?: string };
+  // `standards_scan.rs` emits `error` (the message) on a failed or panicked
+  // scan, and `count` (rules written) on a completed one.
+  [EventName.STANDARDS_SCAN_STATUS]: { project_id?: string; status?: string; error?: string | null; count?: number };
   [EventName.RADIO_STATE]: RadioState;
   [EventName.KB_EXTRACTION_PROGRESS]: KbExtractionProgress;
   [EventName.COMPANION_APPROVALS]: import('@/api/companion').CreatedApproval[];

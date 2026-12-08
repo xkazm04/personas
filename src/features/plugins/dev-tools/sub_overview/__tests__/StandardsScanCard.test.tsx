@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import type { DevStandard } from '@/lib/bindings/DevStandard';
 
 // A `missing` rule carries a recommendation — an actionable defect. The card
@@ -27,8 +27,39 @@ vi.mock('@/stores/systemStore', () => ({
     selector({ standards, fetchStandards, runStandardsScan, setPendingTaskFocusId, setDevToolsTab }),
 }));
 
-vi.mock('@/hooks/useTauriEvent', () => ({ useTypedTauriEvent: () => undefined }));
+// The status listener is captured so a test can play the backend's event.
+const statusListener = vi.hoisted(() => ({ current: null as null | ((p: unknown) => void) }));
+vi.mock('@/hooks/useTauriEvent', () => ({
+  useTypedTauriEvent: (_name: string, handler: (p: unknown) => void) => { statusListener.current = handler; },
+}));
 
+// `standards_scan_failed` / `standards_scan_failed_previous` are reported to the
+// Director and not yet in en.json; the fixture carries their English.
+vi.mock('@/i18n/useTranslation', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/i18n/useTranslation')>();
+  return {
+    ...actual,
+    useTranslation: () => {
+      const real = actual.useTranslation();
+      return {
+        ...real,
+        t: {
+          ...real.t,
+          plugins: {
+            ...real.t.plugins,
+            dev_projects: {
+              ...real.t.plugins.dev_projects,
+              standards_scan_failed: 'The scan failed: {reason}',
+              standards_scan_failed_previous: 'The results below are from the previous scan.',
+            },
+          },
+        },
+      };
+    },
+  };
+});
+
+import { resolveError } from '@/lib/errors/errorRegistry';
 import { StandardsScanCard } from '../StandardsScanCard';
 
 function standard(over: Partial<DevStandard>): DevStandard {
@@ -95,6 +126,43 @@ describe('StandardsScanCard scan start', () => {
 
     await waitFor(() => expect(toastCatchSpy).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(screen.getByRole('button', { name: /scan/i })).not.toBeDisabled());
+  });
+
+  it('a scan that fails says so beside the kept previous rows', () => {
+    render(<StandardsScanCard projectId="p1" />);
+    act(() => { statusListener.current?.({ project_id: 'p1', status: 'error', error: 'boom' }); });
+
+    const line = screen.getByTestId('standards-scan-failed');
+    expect(line.textContent).toContain(`The scan failed: ${resolveError('boom').message}`);
+    expect(line.textContent).toContain('from the previous scan');
+    // The previous rows are still drawn.
+    expect(screen.getByText('Lint config present')).toBeInTheDocument();
+  });
+
+  it('a first scan that fails does not read as "no scan yet"', () => {
+    standards = [];
+    render(<StandardsScanCard projectId="p1" />);
+    const emptyText = screen.getByText(/./, { selector: 'p' }).textContent;
+    act(() => { statusListener.current?.({ project_id: 'p1', status: 'error', error: 'boom' }); });
+
+    expect(screen.getByTestId('standards-scan-failed')).toBeInTheDocument();
+    expect(screen.queryByText(emptyText!)).toBeNull();
+    expect(screen.getByTestId('standards-scan-failed').textContent).not.toContain('previous scan');
+  });
+
+  it('the failure line clears when the next scan starts and when one completes', async () => {
+    runStandardsScanApi.mockResolvedValue({ scan_id: 's2' });
+    render(<StandardsScanCard projectId="p1" />);
+    act(() => { statusListener.current?.({ project_id: 'p1', status: 'error', error: 'boom' }); });
+    expect(screen.getByTestId('standards-scan-failed')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /scan/i }));
+    await waitFor(() => expect(screen.queryByTestId('standards-scan-failed')).toBeNull());
+
+    act(() => { statusListener.current?.({ project_id: 'p1', status: 'error', error: 'boom' }); });
+    expect(screen.getByTestId('standards-scan-failed')).toBeInTheDocument();
+    act(() => { statusListener.current?.({ project_id: 'p1', status: 'complete', count: 12 }); });
+    expect(screen.queryByTestId('standards-scan-failed')).toBeNull();
   });
 
   it('a started scan stays busy until its status event arrives', async () => {

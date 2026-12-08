@@ -6,7 +6,8 @@
  * the per-rule compliance findings from `dev_standards`.
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ShieldCheck, ScanSearch, ListPlus } from 'lucide-react';
+import { AlertTriangle, ShieldCheck, ScanSearch, ListPlus } from 'lucide-react';
+import { resolveError } from '@/lib/errors/errorRegistry';
 import { useSystemStore } from '@/stores/systemStore';
 import { useTranslation } from '@/i18n/useTranslation';
 import { AsyncButton, Button } from '@/features/shared/components/buttons';
@@ -24,7 +25,7 @@ const STATUS_VARIANT: Record<string, 'success' | 'warning' | 'error' | 'neutral'
 const STATUS_WEIGHT: Record<string, number> = { present: 1, partial: 0.5, missing: 0 };
 
 export function StandardsScanCard({ projectId }: { projectId: string }) {
-  const { t } = useTranslation();
+  const { t, tx } = useTranslation();
   const dp = t.plugins.dev_projects;
   const standards = useSystemStore((s) => s.standards);
   const fetchStandards = useSystemStore((s) => s.fetchStandards);
@@ -51,11 +52,19 @@ export function StandardsScanCard({ projectId }: { projectId: string }) {
 
   useEffect(() => { void fetchStandards(projectId); }, [projectId, fetchStandards]);
 
+  // A failed scan used to read exactly like a finished one: the spinner
+  // stopped and the PREVIOUS rows and percentage repainted (the backend keeps
+  // the old verdict on failure) with nothing saying the scan failed. The raw
+  // backend message is held here (session-local) and resolved at render.
+  const [scanFailure, setScanFailure] = useState<{ raw: string } | null>(null);
+  useEffect(() => { setScanFailure(null); }, [projectId]);
+
   // Stop the spinner + refresh findings when the scan reports done.
-  const onScanStatus = useCallback((payload: { project_id?: string; status?: string }) => {
+  const onScanStatus = useCallback((payload: { project_id?: string; status?: string; error?: string | null }) => {
     if (payload?.project_id !== projectId) return;
     if (payload.status === 'complete' || payload.status === 'error') {
       setScanning(false);
+      setScanFailure(payload.status === 'error' ? { raw: payload.error ?? '' } : null);
       void fetchStandards(projectId);
     }
   }, [projectId, fetchStandards]);
@@ -66,6 +75,7 @@ export function StandardsScanCard({ projectId }: { projectId: string }) {
   // started scan and sat on "Scanning..." with the button disabled until the
   // tab remounted, waiting for a status event that would never come.
   const handleScan = async () => {
+    setScanFailure(null);
     setScanning(true);
     try {
       await runStandardsScan(projectId);
@@ -104,10 +114,23 @@ export function StandardsScanCard({ projectId }: { projectId: string }) {
         </Button>
       </div>
 
+      {scanFailure && (
+        <div role="alert" className="flex items-start gap-2 px-4 py-2.5 border-b border-hair" data-testid="standards-scan-failed">
+          <AlertTriangle className="w-3.5 h-3.5 text-status-error flex-shrink-0 mt-0.5" />
+          <span className="typo-caption text-foreground">
+            {tx(dp.standards_scan_failed, { reason: resolveError(scanFailure.raw).message })}
+            {standards.length > 0 && <> {dp.standards_scan_failed_previous}</>}
+          </span>
+        </div>
+      )}
+
       {standards.length === 0 ? (
-        <p className="px-4 py-4 typo-caption text-foreground text-center">
-          {scanning ? dp.standards_scan_running : dp.standards_scan_empty}
-        </p>
+        // With a failure line above, "no scan yet" alone would be false: a scan ran and failed.
+        !scanFailure && (
+          <p className="px-4 py-4 typo-caption text-foreground text-center">
+            {scanning ? dp.standards_scan_running : dp.standards_scan_empty}
+          </p>
+        )
       ) : (
         <ul className="divide-y divide-hair max-h-72 overflow-y-auto">
           {standards.map((s) => (
