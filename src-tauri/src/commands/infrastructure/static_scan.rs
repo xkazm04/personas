@@ -124,9 +124,43 @@ pub async fn dev_tools_run_static_scan(
         Some(String::from_utf8_lossy(&output.stderr).to_string())
     };
 
-    let findings = parse_tool_output(config.tool, &stdout)?;
-
     let scan_type = format!("static:{}", tool_slug(config.tool));
+
+    // A tool that did not run, crashed, or printed something other than its
+    // JSON report has inspected nothing: record an `error` scan carrying the
+    // reason and the stderr excerpt, and fail the command so the card shows its
+    // failed state instead of "complete, 0 ideas".
+    let findings = match read_findings(config.tool, &stdout, output.status.code())? {
+        Ok(findings) => findings,
+        Err(reason) => {
+            let detail = match stderr_str.as_deref().map(str::trim) {
+                Some(err) if !err.is_empty() => format!(
+                    "{} result could not be read: {reason}. stderr: {}",
+                    tool_slug(config.tool),
+                    excerpt(err, STDERR_EXCERPT_BYTES)
+                ),
+                _ => format!(
+                    "{} result could not be read: {reason}",
+                    tool_slug(config.tool)
+                ),
+            };
+            // Born terminal: even if the detail write below fails, the row
+            // never sits in 'running'.
+            let scan = repo::create_scan(&state.db, Some(&project_id), &scan_type, Some("error"))?;
+            let _ = repo::update_scan(
+                &state.db,
+                &scan.id,
+                Some("error"),
+                Some(0),
+                None,
+                None,
+                None,
+                Some(Some(detail.as_str())),
+            );
+            return Err(AppError::External(detail));
+        }
+    };
+
     let scan = repo::create_scan(&state.db, Some(&project_id), &scan_type, Some("running"))?;
 
     // Insert findings one at a time, mirroring `idea_scanner`'s log-and-continue
@@ -462,6 +496,64 @@ struct Finding {
     risk: Option<i32>,
 }
 
+/// How much of the tool's stderr an error scan keeps.
+const STDERR_EXCERPT_BYTES: usize = 1024;
+
+fn excerpt(s: &str, max_bytes: usize) -> String {
+    if s.len() > max_bytes {
+        format!(
+            "{}…",
+            crate::utils::text::truncate_on_char_boundary(s, max_bytes)
+        )
+    } else {
+        s.to_string()
+    }
+}
+
+/// Read the tool's findings, or say why there is no readable result.
+///
+/// Outer `Err`: the tool has no parser (a configuration error, as before).
+/// Inner `Err(reason)`: the run produced nothing this lane can read, so the
+/// scan inspected nothing and must not read as clean:
+/// - stdout is empty or is not JSON (the tool is missing, crashed under
+///   `npx`, or died on a config error and printed a message instead);
+/// - the tool exited non-zero (or was killed) AND reported zero findings.
+///
+/// A non-zero exit WITH findings is a successful scan: linters exit non-zero
+/// precisely when they find something. Valid JSON with zero findings and exit
+/// 0 is a genuinely clean result.
+fn read_findings(
+    tool: StaticScanTool,
+    stdout: &str,
+    exit_code: Option<i32>,
+) -> Result<Result<Vec<Finding>, String>, AppError> {
+    let trimmed = stdout.trim();
+    let exit = match exit_code {
+        Some(code) => format!("exit code {code}"),
+        None => "no exit code (killed)".to_string(),
+    };
+    if trimmed.is_empty() {
+        // Validate the parser exists first, so a Knip/Jscpd config still
+        // reports "not yet implemented" rather than an empty-output error.
+        parse_tool_output(tool, "")?;
+        return Ok(Err(format!("the tool printed nothing ({exit})")));
+    }
+    if serde_json::from_str::<Value>(trimmed).is_err() {
+        parse_tool_output(tool, "")?;
+        return Ok(Err(format!(
+            "the tool's output is not JSON ({exit}): {}",
+            excerpt(trimmed, 200)
+        )));
+    }
+    let findings = parse_tool_output(tool, stdout)?;
+    if findings.is_empty() && exit_code != Some(0) {
+        return Ok(Err(format!(
+            "the tool reported no findings but did not succeed ({exit})"
+        )));
+    }
+    Ok(Ok(findings))
+}
+
 fn parse_tool_output(tool: StaticScanTool, stdout: &str) -> Result<Vec<Finding>, AppError> {
     match tool {
         StaticScanTool::Fallow => Ok(parse_fallow(stdout)),
@@ -557,9 +649,10 @@ fn parse_impeccable(stdout: &str) -> Vec<Finding> {
 /// Permissive parser for Fallow's JSON output. Looks at multiple known shapes:
 /// top-level `findings`/`issues`/`results` arrays, per-command keys
 /// (`dead_code`, `duplications`, `boundary_violations`), and bare arrays.
-/// Unknown shapes safely yield zero findings rather than failing, so a tool
-/// schema change doesn't break the runner — the user gets an empty result and
-/// can inspect `raw_output_excerpt` to diagnose.
+/// Unknown JSON shapes yield zero findings rather than failing, so a tool
+/// schema change doesn't break the runner. Output that is not JSON at all, or
+/// zero findings from a failed run, never reaches here as "clean": the runner
+/// (`read_findings`) turns it into an error scan first.
 fn parse_fallow(stdout: &str) -> Vec<Finding> {
     let value: Value = serde_json::from_str(stdout.trim()).unwrap_or(Value::Null);
     let mut out: Vec<Finding> = Vec::new();
@@ -792,6 +885,64 @@ mod tests {
         assert_eq!(parse_fallow("").len(), 0);
         assert_eq!(parse_fallow("{}").len(), 0);
         assert_eq!(parse_fallow(r#"{"unknown_shape":[1,2,3]}"#).len(), 0);
+    }
+
+    fn read(tool: StaticScanTool, stdout: &str, code: Option<i32>) -> Result<usize, String> {
+        read_findings(tool, stdout, code)
+            .expect("tool has a parser")
+            .map(|f| f.len())
+    }
+
+    #[test]
+    fn a_crashed_tool_with_empty_stdout_is_an_error_not_a_clean_scan() {
+        for tool in [StaticScanTool::Fallow, StaticScanTool::Impeccable] {
+            let err = read(tool, "", Some(1)).expect_err("empty stdout + exit 1");
+            assert!(
+                err.contains("printed nothing") && err.contains("exit code 1"),
+                "{err}"
+            );
+            assert!(read(tool, "  \n", None).is_err(), "killed with no output");
+        }
+    }
+
+    #[test]
+    fn non_json_stdout_is_an_error_even_on_exit_zero() {
+        for tool in [StaticScanTool::Fallow, StaticScanTool::Impeccable] {
+            let err = read(
+                tool,
+                "npm ERR! could not determine executable to run",
+                Some(0),
+            )
+            .expect_err("non-JSON");
+            assert!(
+                err.contains("not JSON") && err.contains("npm ERR!"),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn valid_json_with_zero_findings_and_exit_zero_stays_clean() {
+        assert_eq!(
+            read(StaticScanTool::Fallow, r#"{"findings":[]}"#, Some(0)),
+            Ok(0)
+        );
+        assert_eq!(read(StaticScanTool::Impeccable, "[]", Some(0)), Ok(0));
+    }
+
+    /// Linters exit non-zero when they find something: that is a result.
+    #[test]
+    fn a_nonzero_exit_with_findings_is_a_successful_scan() {
+        let out = r#"{"findings":[{"title":"Dead export","file":"src/a.ts","line":3}]}"#;
+        assert_eq!(read(StaticScanTool::Fallow, out, Some(1)), Ok(1));
+        // ...but zero findings from a failed run is not a clean bill of health.
+        assert!(read(StaticScanTool::Fallow, r#"{"findings":[]}"#, Some(2)).is_err());
+    }
+
+    #[test]
+    fn a_tool_without_a_parser_still_reports_the_config_error() {
+        assert!(read_findings(StaticScanTool::Knip, "", Some(1)).is_err());
+        assert!(read_findings(StaticScanTool::Knip, "[]", Some(0)).is_err());
     }
 
     #[test]
