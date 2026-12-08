@@ -547,6 +547,28 @@ fn log_sync(
     let _ = sync_repo::insert_sync_log(pool, &entry);
 }
 
+/// Record the ledger row for a vault write that has already landed, and say
+/// so when it cannot be recorded. Returns false on failure; the caller must
+/// then NOT count the entity as synced.
+///
+/// Every sync path used to throw this `Result` away. A failed ledger write
+/// (locked database, full disk) left the note on disk, counted it as synced,
+/// and kept the OLD hash as the base; the next push then read the app's own
+/// write as "the user edited this in Obsidian" and skipped the entity as a
+/// vault conflict on every later run, with nothing to say why.
+fn record_sync_state(pool: &crate::db::DbPool, ss: &SyncState, errors: &mut Vec<String>) -> bool {
+    match sync_repo::upsert_sync_state(pool, ss) {
+        Ok(()) => true,
+        Err(e) => {
+            errors.push(format!(
+                "{} {}: {} was written but the sync ledger could not be updated ({e})",
+                ss.entity_type, ss.entity_id, ss.vault_file_path
+            ));
+            false
+        }
+    }
+}
+
 /// Build an injective vault filename for a synced entity. `sanitize_filename` is
 /// many-to-one (collapses many distinct chars to `-`, truncates at 100), so
 /// keying the on-disk note by title alone let two entities that sanitize to the
@@ -575,7 +597,15 @@ pub fn obsidian_brain_push_sync(
     persona_ids: Option<Vec<String>>,
 ) -> Result<PushSyncResult, AppError> {
     require_auth_sync(&state)?;
-    let config = get_config_or_err(&state.db)?;
+    push_sync(&state.db, persona_ids)
+}
+
+/// The body of [`obsidian_brain_push_sync`], over a pool so it is testable.
+pub(crate) fn push_sync(
+    pool: &crate::db::DbPool,
+    persona_ids: Option<Vec<String>>,
+) -> Result<PushSyncResult, AppError> {
+    let config = get_config_or_err(pool)?;
     let vault_base = Path::new(&config.vault_path);
 
     if !vault_base.exists() {
@@ -588,7 +618,7 @@ pub fn obsidian_brain_push_sync(
     let personas = if let Some(ids) = &persona_ids {
         let mut list = Vec::new();
         for id in ids {
-            match persona_repo::get_by_id(&state.db, id) {
+            match persona_repo::get_by_id(pool, id) {
                 Ok(p) => list.push(p),
                 Err(e) => {
                     result
@@ -599,13 +629,13 @@ pub fn obsidian_brain_push_sync(
         }
         list
     } else {
-        persona_repo::get_all(&state.db)?
+        persona_repo::get_all(pool)?
     };
 
     // Push memories for each persona
     if config.sync_memories {
         for persona in &personas {
-            let memories = mem_repo::get_by_persona(&state.db, &persona.id, Some(10000))?;
+            let memories = mem_repo::get_by_persona(pool, &persona.id, Some(10000))?;
             let persona_dir = vault_base
                 .join(&config.folder_mapping.personas_folder)
                 .join(sanitize_filename(&persona.name))
@@ -618,7 +648,7 @@ pub fn obsidian_brain_push_sync(
                 let new_hash = compute_content_hash(&md_content);
 
                 // Check if we need to write
-                let existing = sync_repo::get_sync_state(&state.db, "memory", &memory.id)?;
+                let existing = sync_repo::get_sync_state(pool, "memory", &memory.id)?;
                 let is_update = existing.is_some();
                 if let Some(ref es) = existing {
                     if es.content_hash == new_hash {
@@ -675,7 +705,7 @@ pub fn obsidian_brain_push_sync(
                             // this guard fixes); they can resolve via pull.
                             result.skipped += 1;
                             log_sync(
-                                &state.db,
+                                pool,
                                 "push",
                                 "memory",
                                 Some(&memory.id),
@@ -710,12 +740,14 @@ pub fn obsidian_brain_push_sync(
                     sync_direction: "push".into(),
                     synced_at: Utc::now().to_rfc3339(),
                 };
-                let _ = sync_repo::upsert_sync_state(&state.db, &sync_state);
+                if !record_sync_state(pool, &sync_state, &mut result.errors) {
+                    continue;
+                }
 
                 if is_update {
                     result.updated += 1;
                     log_sync(
-                        &state.db,
+                        pool,
                         "push",
                         "memory",
                         Some(&memory.id),
@@ -726,7 +758,7 @@ pub fn obsidian_brain_push_sync(
                 } else {
                     result.created += 1;
                     log_sync(
-                        &state.db,
+                        pool,
                         "push",
                         "memory",
                         Some(&memory.id),
@@ -755,7 +787,7 @@ pub fn obsidian_brain_push_sync(
             let md_content = persona_to_markdown(persona);
             let new_hash = compute_content_hash(&md_content);
 
-            let existing = sync_repo::get_sync_state(&state.db, "persona", &persona.id)?;
+            let existing = sync_repo::get_sync_state(pool, "persona", &persona.id)?;
             let is_update = existing.is_some();
             if let Some(ref es) = existing {
                 if es.content_hash == new_hash {
@@ -787,7 +819,7 @@ pub fn obsidian_brain_push_sync(
                         // than overwrite the user's direct edit.
                         result.skipped += 1;
                         log_sync(
-                            &state.db,
+                            pool,
                             "push",
                             "persona",
                             Some(&persona.id),
@@ -817,7 +849,9 @@ pub fn obsidian_brain_push_sync(
                 sync_direction: "push".into(),
                 synced_at: Utc::now().to_rfc3339(),
             };
-            let _ = sync_repo::upsert_sync_state(&state.db, &sync_state);
+            if !record_sync_state(pool, &sync_state, &mut result.errors) {
+                continue;
+            }
 
             if is_update {
                 result.updated += 1;
@@ -825,7 +859,7 @@ pub fn obsidian_brain_push_sync(
                 result.created += 1;
             }
             log_sync(
-                &state.db,
+                pool,
                 "push",
                 "persona",
                 Some(&persona.id),
@@ -838,7 +872,7 @@ pub fn obsidian_brain_push_sync(
 
     // Push connectors
     if config.sync_connectors {
-        let connectors = connector_repo::get_all(&state.db)?;
+        let connectors = connector_repo::get_all(pool)?;
         let conn_dir = vault_base.join(&config.folder_mapping.connectors_folder);
         let _ = std::fs::create_dir_all(&conn_dir);
 
@@ -854,7 +888,7 @@ pub fn obsidian_brain_push_sync(
             let md_content = connector_to_markdown(connector);
             let new_hash = compute_content_hash(&md_content);
 
-            let existing = sync_repo::get_sync_state(&state.db, "connector", &connector.id)?;
+            let existing = sync_repo::get_sync_state(pool, "connector", &connector.id)?;
             let is_update = existing.is_some();
             if let Some(ref es) = existing {
                 if es.content_hash == new_hash {
@@ -881,7 +915,7 @@ pub fn obsidian_brain_push_sync(
                         // than overwrite the user's direct edit.
                         result.skipped += 1;
                         log_sync(
-                            &state.db,
+                            pool,
                             "push",
                             "connector",
                             Some(&connector.id),
@@ -913,7 +947,9 @@ pub fn obsidian_brain_push_sync(
                 sync_direction: "push".into(),
                 synced_at: Utc::now().to_rfc3339(),
             };
-            let _ = sync_repo::upsert_sync_state(&state.db, &sync_state);
+            if !record_sync_state(pool, &sync_state, &mut result.errors) {
+                continue;
+            }
 
             if is_update {
                 result.updated += 1;
@@ -969,7 +1005,12 @@ pub fn obsidian_brain_pull_sync(
     state: State<'_, Arc<AppState>>,
 ) -> Result<PullSyncResult, AppError> {
     require_auth_sync(&state)?;
-    let config = get_config_or_err(&state.db)?;
+    pull_sync(&state.db)
+}
+
+/// The body of [`obsidian_brain_pull_sync`], over a pool so it is testable.
+pub(crate) fn pull_sync(pool: &crate::db::DbPool) -> Result<PullSyncResult, AppError> {
+    let config = get_config_or_err(pool)?;
     let vault_base = Path::new(&config.vault_path);
 
     if !vault_base.exists() {
@@ -979,14 +1020,14 @@ pub fn obsidian_brain_pull_sync(
     let mut result = PullSyncResult::default();
 
     // Scan all tracked memory sync states and check for vault-side changes
-    let tracked_memories = sync_repo::get_sync_states_by_type(&state.db, "memory")?;
+    let tracked_memories = sync_repo::get_sync_states_by_type(pool, "memory")?;
 
     for tracked in &tracked_memories {
         let file_path = vault_base.join(&tracked.vault_file_path);
         if !file_path.exists() {
             // File deleted in vault — log but don't delete from app
             log_sync(
-                &state.db,
+                pool,
                 "pull",
                 "memory",
                 Some(&tracked.entity_id),
@@ -1008,13 +1049,13 @@ pub fn obsidian_brain_pull_sync(
         };
 
         // Get current app-side content
-        let memory = match mem_repo::get_by_id(&state.db, &tracked.entity_id) {
+        let memory = match mem_repo::get_by_id(pool, &tracked.entity_id) {
             Ok(m) => m,
             Err(_) => continue, // Memory deleted in app or error
         };
 
         // Look up persona name for markdown regeneration
-        let persona_name = persona_repo::get_by_id(&state.db, &memory.persona_id)
+        let persona_name = persona_repo::get_by_id(pool, &memory.persona_id)
             .map(|p| p.name)
             .unwrap_or_else(|_| "Unknown".into());
 
@@ -1053,7 +1094,9 @@ pub fn obsidian_brain_pull_sync(
                     sync_direction: "push".into(),
                     synced_at: Utc::now().to_rfc3339(),
                 };
-                let _ = sync_repo::upsert_sync_state(&state.db, &ss);
+                if !record_sync_state(pool, &ss, &mut result.errors) {
+                    continue;
+                }
                 result.updated += 1;
             }
             ThreeWayResult::VaultChanged => {
@@ -1082,7 +1125,7 @@ pub fn obsidian_brain_pull_sync(
                     let new_tags = extract_yaml_tags(&yaml);
 
                     // Update memory in DB
-                    let conn = state.db.get()?;
+                    let conn = pool.get()?;
                     let tags_json =
                         serde_json::to_string(&new_tags).unwrap_or_else(|_| "[]".into());
                     let now = Utc::now().to_rfc3339();
@@ -1111,11 +1154,13 @@ pub fn obsidian_brain_pull_sync(
                         sync_direction: "pull".into(),
                         synced_at: Utc::now().to_rfc3339(),
                     };
-                    let _ = sync_repo::upsert_sync_state(&state.db, &ss);
+                    if !record_sync_state(pool, &ss, &mut result.errors) {
+                        continue;
+                    }
 
                     result.updated += 1;
                     log_sync(
-                        &state.db,
+                        pool,
                         "pull",
                         "memory",
                         Some(&memory.id),
@@ -1141,9 +1186,11 @@ pub fn obsidian_brain_pull_sync(
                     sync_direction: "converged".into(),
                     synced_at: Utc::now().to_rfc3339(),
                 };
-                let _ = sync_repo::upsert_sync_state(&state.db, &ss);
+                if !record_sync_state(pool, &ss, &mut result.errors) {
+                    continue;
+                }
                 log_sync(
-                    &state.db,
+                    pool,
                     "pull",
                     "memory",
                     Some(&tracked.entity_id),
@@ -1155,7 +1202,7 @@ pub fn obsidian_brain_pull_sync(
             }
             ThreeWayResult::Conflict(c) => {
                 log_sync(
-                    &state.db,
+                    pool,
                     "pull",
                     "memory",
                     Some(&tracked.entity_id),
@@ -1182,7 +1229,7 @@ pub fn obsidian_brain_pull_sync(
                 if !mem_dir.exists() {
                     continue;
                 }
-                scan_new_vault_memories(&state.db, vault_base, &mem_dir, &mut result)?;
+                scan_new_vault_memories(pool, vault_base, &mem_dir, &mut result)?;
             }
         }
     }
@@ -1339,7 +1386,9 @@ fn try_import_vault_note(
         sync_direction: "pull".into(),
         synced_at: Utc::now().to_rfc3339(),
     };
-    let _ = sync_repo::upsert_sync_state(pool, &ss);
+    if !record_sync_state(pool, &ss, &mut result.errors) {
+        return Ok(());
+    }
 
     result.created += 1;
     log_sync(
@@ -1787,7 +1836,7 @@ pub fn obsidian_brain_push_goals(
 
         match atomic_write(&file_path, content.as_bytes()) {
             Ok(()) => {
-                let _ = sync_repo::upsert_sync_state(
+                let recorded = record_sync_state(
                     &state.db,
                     &SyncState {
                         id: format!("sync-{}", uuid::Uuid::new_v4()),
@@ -1798,7 +1847,11 @@ pub fn obsidian_brain_push_goals(
                         sync_direction: "push".into(),
                         synced_at: chrono::Utc::now().to_rfc3339(),
                     },
+                    &mut errors,
                 );
+                if !recorded {
+                    continue;
+                }
                 if existing.is_some() {
                     updated += 1;
                 } else {
