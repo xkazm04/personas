@@ -166,13 +166,13 @@ fn set_memory_only_vault(pool: &DbPool, vault: &Path) {
 
 /// One persona with one memory; returns the memory id.
 fn seed_memory(pool: &DbPool) -> String {
-    pool.get()
-        .unwrap()
-        .execute_batch(
-            "INSERT INTO personas (id, name, system_prompt, enabled, created_at, updated_at)
-               VALUES ('p-ledger','Ledger','sp',1,datetime('now'),datetime('now'));",
-        )
-        .unwrap();
+    exec(
+        pool,
+        "INSERT INTO personas (id, name, system_prompt, enabled, created_at, updated_at)
+           VALUES ('p-ledger','Ledger','sp',1,datetime('now'),datetime('now'))",
+        [],
+    )
+    .unwrap();
     mem_repo::create(
         pool,
         CreatePersonaMemoryInput {
@@ -204,13 +204,13 @@ fn a_failed_ledger_write_is_reported_not_counted() {
     let memory_id = seed_memory(&pool);
 
     // Force every ledger write to fail, the way a locked or full database would.
-    pool.get()
-        .unwrap()
-        .execute_batch(
-            "CREATE TRIGGER lot_o_fail_ledger BEFORE INSERT ON obsidian_sync_state
-               BEGIN SELECT RAISE(ABORT, 'forced ledger failure'); END;",
-        )
-        .unwrap();
+    exec(
+        &pool,
+        "CREATE TRIGGER lot_o_fail_ledger BEFORE INSERT ON obsidian_sync_state
+           BEGIN SELECT RAISE(ABORT, 'forced ledger failure'); END;",
+        [],
+    )
+    .unwrap();
 
     let res = push_sync(&pool, None).unwrap();
     assert_eq!(
@@ -235,13 +235,22 @@ fn note_path(pool: &DbPool, vault: &Path, memory_id: &str) -> PathBuf {
 }
 
 fn edit_memory(pool: &DbPool, memory_id: &str, content: &str) {
-    pool.get()
-        .unwrap()
-        .execute(
-            "UPDATE persona_memories SET content = ?1, updated_at = datetime('now') WHERE id = ?2",
-            rusqlite::params![content, memory_id],
-        )
-        .unwrap();
+    exec(
+        pool,
+        "UPDATE persona_memories SET content = ?1, updated_at = datetime('now') WHERE id = ?2",
+        rusqlite::params![content, memory_id],
+    )
+    .unwrap();
+}
+
+/// Run one fixture statement on a pooled connection, propagating a failed
+/// checkout instead of panicking on it.
+fn exec(
+    pool: &DbPool,
+    sql: &str,
+    params: impl rusqlite::Params,
+) -> Result<usize, Box<dyn std::error::Error>> {
+    Ok(pool.get()?.execute(sql, params)?)
 }
 
 /// Sync-log rows for one entity with one `details` text.
@@ -337,13 +346,12 @@ fn an_app_deleted_memory_leaves_its_note_and_is_not_reimported() {
     let note = note_path(&pool, &vault, &memory_id);
     let bytes = std::fs::read(&note).unwrap();
 
-    pool.get()
-        .unwrap()
-        .execute(
-            "DELETE FROM persona_memories WHERE id = ?1",
-            rusqlite::params![memory_id],
-        )
-        .unwrap();
+    exec(
+        &pool,
+        "DELETE FROM persona_memories WHERE id = ?1",
+        rusqlite::params![memory_id],
+    )
+    .unwrap();
 
     let res = pull_sync(&pool).unwrap();
     pull_sync(&pool).unwrap();
