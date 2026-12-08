@@ -61,7 +61,7 @@ describe('design probe - checkDesign keeps the state', () => {
       success: false,
       state: 'unreachable',
       message: 'Claude healthcheck request failed: operation timed out',
-      healthcheck_config: CONFIG,
+      healthcheckConfig: CONFIG,
     });
     const { result } = renderHook(() => useCredentialHealth('design-probe-unreachable'));
     await act(async () => { await result.current.checkDesign('svc', { name: 'svc' }, { api_key: 'k' }); });
@@ -79,7 +79,7 @@ describe('design probe - checkDesign keeps the state', () => {
       success: false,
       state: 'unverifiable',
       message: 'Claude skipped automatic healthcheck: no endpoint',
-      healthcheck_config: { skip: true, reason: 'no endpoint' },
+      healthcheckConfig: { skip: true, reason: 'no endpoint' },
     });
     const { result } = renderHook(() => useCredentialHealth('design-probe-skipped'));
     await act(async () => { await result.current.checkDesign('svc', { name: 'svc' }, { api_key: 'k' }); });

@@ -7,4 +7,4 @@ import type { HealthProbeState } from "./HealthProbeState";
  * old meaning (a live probe passed) for back-compat readers, so it is `true`
  * only for `Verified`.
  */
-export type CredentialDesignHealthcheckResult = { success: boolean, state: HealthProbeState, message: string, healthcheck_config: Record<string, unknown> | null, };
+export type CredentialDesignHealthcheckResult = { success: boolean, state: HealthProbeState, message: string, healthcheckConfig: Record<string, unknown> | null, };

@@ -278,6 +278,7 @@ pub async fn test_credential_design_healthcheck(
 /// only for `Verified`.
 #[derive(Debug, Clone, serde::Serialize, ts_rs::TS)]
 #[ts(export)]
+#[serde(rename_all = "camelCase")]
 pub struct CredentialDesignHealthcheckResult {
     pub success: bool,
     pub state: HealthProbeState,
@@ -394,7 +395,7 @@ mod design_probe_tests {
         let v = serde_json::to_value(&r)?;
         assert_eq!(v["state"], "unverifiable");
         assert_eq!(
-            v["healthcheck_config"]["endpoint"],
+            v["healthcheckConfig"]["endpoint"],
             "https://api.example.com/me"
         );
         Ok(())
