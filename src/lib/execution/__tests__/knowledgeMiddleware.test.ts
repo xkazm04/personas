@@ -69,6 +69,31 @@ describe('knowledge injection middleware', () => {
     expect(out.inputData).toBe('[1,2]');
   });
 
+  it('a failure pattern at confidence 0 produces the "Known failure patterns to avoid" lines', async () => {
+    // Failure patterns only ever record failures, so the backend stores them
+    // at confidence 0; the line must not depend on confidence.
+    getKnowledgeInjectionMock.mockResolvedValue([
+      entry({
+        id: 'f1', knowledge_type: 'failure_pattern', pattern_key: 'rate limit',
+        pattern_data: '{"sample_error":"Rate limit exceeded for tool X"}',
+        success_count: 0, failure_count: 3, confidence: 0,
+      }),
+      entry({
+        id: 'f2', knowledge_type: 'failure_pattern', pattern_key: 'timeout <n>',
+        pattern_data: 'not json', success_count: 0, failure_count: 7, confidence: 0,
+      }),
+    ]);
+    const out = await runMiddleware('validate', validatePayload('{"a":1}'), createPipelineTrace('e5'));
+
+    const guidance = String((JSON.parse(out.inputData!) as Record<string, unknown>).knowledge_guidance);
+    const lines = guidance.split('\n');
+    const header = lines.indexOf('Known failure patterns to avoid:');
+    expect(header).toBeGreaterThan(0);
+    // Worst first; a non-JSON pattern_data falls back to the pattern key.
+    expect(lines[header + 1]).toBe('  - timeout <n> (seen 7 times recently)');
+    expect(lines[header + 2]).toBe('  - Rate limit exceeded for tool X (seen 3 times recently)');
+  });
+
   it('does nothing when there is no knowledge', async () => {
     getKnowledgeInjectionMock.mockResolvedValue([]);
     const out = await runMiddleware('validate', validatePayload('{"a":1}'), createPipelineTrace('e4'));

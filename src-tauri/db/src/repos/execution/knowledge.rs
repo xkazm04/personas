@@ -431,7 +431,24 @@ pub fn list_for_persona(
     )
 }
 
-/// Get high-confidence knowledge for injection into execution prompts.
+/// A failure pattern is injected once it has been seen this many times...
+const FAILURE_PATTERN_MIN_OBSERVATIONS: i64 = 3;
+/// ...and only while it is still happening: a pattern not seen for this long
+/// is treated as fixed and stops being repeated to the model.
+const FAILURE_PATTERN_RECENCY_DAYS: i64 = 14;
+/// Failure patterns get their own slot so the success rows cannot crowd them out.
+const FAILURE_PATTERN_INJECTION_LIMIT: i64 = 5;
+
+/// Get knowledge for injection into execution prompts.
+///
+/// Two admission criteria, one per kind of row:
+/// - success-shaped rows (tool sequences, model performance, ...) by
+///   `confidence`, which the upsert maintains as a recency-weighted SUCCESS
+///   RATE;
+/// - `failure_pattern` rows by observation count and recency. Their writer
+///   (`engine::knowledge::extract_failure_pattern`) only ever records a
+///   failure, so their confidence is seeded 0.0 and its EMA stays 0.0 forever:
+///   a `confidence >= 0.5` gate admitted none of them, ever.
 pub fn get_injection_guidance(
     pool: &DbPool,
     persona_id: &str,
@@ -442,23 +459,53 @@ pub fn get_injection_guidance(
         "knowledge_entries::get_injection_guidance",
         {
             let conn = pool.conn("knowledge::get_injection_guidance")?;
+            let use_case = use_case_id.unwrap_or("");
 
             let mut stmt = conn.prepare(
                 "SELECT * FROM execution_knowledge
              WHERE persona_id = ?1
                AND (use_case_id IS NULL OR use_case_id = ?2)
+               AND knowledge_type != 'failure_pattern'
                AND confidence >= 0.5
                AND (success_count + failure_count) >= 3
              ORDER BY confidence DESC
              LIMIT 20",
             )?;
+            let mut out = stmt
+                .query_map(params![persona_id, use_case], row_to_knowledge)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(AppError::Database)?;
 
-            let rows = stmt.query_map(
-                params![persona_id, use_case_id.unwrap_or("")],
-                row_to_knowledge,
+            // `updated_at` is written by the upsert as UTC RFC 3339, so a cutoff
+            // in the same format compares correctly as text.
+            let cutoff = (chrono::Utc::now()
+                - chrono::Duration::days(FAILURE_PATTERN_RECENCY_DAYS))
+            .to_rfc3339();
+            let mut stmt = conn.prepare(
+                "SELECT * FROM execution_knowledge
+             WHERE persona_id = ?1
+               AND (use_case_id IS NULL OR use_case_id = ?2)
+               AND knowledge_type = 'failure_pattern'
+               AND failure_count >= ?3
+               AND updated_at >= ?4
+             ORDER BY failure_count DESC, updated_at DESC
+             LIMIT ?5",
             )?;
-            rows.collect::<Result<Vec<_>, _>>()
-                .map_err(AppError::Database)
+            let failures = stmt
+                .query_map(
+                    params![
+                        persona_id,
+                        use_case,
+                        FAILURE_PATTERN_MIN_OBSERVATIONS,
+                        cutoff,
+                        FAILURE_PATTERN_INJECTION_LIMIT
+                    ],
+                    row_to_knowledge,
+                )?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(AppError::Database)?;
+            out.extend(failures);
+            Ok(out)
         }
     )
 }
@@ -879,5 +926,106 @@ mod tests {
             .expect("recentResults must survive the merge");
         assert_eq!(recent, vec![true, false]);
         assert_eq!(row.last_execution_id.as_deref(), Some("exec-2"));
+    }
+
+    fn record_failure(pool: &DbPool, persona_id: &str, key: &str, exec: &str) {
+        upsert(
+            pool,
+            persona_id,
+            None,
+            "failure_pattern",
+            key,
+            r#"{"sample_error":"Rate limit exceeded for tool X"}"#,
+            false,
+            0.0,
+            10.0,
+            exec,
+        )
+        .unwrap();
+    }
+
+    /// failure-patterns-never-injected: a failure pattern is written with
+    /// confidence 0.0 and its EMA can only stay there, so a confidence gate
+    /// never admitted one. Three failures with one pattern must reach the
+    /// injection query, in their own slot beside the success rows.
+    #[test]
+    fn a_repeated_failure_pattern_is_injected_despite_zero_confidence() {
+        let (pool, persona_id) = setup();
+        for i in 0..3 {
+            record_failure(&pool, &persona_id, "rate limit exceeded", &format!("f-{i}"));
+        }
+        // One sighting is not a pattern yet.
+        record_failure(&pool, &persona_id, "one-off", "f-x");
+        // 20+ strong success rows must not crowd the failure out.
+        for k in 0..22 {
+            for i in 0..3 {
+                upsert(
+                    &pool,
+                    &persona_id,
+                    None,
+                    "tool_sequence",
+                    &format!("seq-{k}"),
+                    "{}",
+                    true,
+                    0.0,
+                    1.0,
+                    &format!("s-{k}-{i}"),
+                )
+                .unwrap();
+            }
+        }
+
+        let stored = list_for_persona(&pool, &persona_id, Some("failure_pattern"), None).unwrap();
+        let repeated = stored
+            .iter()
+            .find(|r| r.pattern_key == "rate limit exceeded")
+            .unwrap();
+        assert_eq!(repeated.failure_count, 3);
+        assert!(
+            repeated.confidence.abs() < f64::EPSILON,
+            "the writer keeps a failure pattern at confidence 0.0"
+        );
+
+        let injected = get_injection_guidance(&pool, &persona_id, None).unwrap();
+        let failures: Vec<&str> = injected
+            .iter()
+            .filter(|e| e.knowledge_type == "failure_pattern")
+            .map(|e| e.pattern_key.as_str())
+            .collect();
+        assert_eq!(failures, vec!["rate limit exceeded"]);
+        assert_eq!(
+            injected
+                .iter()
+                .filter(|e| e.knowledge_type == "tool_sequence")
+                .count(),
+            20,
+            "the success slot keeps its own cap"
+        );
+    }
+
+    /// A pattern not seen inside the recency window is treated as fixed.
+    #[test]
+    fn a_stale_failure_pattern_is_not_injected() {
+        let (pool, persona_id) = setup();
+        for i in 0..4 {
+            record_failure(&pool, &persona_id, "old failure", &format!("f-{i}"));
+        }
+        let stale = (chrono::Utc::now() - chrono::Duration::days(FAILURE_PATTERN_RECENCY_DAYS + 1))
+            .to_rfc3339();
+        pool.conn("test:knowledge-stale")
+            .unwrap()
+            .execute(
+                "UPDATE execution_knowledge SET updated_at = ?1 WHERE pattern_key = 'old failure'",
+                params![stale],
+            )
+            .unwrap();
+
+        let injected = get_injection_guidance(&pool, &persona_id, None).unwrap();
+        assert!(
+            injected
+                .iter()
+                .all(|e| e.knowledge_type != "failure_pattern"),
+            "{injected:?}"
+        );
     }
 }
