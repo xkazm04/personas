@@ -2117,6 +2117,8 @@ mod webhook_replay_tests {
     use crate::db::models::CreatePersonaEventInput;
 
     const MARKER: &str = "[redacted: see encrypted persona_event payload]";
+    /// `process_webhook`'s default event type when the trigger config names none.
+    const WEBHOOK_EVENT_TYPE: &str = "webhook_received";
 
     fn seed_trigger(pool: &crate::db::DbPool) -> Result<(), AppError> {
         let conn = pool.get()?;
@@ -2164,7 +2166,7 @@ mod webhook_replay_tests {
         Ok(event_repo::publish(
             pool,
             CreatePersonaEventInput {
-                event_type: "webhook_received".into(),
+                event_type: WEBHOOK_EVENT_TYPE.into(),
                 source_type: "webhook".into(),
                 source_id: Some("t1".into()),
                 target_persona_id: Some("p1".into()),
@@ -2242,7 +2244,7 @@ mod webhook_replay_tests {
     fn curl_carries_the_body_and_a_secret_signature_and_no_redacted_header() {
         let curl = build_logged_request_curl(
             "POST",
-            "http://127.0.0.1:9420/webhook/t1",
+            &format!("{}/webhook/t1", local_webhook_base_url()),
             Some(
                 r#"{"content-type":"application/json","x-hub-signature-256":"[redacted]","x-github-event":"push"}"#,
             ),
