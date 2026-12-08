@@ -407,6 +407,45 @@ pub fn set_scan(
     })
 }
 
+/// Why a scan that was `running` when the process last stopped is `failed`.
+pub const INTERRUPTED_SCAN_NOTE: &str =
+    "the scan was interrupted: the app stopped while it was running; scan again";
+
+/// Boot reconciliation: move every `running` scan to `failed`.
+///
+/// A scan runs in a spawned task that writes its own terminal state, so a
+/// process that exits mid-scan (quit, crash, rebuild) leaves the row on
+/// `running` for ever, and `browser_scan_site` refuses a rescan of a row in
+/// that state. Call ONCE at boot, before anything can start a scan: called
+/// while the app is up it would fail a live scan.
+///
+/// The tier and any report the row carries are left alone (a rescan keeps
+/// the previous report while it runs, so it is still the best answer there
+/// is). A row with no report gets one that only says why it failed, so the
+/// reason is reachable from the row like any other failed scan's. Returns
+/// how many rows moved.
+pub fn fail_interrupted_scans(pool: &DbPool) -> Result<usize, AppError> {
+    let note = serde_json::to_string(&BrowserSiteScan {
+        notes: INTERRUPTED_SCAN_NOTE.to_string(),
+        ..Default::default()
+    })?;
+    timed_query!("browser_sites", "browser_sites::fail_interrupted_scans", {
+        let conn = pool.get()?;
+        let moved = conn.execute(
+            "UPDATE browser_sites
+                SET scan_status = ?1, scan_report = COALESCE(scan_report, ?2), scan_at = ?3
+              WHERE scan_status = ?4",
+            params![
+                BrowserScanStatus::Failed.as_str(),
+                note,
+                now_ms(),
+                BrowserScanStatus::Running.as_str()
+            ],
+        )?;
+        Ok(moved)
+    })
+}
+
 /// Stamp `last_seen`. Called by the gate on every allowed navigation, so it
 /// is deliberately the cheapest write in the file: no read-back, no row
 /// returned, and a missing origin is not an error (the gate already refused

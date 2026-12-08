@@ -53,6 +53,17 @@ pub fn init_browser_bridge_pairing_token(pool: &DbPool) {
     // through — so it gets the pool the same way the pairing token does,
     // once, here. Until this runs the Whitelist arm denies everything.
     browser_bridge::policy::init_db(pool.clone());
+    // A controllability scan the previous process stopped in the middle of
+    // left its row on `running`, which refuses every rescan. Boot is the one
+    // moment no scan can be live, so this is the only place it runs.
+    match db::repos::browser::sites::fail_interrupted_scans(pool) {
+        Ok(0) => {}
+        Ok(n) => tracing::info!(
+            count = n,
+            "browser scan: failed scans the last run left running"
+        ),
+        Err(e) => tracing::warn!(error = %e, "browser scan: could not reconcile interrupted scans"),
+    }
     match db::repos::core::settings::get(pool, db::settings_keys::BROWSER_BRIDGE_PAIRING_TOKEN) {
         Ok(Some(t)) if !t.trim().is_empty() => {
             browser_bridge::init_pairing_token(&t);
