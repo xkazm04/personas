@@ -227,17 +227,14 @@ export function getDatabaseSchema(t: Translations): SchemaFormConfig {
           { key: 'deployment_url', label: s.field_deployment_url_label, type: 'url', required: true, placeholder: 'https://your-app.convex.cloud', helpText: s.field_deployment_url_help },
           { key: 'deploy_key', label: s.field_deploy_key_label, type: 'password', required: true, placeholder: 'prod:...', helpText: s.field_deploy_key_help },
         ],
-        healthcheck: (vals) => {
-          const url = vals.deployment_url?.trim();
-          if (!url) return null;
-          return {
-            endpoint: url.replace(/\/$/, ''),
-            method: 'GET',
-            headers: {},
-            description: s.subtype_convex_endpoint_description,
-          };
-        },
-        testHint: s.subtype_convex_test_hint,
+        // No probe, on purpose. The old one was an unauthenticated GET of the
+        // deployment URL, so any 2xx stored `verified` for a mistyped or
+        // revoked deploy key. Convex documents no cheap admin-authenticated
+        // endpoint; its streaming-export APIs (`list_snapshot`) authenticate
+        // but need the Professional plan, so a valid free-plan key would read
+        // as rejected. Declared unverifiable instead, as MongoDB is, and kept
+        // in step with the builtin seed (scripts/connectors/builtin/convex.json).
+        noHealthcheckHint: s.subtype_convex_no_healthcheck,
       },
       {
         id: 'mongodb', label: s.subtype_mongodb_label, description: s.subtype_mongodb_description, color: '#00ED64',

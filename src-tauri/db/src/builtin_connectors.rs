@@ -668,9 +668,7 @@ pub const BUILTIN_CONNECTORS: &[BuiltinConnector] = &[
         category: r##"database"##,
         categories: &[r##"database"##],
         fields: r##"[{"key":"deployment_url","label":"Deployment URL","type":"url","required":true,"placeholder":"https://your-app-123.convex.cloud","helpText":"From Convex Dashboard -> Settings -> URL","sensitive":true},{"key":"deploy_key","label":"Deploy Key","type":"password","required":true,"placeholder":"prod:...","helpText":"From Convex Dashboard -> Settings -> Deploy Key","sensitive":true}]"##,
-        healthcheck_config: Some(
-            r##"{"endpoint":"{{deployment_url}}/version","method":"GET","headers":{},"description":"Validates Convex deployment URL is reachable"}"##,
-        ),
+        healthcheck_config: None,
         services: r##"[]"##,
         events: r##"[]"##,
         metadata: Some(

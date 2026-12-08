@@ -28,12 +28,7 @@
       "sensitive": true
     }
   ],
-  "healthcheck_config": {
-    "endpoint": "{{deployment_url}}/version",
-    "method": "GET",
-    "headers": {},
-    "description": "Validates Convex deployment URL is reachable"
-  },
+  "healthcheck_config": null,
   "services": [],
   "events": [],
   "metadata": {
