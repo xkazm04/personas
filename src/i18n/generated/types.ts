@@ -11435,6 +11435,11 @@ export type Translations = {
       attachment_missing: string;
       attachment_open: string;
       linked_report_unavailable: string;
+      feedback_reply_heading: string;
+      feedback_reply_running: string;
+      feedback_reply_none_yet: string;
+      feedback_reply_failed: string;
+      feedback_reply_failed_status: string;
     };
     vault_activity: {
       title: string;
@@ -21988,6 +21993,15 @@ export type Translations = {
         item: string;
         on_card: string;
         your_pick: string;
+      };
+      arm_confirm: {
+        title: string;
+        plan: string;
+        proposed: string;
+        all_decided: string;
+        effect: string;
+        nothing: string;
+        confirm: string;
       };
     };
     tab_setup: string;

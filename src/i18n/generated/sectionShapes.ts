@@ -646,7 +646,8 @@ export const SECTION_SHAPES: Readonly<Record<string, Record<string, unknown>>> =
         "footer": {},
         "kinds": {}
       },
-      "chat": {}
+      "chat": {},
+      "arm_confirm": {}
     },
     "orchestration": {}
   },

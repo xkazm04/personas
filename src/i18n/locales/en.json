@@ -11428,7 +11428,12 @@
       "attachments_cleaned": "Screenshots removed after the decision",
       "attachment_missing": "File no longer available",
       "attachment_open": "Open {name}",
-      "linked_report_unavailable": "That report is no longer available"
+      "linked_report_unavailable": "That report is no longer available",
+      "feedback_reply_heading": "Agent's reply",
+      "feedback_reply_running": "The agent is working on a reply to your feedback.",
+      "feedback_reply_none_yet": "No reply has been recorded for this feedback yet.",
+      "feedback_reply_failed": "The agent could not reply to your feedback.",
+      "feedback_reply_failed_status": "The run ended as {status}."
     },
     "vault_activity": {
       "title": "Vault Activity",
@@ -21982,6 +21987,15 @@
         "item": "item",
         "on_card": "On the card",
         "your_pick": "your pick"
+      },
+      "arm_confirm": {
+        "title": "Arm revision {n}?",
+        "plan": "{directions} directions and {runs} runs tonight.",
+        "proposed": "{n} cards are still proposed and stay off tonight.",
+        "all_decided": "Every card is decided.",
+        "effect": "Arming updates charters, queues the runs and lets the autopilot approve delegated worker requests. It cannot be undone.",
+        "nothing": "Nothing is decided yet, so there is nothing to arm.",
+        "confirm": "Arm"
       }
     },
     "tab_setup": "Setup",

@@ -934,6 +934,15 @@
       "item": "item",
       "on_card": "On the card",
       "your_pick": "your pick"
+    },
+    "arm_confirm": {
+      "title": "Arm revision {n}?",
+      "plan": "{directions} directions and {runs} runs tonight.",
+      "proposed": "{n} cards are still proposed and stay off tonight.",
+      "all_decided": "Every card is decided.",
+      "effect": "Arming updates charters, queues the runs and lets the autopilot approve delegated worker requests. It cannot be undone.",
+      "nothing": "Nothing is decided yet, so there is nothing to arm.",
+      "confirm": "Arm"
     }
   },
   "tab_setup": "Setup",

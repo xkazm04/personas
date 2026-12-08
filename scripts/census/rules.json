@@ -1635,10 +1635,6 @@
           "reason": "maps authored markdown '# ' to <h1>; the heading is document content, not the app's page-frame title"
         },
         {
-          "path": "src/features/agents/components/ChatMessageContent.tsx",
-          "reason": "same markdown-content mapping for assistant replies inside a chat bubble, not a page header band"
-        },
-        {
           "path": "src/features/vault/sub_catalog/components/design/setup/setupMarkdownComponents.tsx",
           "reason": "markdown component map for connector setup docs; heading level comes from the authored document"
         },
