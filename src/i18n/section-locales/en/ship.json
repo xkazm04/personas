@@ -134,5 +134,7 @@
   "description_editor_hint": "Ctrl+B for bold · start a line with “- ” for a list",
   "decompose_brief": "Decompose brief",
   "decompose_brief_tooltip": "Ask Athena to read this milestone’s brief and propose the goals it names. Nothing is created until you confirm her card.",
-  "decompose_brief_no_brief": "This milestone has no brief yet. Write what shipping it means, then decompose that."
+  "decompose_brief_no_brief": "This milestone has no brief yet. Write what shipping it means, then decompose that.",
+  "forecast_overdue": "{days}d past this project's usual cycle",
+  "cover_overdue": "{days}d overdue"
 }

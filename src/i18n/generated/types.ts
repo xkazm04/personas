@@ -26976,6 +26976,8 @@ export type Translations = {
     decompose_brief: string;
     decompose_brief_tooltip: string;
     decompose_brief_no_brief: string;
+    forecast_overdue: string;
+    cover_overdue: string;
   };
   studio: {
     reload_preview: string;
