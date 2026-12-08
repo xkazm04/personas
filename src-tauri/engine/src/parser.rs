@@ -1730,23 +1730,31 @@ mod tests {
     /// reach the runner as a failure, not as an indistinguishable success.
     #[test]
     fn test_parse_tool_result_carries_is_error() {
-        let line = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":"Exit code 1"}]}}"#;
-        match parse_stream_line(line).0 {
-            StreamLineType::ToolResult {
-                tool_use_id,
-                is_error,
-                ..
-            } => {
-                assert_eq!(tool_use_id.as_deref(), Some("t1"));
-                assert!(is_error, "is_error:true must survive the parser");
+        // Captured CLI bytes, not an invented envelope (model-output-streaming.md
+        // §9.2): one failed call, one explicit success, one success with
+        // `is_error` absent.
+        let lines: Vec<&str> = include_str!("../tests/fixtures/stream_tool_result_lines.jsonl")
+            .lines()
+            .filter(|l| !l.trim_start().starts_with('#') && !l.trim().is_empty())
+            .collect();
+        let expected = [
+            ("toolu_01VHndxqAqm7CWUJKw2Nnrbc", true),
+            ("toolu_017SyhnhzhUqLgJuEuZ6VYGg", false),
+            ("toolu_018dF9xuxgUq8BgBt9hyT6v3", false),
+        ];
+        assert_eq!(lines.len(), expected.len(), "fixture line count");
+        for (line, (want_id, want_error)) in lines.iter().zip(expected) {
+            match parse_stream_line(line).0 {
+                StreamLineType::ToolResult {
+                    tool_use_id,
+                    is_error,
+                    ..
+                } => {
+                    assert_eq!(tool_use_id.as_deref(), Some(want_id));
+                    assert_eq!(is_error, want_error, "is_error for {want_id}");
+                }
+                other => panic!("expected ToolResult, got {other:?}"),
             }
-            other => panic!("expected ToolResult, got {other:?}"),
-        }
-
-        let ok = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t2","is_error":false,"content":"fine"}]}}"#;
-        match parse_stream_line(ok).0 {
-            StreamLineType::ToolResult { is_error, .. } => assert!(!is_error),
-            other => panic!("expected ToolResult, got {other:?}"),
         }
     }
 
