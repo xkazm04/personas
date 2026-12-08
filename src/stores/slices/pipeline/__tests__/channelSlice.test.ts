@@ -213,6 +213,48 @@ describe('channelSlice — head merge and paging', () => {
     const [, , cursor] = listTeamChannel.mock.calls[1]!;
     expect(cursor).toEqual({ at: '2026-07-13T10:00:00Z', id: `x${CHANNEL_PAGE - 1}` });
   });
+
+  /** Rows `from` down to `to`, newest first, one minute apart. */
+  function span(from: number, to: number): TeamChannelItem[] {
+    const out: TeamChannelItem[] = [];
+    for (let n = from; n >= to; n--) {
+      const at = new Date(Date.UTC(2026, 6, 13, 0, n, 0)).toISOString().replace('.000', '');
+      out.push(item(`r${n}`, at));
+    }
+    return out;
+  }
+
+  it('does not stitch a full, non-overlapping head onto a stale cache (no silent hole)', async () => {
+    const key = channelKey('team-1');
+    // Cache holds rows 60..1, and history below it is fully paged in.
+    usePipelineStore.setState({ channels: { [key]: state(span(60, 1), true) } });
+
+    // 140 rows arrived while nobody was subscribed; the head is 200..141.
+    listTeamChannel.mockResolvedValueOnce(span(200, 141));
+    await usePipelineStore.getState().refreshChannel(key);
+
+    const after = usePipelineStore.getState().channels[key]!;
+    // Not "200..141 then 60..1": the window resets to the head, and paging
+    // walks back through the gap from 141.
+    expect(after.items.map((i) => i.id)).toEqual(span(200, 141).map((i) => i.id));
+    expect(after.exhausted).toBe(false);
+
+    listTeamChannel.mockResolvedValueOnce(span(140, 81));
+    await usePipelineStore.getState().loadOlderChannel(key);
+    const [, , cursor] = listTeamChannel.mock.calls[1]!;
+    expect(cursor).toMatchObject({ id: 'r141' });
+  });
+
+  it('a head that overlaps the cache by one row still merges onto the tail', async () => {
+    const key = channelKey('team-1');
+    usePipelineStore.setState({ channels: { [key]: state(span(60, 1), true) } });
+    listTeamChannel.mockResolvedValueOnce(span(119, 60));
+    await usePipelineStore.getState().refreshChannel(key);
+
+    const after = usePipelineStore.getState().channels[key]!;
+    expect(after.items.map((i) => i.id)).toEqual(span(119, 1).map((i) => i.id));
+    expect(after.exhausted).toBe(true);
+  });
 });
 
 describe('channelSlice — the merge horizon (k-way paging)', () => {

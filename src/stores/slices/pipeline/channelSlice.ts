@@ -224,6 +224,32 @@ export function mergeHead(prev: TeamChannelItem[], head: TeamChannelItem[]): Tea
   return mergeHeadBy(prev, head, sameItem);
 }
 
+/**
+ * THE HOLE CHECK. The cache outlives its last subscriber on purpose, so a key
+ * re-taken after a busy gap (a persona conversation reopened, the Monitor shown
+ * again, the window restored) can meet a FULL head page that shares no row with
+ * what it holds. More than one page arrived meanwhile, and `mergeHeadBy` would
+ * stitch those newest rows straight onto the stale tail: the rows between were
+ * never fetched, and "load older" pages from below the hole, so nothing would
+ * ever fill it.
+ *
+ * Then the window resets to the head and `exhausted` clears, so paging walks
+ * back through the gap. A short head page is the whole tail of the channel, and
+ * any shared id proves the two are contiguous: both merge exactly as before.
+ */
+export function mergeHeadWindow<T extends { id: string; at: string }>(
+  prev: T[],
+  head: T[],
+  same: (a: T, b: T) => boolean,
+  pageSize: number,
+): { items: T[]; reset: boolean } {
+  if (prev.length > 0 && head.length >= pageSize) {
+    const cached = new Set(prev.map((i) => i.id));
+    if (!head.some((i) => cached.has(i.id))) return { items: head, reset: true };
+  }
+  return { items: mergeHeadBy(prev, head, same), reset: false };
+}
+
 export function mergeHorizon(states: ChannelTeamState[]): string | null {
   let horizon: string | null = null;
   for (const s of states) {
@@ -306,13 +332,15 @@ export const createChannelSlice: StateCreator<PipelineStore, [], [], ChannelSlic
       const head = await listTeamChannel(teamId, CHANNEL_PAGE, undefined, kinds);
       set((s) => {
         const prev = s.channels[key] ?? { ...EMPTY_CHANNEL, lastSeenAt: readLastSeen(teamId) };
-        const items = mergeHead(prev.items, head);
+        const { items, reset } = mergeHeadWindow(prev.items, head, sameItem, CHANNEL_PAGE);
         // A short FIRST page is the whole channel — nothing older exists.
         // Without this, a team with 3 rows never becomes `exhausted`, and
         // it would pin the merge horizon at its own oldest row forever,
-        // hiding every other team's history below that point.
-        const exhausted =
-          prev.items.length === 0 && head.length < CHANNEL_PAGE ? true : prev.exhausted;
+        // hiding every other team's history below that point. A reset window
+        // has unfetched rows below it by definition.
+        const exhausted = reset
+          ? false
+          : prev.items.length === 0 && head.length < CHANNEL_PAGE ? true : prev.exhausted;
         // Identity-preserving no-op: the routine poll usually returns exactly
         // what we hold. Keeping `s.channels` itself untouched means every
         // subscriber's selector bails and a quiet tick costs zero renders.

@@ -142,6 +142,26 @@ describe('personaChannelSlice — head refresh mechanics', () => {
     expect(st.items[st.items.length - 1]?.id).toBe('pch-old');
     expect(st.exhausted).toBe(true); // short older page = start of history
   });
+
+  it('a full head sharing no row with the cache resets the window instead of leaving a hole', async () => {
+    usePipelineStore.setState({
+      personaChannels: {
+        p1: {
+          ...EMPTY_PERSONA_CHANNEL,
+          loaded: true,
+          exhausted: true,
+          items: page('pch-old', '2026-08-20T10:00:00Z'),
+        },
+      },
+    });
+    const head = page('pch-new', '2026-08-24T10:00:00Z');
+    listPersonaChannel.mockResolvedValue(head);
+    await usePipelineStore.getState().refreshPersonaChannel('p1');
+
+    const st = usePipelineStore.getState().personaChannels['p1']!;
+    expect(st.items.map((i) => i.id)).toEqual(head.map((i) => i.id));
+    expect(st.exhausted).toBe(false); // "load older" walks back through the gap
+  });
 });
 
 describe('personaChannelSlice — optimistic echo', () => {
