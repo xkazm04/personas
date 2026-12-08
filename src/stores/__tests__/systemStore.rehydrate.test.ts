@@ -3,6 +3,7 @@ import { useSystemStore } from '../systemStore';
 import { _resetDedupCacheForTests } from '../util/dedupedStorage';
 import { COMPANIONS_PAGES } from '@/features/companions/types';
 import { ALL_SIDEBAR_SECTIONS } from '@/lib/navigation/registry';
+import { SETTINGS_TABS } from '@/lib/types/types';
 
 /**
  * Tests for the `persona-ui-system` persist `onRehydrateStorage` callback.
@@ -354,5 +355,36 @@ describe('systemStore onRehydrateStorage — goalsView', () => {
     seedPersistedSystemStore({ goalsView: legacy });
     await useSystemStore.persist.rehydrate();
     expect(useSystemStore.getState().goalsView).toBe('notes');
+  });
+});
+
+describe('systemStore onRehydrateStorage — settingsTab membership', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    _resetDedupCacheForTests();
+    useSystemStore.setState({ settingsTab: 'account' });
+  });
+
+  it('restores every tab this build knows unchanged', async () => {
+    for (const id of SETTINGS_TABS) {
+      _resetDedupCacheForTests();
+      seedPersistedSystemStore({ settingsTab: id });
+      await useSystemStore.persist.rehydrate();
+      expect(useSystemStore.getState().settingsTab).toBe(id);
+    }
+  });
+
+  it('lands an unknown tab id on account instead of crashing the Settings page', async () => {
+    useSystemStore.setState({ settingsTab: 'byom' });
+    seedPersistedSystemStore({ settingsTab: 'retired-tab' });
+    await useSystemStore.persist.rehydrate();
+    expect(useSystemStore.getState().settingsTab).toBe('account');
+  });
+
+  it('lands a non-string tab value on account', async () => {
+    useSystemStore.setState({ settingsTab: 'byom' });
+    seedPersistedSystemStore({ settingsTab: 7 });
+    await useSystemStore.persist.rehydrate();
+    expect(useSystemStore.getState().settingsTab).toBe('account');
   });
 });

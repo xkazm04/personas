@@ -28,7 +28,12 @@ const IDLE_UNMOUNT_MS = 30_000;
 const SWEEP_INTERVAL_MS = 5_000;
 
 export default function SettingsPage() {
-  const settingsTab = useSystemStore((s) => s.settingsTab);
+  const requestedTab = useSystemStore((s) => s.settingsTab);
+  // `setSettingsTab` is unchecked and its callers pass casts, so the store can
+  // hold an id this build has no component for. Rendering `tabComponents[id]`
+  // for it rendered `undefined` and React threw; show Account instead. (The
+  // persisted value is repaired on rehydrate in systemStore.)
+  const settingsTab: SettingsTab = Object.hasOwn(tabComponents, requestedTab) ? requestedTab : 'account';
   // Per-tab last-active timestamp. The active tab keeps the latest timestamp
   // while it's visible; once the user switches away, the timestamp freezes
   // and the sweep unmounts it after IDLE_UNMOUNT_MS.
