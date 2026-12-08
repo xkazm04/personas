@@ -586,13 +586,44 @@ pub enum AttemptError {
     Fatal(personas_core::error::AppError),
 }
 
+/// How one [`with_escalation`] call ended: the closed set behind the `outcome`
+/// field of its `model_routing` event.
+#[derive(Debug, Clone, Copy)]
+enum RouteOutcome {
+    /// The first route's output was accepted.
+    Held,
+    EscalatedAccepted,
+    /// Rejected on a row that names no `escalate_to`.
+    Rejected,
+    RejectedTwice,
+    FatalFirst,
+    FatalEscalated,
+}
+
+impl RouteOutcome {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Held => "held",
+            Self::EscalatedAccepted => "escalated_accepted",
+            Self::Rejected => "rejected",
+            Self::RejectedTwice => "rejected_twice",
+            Self::FatalFirst => "fatal_first",
+            Self::FatalEscalated => "fatal_escalated",
+        }
+    }
+}
+
 /// Run `attempt` on the class's route; if it returns
 /// [`AttemptError::BadOutput`] and the row names an `escalate_to`, run it ONCE
 /// more on that route. A second `BadOutput`, or any `Fatal`, becomes the
-/// error. Each escalation is logged under the `model_routing` target, so the
-/// table can be re-tuned from real runs (callers that book `dev_llm_spend`
-/// book the escalated leg with `trigger_kind = "escalation"` themselves —
-/// the attempt closure receives the route it is running on).
+/// error. Callers that book `dev_llm_spend` book the escalated leg with
+/// `trigger_kind = "escalation"` themselves — the attempt closure receives the
+/// route it is running on.
+///
+/// Every call that returns records one [`RouteOutcome`] under the
+/// `model_routing` target, held calls included, so the table can be re-tuned
+/// from each class's hold rate. INFO, because release builds filter there. A
+/// future dropped mid-call records no outcome (at most the escalation warning).
 pub async fn with_escalation<T, F, Fut>(
     class: personas_core::model_class::CallClass,
     mut attempt: F,
@@ -602,17 +633,20 @@ where
     Fut: std::future::Future<Output = Result<T, AttemptError>>,
 {
     let first = class.route();
-    match attempt(first).await {
-        Ok(v) => Ok(v),
-        Err(AttemptError::Fatal(e)) => Err(e),
-        Err(AttemptError::BadOutput(reason)) => {
-            let Some((model, effort)) = first.escalate_to else {
-                return Err(personas_core::error::AppError::Validation(format!(
-                    "{} output rejected on {}: {reason}",
-                    class.as_str(),
-                    first.model
-                )));
-            };
+    let mut escalated_to = None;
+    let (outcome, result) = match (attempt(first).await, first.escalate_to) {
+        (Ok(v), _) => (RouteOutcome::Held, Ok(v)),
+        (Err(AttemptError::Fatal(e)), _) => (RouteOutcome::FatalFirst, Err(e)),
+        (Err(AttemptError::BadOutput(reason)), None) => (
+            RouteOutcome::Rejected,
+            Err(personas_core::error::AppError::Validation(format!(
+                "{} output rejected on {}: {reason}",
+                class.as_str(),
+                first.model
+            ))),
+        ),
+        (Err(AttemptError::BadOutput(reason)), Some((model, effort))) => {
+            escalated_to = Some(model);
             tracing::warn!(
                 target: "model_routing",
                 class = class.as_str(),
@@ -627,18 +661,28 @@ where
                 escalate_to: None,
             };
             match attempt(second).await {
-                Ok(v) => Ok(v),
-                Err(AttemptError::Fatal(e)) => Err(e),
-                Err(AttemptError::BadOutput(reason)) => {
+                Ok(v) => (RouteOutcome::EscalatedAccepted, Ok(v)),
+                Err(AttemptError::Fatal(e)) => (RouteOutcome::FatalEscalated, Err(e)),
+                Err(AttemptError::BadOutput(reason)) => (
+                    RouteOutcome::RejectedTwice,
                     Err(personas_core::error::AppError::Validation(format!(
                         "{} output rejected on {} after escalation: {reason}",
                         class.as_str(),
                         model
-                    )))
-                }
+                    ))),
+                ),
             }
         }
-    }
+    };
+    tracing::info!(
+        target: "model_routing",
+        class = class.as_str(),
+        outcome = outcome.as_str(),
+        from = first.model,
+        to = escalated_to,
+        "routed call finished"
+    );
+    result
 }
 
 /// True when `route` is an escalation leg (its row had no further escalation
@@ -1330,6 +1374,112 @@ mod tests {
             Err(personas_core::error::AppError::Validation(_))
         ));
         assert_eq!(calls, 1, "Title has no escalate_to");
+    }
+
+    /// The `outcome` records the current thread emits under `model_routing`,
+    /// as (level, field name -> value). A hand-written subscriber because this
+    /// crate does not depend on `tracing-subscriber`.
+    #[derive(Clone, Default)]
+    struct OutcomeCapture(std::sync::Arc<std::sync::Mutex<Vec<CapturedEvent>>>);
+
+    type CapturedEvent = (
+        tracing::Level,
+        std::collections::BTreeMap<&'static str, String>,
+    );
+
+    struct Fields(std::collections::BTreeMap<&'static str, String>);
+
+    impl tracing::field::Visit for Fields {
+        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+            self.0.insert(field.name(), value.to_string());
+        }
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            self.0.insert(field.name(), format!("{value:?}"));
+        }
+    }
+
+    impl tracing::Subscriber for OutcomeCapture {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            let mut fields = Fields(Default::default());
+            event.record(&mut fields);
+            if event.metadata().target() == "model_routing" && fields.0.contains_key("outcome") {
+                let level = *event.metadata().level();
+                self.0.lock().unwrap().push((level, fields.0));
+            }
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    /// Every return path records exactly one outcome, so a class's hold rate
+    /// has a denominator.
+    #[tokio::test]
+    async fn every_routed_call_records_exactly_one_outcome() {
+        const SECRET: &str = "model text that must stay out of the outcome";
+        let ok = || Ok(SECRET);
+        let bad = || Err(AttemptError::BadOutput(SECRET.into()));
+        let fatal = || {
+            Err(AttemptError::Fatal(
+                personas_core::error::AppError::Internal(SECRET.into()),
+            ))
+        };
+
+        let capture = OutcomeCapture::default();
+        let _guard = tracing::subscriber::set_default(capture.clone());
+        // A sibling test on another thread may register the callsite first and
+        // cache it as disabled: register it here, then recompute the cache.
+        let _ = with_escalation(CallClass::Extract, |_| async move { ok() }).await;
+        tracing::callsite::rebuild_interest_cache();
+
+        // Title's row names no `escalate_to`; Extract's does.
+        let (extract, title) = (CallClass::Extract, CallClass::Title);
+        let cases = [
+            ("held", extract, vec![ok()]),
+            ("escalated_accepted", extract, vec![bad(), ok()]),
+            ("rejected", title, vec![bad()]),
+            ("rejected_twice", extract, vec![bad(), bad()]),
+            ("fatal_first", extract, vec![fatal()]),
+            ("fatal_escalated", extract, vec![bad(), fatal()]),
+        ];
+        for (outcome, class, script) in cases {
+            capture.0.lock().unwrap().clear();
+            let attempts = script.len();
+            let mut script = script.into_iter();
+            let mut calls = 0;
+            let _ = with_escalation(class, |_| {
+                calls += 1;
+                let answer = script.next().expect("no attempt beyond the script");
+                async move { answer }
+            })
+            .await;
+            assert_eq!(calls, attempts, "{outcome}");
+
+            let events = capture.0.lock().unwrap().clone();
+            assert_eq!(events.len(), 1, "{outcome}: {events:?}");
+            let (level, fields) = &events[0];
+            // Release builds filter at `info` (`default_filter_directives`).
+            assert_eq!(*level, tracing::Level::INFO, "{outcome}");
+            let mut expected = std::collections::BTreeMap::from([
+                ("message", "routed call finished".to_string()),
+                ("class", class.as_str().to_string()),
+                ("outcome", outcome.to_string()),
+                ("from", class.route().model.to_string()),
+            ]);
+            if attempts == 2 {
+                let (to, _) = class.route().escalate_to.unwrap();
+                expected.insert("to", to.to_string());
+            }
+            // Equality, not containment: no prompt, output or reason field.
+            assert_eq!(*fields, expected, "{outcome}");
+        }
     }
 
     #[test]
