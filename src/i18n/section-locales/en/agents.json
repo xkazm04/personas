@@ -2127,7 +2127,11 @@
     "notification_attention_more": "{names} +{count} more",
     "panel_never_run": "No digest has run this session. Run one to see which agents need attention.",
     "panel_summary": "Score {score}/100 · {issues} · {agents}",
-    "panel_more_issues": "{first} (+{count} more)"
+    "panel_more_issues": "{first} (+{count} more)",
+    "notification_undetermined_one": "{count} check could not run",
+    "notification_undetermined_other": "{count} checks could not run",
+    "notification_body_unchecked": "Score: {score}/100 · No issues found, but {undetermined}",
+    "notification_body_with_undetermined": "{body} · {undetermined}"
   },
   "health_score": {
     "healthy": "Healthy",

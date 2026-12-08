@@ -1326,7 +1326,9 @@
     "installation_failed": "Installation failed",
     "try_manually": "Try running manually:",
     "retry": "Retry",
-    "official_page": "Official page"
+    "official_page": "Official page",
+    "cancel": "Cancel",
+    "cancelled": "Install cancelled"
   },
   "section_card": {
     "checking": "Checking {section}...",

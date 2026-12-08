@@ -3331,7 +3331,9 @@
     "practice_default": "Default",
     "practice_step_count": "{count} steps",
     "practice_team_marks": "Highlighted steps are added or stricter in Team.",
-    "practice_ask_athena": "Ask Athena to change it"
+    "practice_ask_athena": "Ask Athena to change it",
+    "standards_scan_failed": "The scan failed: {reason}",
+    "standards_scan_failed_previous": "The results below are from the previous scan."
   },
   "dev_runner": {
     "self_healing": "Self-Healing",

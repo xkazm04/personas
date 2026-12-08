@@ -5204,7 +5204,11 @@
       "notification_attention_more": "{names} +{count} more",
       "panel_never_run": "No digest has run this session. Run one to see which agents need attention.",
       "panel_summary": "Score {score}/100 · {issues} · {agents}",
-      "panel_more_issues": "{first} (+{count} more)"
+      "panel_more_issues": "{first} (+{count} more)",
+      "notification_undetermined_one": "{count} check could not run",
+      "notification_undetermined_other": "{count} checks could not run",
+      "notification_body_unchecked": "Score: {score}/100 · No issues found, but {undetermined}",
+      "notification_body_with_undetermined": "{body} · {undetermined}"
     },
     "health_score": {
       "healthy": "Healthy",
@@ -10667,7 +10671,9 @@
       "installation_failed": "Installation failed",
       "try_manually": "Try running manually:",
       "retry": "Retry",
-      "official_page": "Official page"
+      "official_page": "Official page",
+      "cancel": "Cancel",
+      "cancelled": "Install cancelled"
     },
     "section_card": {
       "checking": "Checking {section}...",
@@ -20227,7 +20233,9 @@
       "practice_default": "Default",
       "practice_step_count": "{count} steps",
       "practice_team_marks": "Highlighted steps are added or stricter in Team.",
-      "practice_ask_athena": "Ask Athena to change it"
+      "practice_ask_athena": "Ask Athena to change it",
+      "standards_scan_failed": "The scan failed: {reason}",
+      "standards_scan_failed_previous": "The results below are from the previous scan."
     },
     "dev_runner": {
       "self_healing": "Self-Healing",

@@ -5211,6 +5211,10 @@ export type Translations = {
       panel_never_run: string;
       panel_summary: string;
       panel_more_issues: string;
+      notification_undetermined_one: string;
+      notification_undetermined_other: string;
+      notification_body_unchecked: string;
+      notification_body_with_undetermined: string;
     };
     health_score: {
       healthy: string;
@@ -10674,6 +10678,8 @@ export type Translations = {
       try_manually: string;
       retry: string;
       official_page: string;
+      cancel: string;
+      cancelled: string;
     };
     section_card: {
       checking: string;
@@ -20234,6 +20240,8 @@ export type Translations = {
       practice_step_count: string;
       practice_team_marks: string;
       practice_ask_athena: string;
+      standards_scan_failed: string;
+      standards_scan_failed_previous: string;
     };
     dev_runner: {
       self_healing: string;
