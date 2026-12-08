@@ -7,6 +7,7 @@ import {
   downloadHtmlReport,
 } from '../../libs/reportGenerator';
 import { useAgentStore } from '@/stores/agentStore';
+import { createLatestWins } from '@/stores/util/latestWins';
 import { useSelectedPersonaCapabilities } from '@/hooks/personas/usePersonaCapabilities';
 import { useTranslation } from '@/i18n/useTranslation';
 import { resolveEffectiveModel, profileToLabel } from '@/lib/personas/modelResolution';
@@ -96,17 +97,17 @@ export function LabVersionsTable() {
   }, [storedRatings, promptVersions]);
 
   const [loading, setLoading] = useState(false);
-  const loadSeq = useRef(0);
+  const [loadLatest] = useState(createLatestWins);
   const load = useCallback(
     (id: string) => {
       // Only the latest load may end the loading state.
-      const seq = ++loadSeq.current;
+      const token = loadLatest.next();
       setLoading(true);
       void Promise.all([fetchVersions(id), fetchVersionRatings(id)]).finally(() => {
-        if (loadSeq.current === seq) setLoading(false);
+        if (loadLatest.isCurrent(token)) setLoading(false);
       });
     },
-    [fetchVersions, fetchVersionRatings],
+    [fetchVersions, fetchVersionRatings, loadLatest],
   );
   useEffect(() => {
     if (!personaId) return;
