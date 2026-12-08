@@ -40,7 +40,19 @@ vi.mock('@/i18n/useTranslation', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/i18n/useTranslation')>();
   return {
     ...actual,
-    getActiveTranslations: () => ({ agents: { health_digest: en.agents.health_digest } }),
+    // The `notification_*undetermined*` / `_unchecked` keys are reported to
+    // the Director and not yet in en.json; the fixture carries their English.
+    getActiveTranslations: () => ({
+      agents: {
+        health_digest: {
+          notification_undetermined_one: '{count} check could not run',
+          notification_undetermined_other: '{count} checks could not run',
+          notification_body_unchecked: 'Score: {score}/100 · No issues found, but {undetermined}',
+          notification_body_with_undetermined: '{body} · {undetermined}',
+          ...en.agents.health_digest,
+        },
+      },
+    }),
   };
 });
 
@@ -209,6 +221,41 @@ describe('useHealthDigestScheduler - the notification body', () => {
     expect(body).toContain('3 issues across 3 agents (1 errors, 2 warnings)');
     expect(body).toContain('Needs attention: Alpha, Beta');
     expect(body).not.toContain('Gamma');
+  });
+
+  it('does not announce an all-healthy fleet when checks could not run', async () => {
+    mockRunDigest.mockResolvedValue({ ...healthyDigest, undeterminedCount: 2 });
+    settings({});
+    renderHook(() => useHealthDigestScheduler());
+    await waitFor(() => expect(mockSendNotification).toHaveBeenCalledTimes(1));
+    const [title, body] = mockSendNotification.mock.calls[0]!;
+    expect(body).not.toContain('healthy');
+    expect(body).toContain('2 checks could not run');
+    expect(body).toContain('100/100');
+    expect(title).not.toContain('✅');
+  });
+
+  it('carries both the issue figures and the unchecked count when both exist', async () => {
+    mockRunDigest.mockResolvedValue({
+      ...healthyDigest,
+      personas: [check('Alpha', ['warning']), check('Beta', ['info'])],
+      totalScore: { value: 92, grade: 'healthy' as const },
+      totalIssues: 1, warningCount: 1, infoCount: 1, undeterminedCount: 1,
+    });
+    settings({});
+    renderHook(() => useHealthDigestScheduler());
+    await waitFor(() => expect(mockSendNotification).toHaveBeenCalledTimes(1));
+    const [, body] = mockSendNotification.mock.calls[0]!;
+    expect(body).toBe('Score: 92/100 · 1 issue across 2 agents (0 errors, 1 warnings) · 1 check could not run · Needs attention: Alpha');
+  });
+
+  it('keeps the all-healthy body byte-identical when every check ran', async () => {
+    settings({});
+    renderHook(() => useHealthDigestScheduler());
+    await waitFor(() => expect(mockSendNotification).toHaveBeenCalledTimes(1));
+    const [title, body] = mockSendNotification.mock.calls[0]!;
+    expect(body).toBe('All 2 agents are healthy! Score: 100/100');
+    expect(title).toContain('✅');
   });
 
   it('caps the named agents and says how many more there are', async () => {
