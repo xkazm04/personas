@@ -8,8 +8,13 @@ import { silentCatch } from '@/lib/silentCatch';
 import type { DevTask } from '@/lib/bindings/DevTask';
 import {
   analyzeFailure,
+  canHeal,
   failureEventKey,
+  hasRetryChild,
   hiddenFailedCount,
+  isPastRetryCeiling,
+  lineageRetries,
+  MAX_HEAL_RETRIES,
   selectAutoHealTargets,
   settleAttemptStatus,
   PATTERN_ICON_CLASSES,
@@ -54,31 +59,24 @@ export function SelfHealingPanel({
     failedTasks.map((tk) => ({ task: tk, pattern: analyzeFailure(tk) })),
   [failedTasks]);
 
-  const autoFixable = analyzedFailures.filter((f) => f.pattern.autoFixable);
+  // Healable = auto-fixable, inside the LINEAGE ceiling, and not already retried.
+  const autoFixable = analyzedFailures.filter((f) => canHeal(f, tasks));
 
-  const handleHealTask = useCallback(async (task: DevTask, pattern: FailurePattern) => {
-    const existing = attempts.find((a) => a.taskId === task.id);
-    if (existing && existing.retryCount >= existing.maxRetries) {
+  const handleHealTask = useCallback(async (task: DevTask, pattern: FailurePattern, known: readonly DevTask[]) => {
+    if (isPastRetryCeiling(task)) {
       addToast(tx(dr.heal_max_retries, { title: task.title }), 'error');
       return;
     }
+    // Already retried: the retry lives on as the child row; healing the parent
+    // again would fork a second lineage.
+    if (hasRetryChild(task, known)) return;
 
-    setAttempts((prev) => {
-      const existingAttempt = prev.find((a) => a.taskId === task.id);
-      if (existingAttempt) {
-        return prev.map((a) => a.taskId === task.id
-          ? { ...a, status: 'healing' as const, retryCount: a.retryCount + 1 }
-          : a);
-      }
-      return [...prev, {
-        taskId: task.id,
-        taskTitle: task.title,
-        pattern,
-        status: 'healing',
-        retryCount: 1,
-        maxRetries: 3,
-      }];
-    });
+    // The retry this heal mints is lineage retry number `lineageRetries + 1`.
+    const retryCount = lineageRetries(task) + 1;
+    setAttempts((prev) => [
+      ...prev.filter((a) => a.taskId !== task.id),
+      { taskId: task.id, taskTitle: task.title, pattern, status: 'healing', retryCount, maxRetries: MAX_HEAL_RETRIES },
+    ]);
 
     // Record signal on goal if linked
     if (task.goal_id) {
@@ -87,7 +85,7 @@ export function SelfHealingPanel({
     }
 
     onRetryTask(task.id);
-  }, [attempts, addToast, onRetryTask, recordGoalSignal, dr, tx]);
+  }, [addToast, onRetryTask, recordGoalSignal, dr, tx]);
 
   /**
    * Heal all works on the QUEUE, not the loaded window. `RunDeskControls`'
@@ -97,12 +95,14 @@ export function SelfHealingPanel({
    */
   const handleHealAll = useCallback(async () => {
     let targets = autoFixable;
+    let known: readonly DevTask[] = tasks;
     if (fetchAllFailed) {
       try {
         const all = await fetchAllFailed();
+        known = [...tasks, ...all];
         targets = all
           .map((task) => ({ task, pattern: analyzeFailure(task) }))
-          .filter((f) => f.pattern.autoFixable);
+          .filter((f) => canHeal(f, known));
       } catch (e) {
         // A failed widen must not silently become a window-only heal: fall back
         // and say so, rather than reporting a partial pass as a full one.
@@ -111,9 +111,9 @@ export function SelfHealingPanel({
       }
     }
     for (const { task, pattern } of targets) {
-      await handleHealTask(task, pattern);
+      await handleHealTask(task, pattern, known);
     }
-  }, [autoFixable, fetchAllFailed, handleHealTask, addToast, dr]);
+  }, [autoFixable, tasks, fetchAllFailed, handleHealTask, addToast, dr]);
 
   /** Failed rows the chips count that this window never loaded. */
   const hidden = hiddenFailedCount(failedTasks.length, totalFailed ?? failedTasks.length);
@@ -133,12 +133,12 @@ export function SelfHealingPanel({
   const dispatchedRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (!autoHealEnabled) return;
-    const targets = selectAutoHealTargets(analyzedFailures, attempts, dispatchedRef.current);
+    const targets = selectAutoHealTargets(analyzedFailures, tasks, dispatchedRef.current);
     for (const { task, pattern } of targets) {
       dispatchedRef.current.add(failureEventKey(task));
-      void handleHealTask(task, pattern);
+      void handleHealTask(task, pattern, tasks);
     }
-  }, [autoHealEnabled, analyzedFailures, attempts, handleHealTask]);
+  }, [autoHealEnabled, analyzedFailures, tasks, handleHealTask]);
 
   // A window with no failed rows is NOT proof there are none: with the queue
   // filtered to `running`, 12 failures could sit one page away while this panel
@@ -202,8 +202,13 @@ export function SelfHealingPanel({
         {analyzedFailures.map(({ task, pattern }) => {
           const Icon = pattern.icon;
           const found = attempts.find((a) => a.taskId === task.id);
-          // The retry is a new row, so the chip's outcome is read from it.
-          const attempt = found ? { ...found, status: settleAttemptStatus(found, tasks) } : undefined;
+          // The retry is a new row, so the chip's outcome is read from it. A
+          // failed retry row this session did not heal still shows its lineage
+          // count: the chip and the cap read the same counter (`attempt`).
+          const spent = lineageRetries(task);
+          const attempt = found
+            ? { ...found, status: settleAttemptStatus(found, tasks) }
+            : spent > 0 ? { status: 'failed' as const, retryCount: spent, maxRetries: MAX_HEAL_RETRIES } : undefined;
           return (
             <div key={task.id} className="flex items-center gap-3 px-4 py-3">
               <Icon className={`w-4 h-4 ${PATTERN_ICON_CLASSES[pattern.color]} flex-shrink-0`} />
@@ -226,12 +231,12 @@ export function SelfHealingPanel({
                      tx(dr.heal_status_failed, { retry: attempt.retryCount, max: attempt.maxRetries })}
                   </span>
                 )}
-                {pattern.autoFixable && (!attempt || attempt.retryCount < attempt.maxRetries) && (
+                {canHeal({ task, pattern }, tasks) && (
                   <Button
                     variant="ghost"
                     size="sm"
                     icon={<Lightbulb className="w-3.5 h-3.5" />}
-                    onClick={() => handleHealTask(task, pattern)}
+                    onClick={() => handleHealTask(task, pattern, tasks)}
                   >
                     {dr.heal_btn}
                   </Button>
