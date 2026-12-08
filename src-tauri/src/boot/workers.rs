@@ -216,6 +216,31 @@ pub fn spawn_journal_and_maintenance(
     db::spawn_idle_maintenance_task(pool.clone(), user_db_pool.clone());
 }
 
+// The orphan sweep fails every `running` persona job, keyed on state alone.
+// Only the leader claims and runs those jobs, so only the leader may sweep:
+// on a follower (the daemon, a dev build beside the installed app, a test
+// instance) every `running` row is the live leader's work in flight, and the
+// sweep would fail it under the leader's feet. Same rule, same reason, as
+// `boot::recovery::recover_interrupted_work`. That one runs BEFORE this
+// process acquires and so peeks the lease; this one runs after
+// `start_engine_leadership` (boot/mod.rs), so `is_leader()` is already
+// decided and is the right question. A lone instance acquires and sweeps
+// exactly as before. Residual window: a follower that later takes over from
+// a dead leader never sweeps that leader's rows; they stay `running` until a
+// later boot of the leader-to-be sweeps them.
+fn recover_persona_job_orphans(pool: &DbPool, leadership: &engine::leadership::EngineLeadership) {
+    if !leadership.is_leader() {
+        tracing::info!(
+            "persona-jobs: another instance leads - skipping orphan recovery \
+             (its running jobs are live, not stale)"
+        );
+        return;
+    }
+    if let Err(e) = engine::persona_jobs::recover_orphans(pool) {
+        tracing::warn!(error = %e, "persona-jobs: orphan recovery failed");
+    }
+}
+
 // Persona-jobs worker — projects the dream-job shape onto
 // user-created personas (queued → running → completed |
 // failed | canceled). v1 ships one kind: memory_curation_run,
@@ -230,9 +255,7 @@ pub fn spawn_persona_jobs_worker(
     st: &mut StartupTimer,
 ) {
     {
-        if let Err(e) = engine::persona_jobs::recover_orphans(pool) {
-            tracing::warn!(error = %e, "persona-jobs: orphan recovery failed");
-        }
+        recover_persona_job_orphans(pool, &state_arc.leadership);
         let pool_for_worker = pool.clone();
         let app_handle = app.handle().clone();
         let leadership_for_worker = state_arc.leadership.clone();
@@ -457,4 +480,63 @@ pub fn spawn_team_slack_relay(app: &tauri::App, pool: &DbPool, st: &mut StartupT
         });
     }
     st.checkpoint("team_slack_relay");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine::leadership::EngineLeadership;
+
+    fn seed_running_job(pool: &DbPool) -> String {
+        let id = engine::persona_jobs::enqueue(
+            pool,
+            engine::persona_jobs::KIND_MEMORY_CURATION,
+            &serde_json::json!({}),
+            None,
+        )
+        .expect("enqueue");
+        pool.get()
+            .expect("conn")
+            .execute(
+                "UPDATE persona_background_job SET status = 'running' WHERE id = ?1",
+                rusqlite::params![id],
+            )
+            .expect("mark running");
+        id
+    }
+
+    fn status_of(pool: &DbPool, id: &str) -> String {
+        engine::persona_jobs::get(pool, id)
+            .expect("get")
+            .expect("row")
+            .status
+    }
+
+    /// A follower's boot must not fail the leader's in-flight job.
+    #[test]
+    fn a_follower_boot_leaves_the_leaders_running_job_alone() {
+        let tmp = tempfile::TempDir::new().expect("tmp");
+        let leader = EngineLeadership::new(tmp.path().to_path_buf());
+        let follower = EngineLeadership::new(tmp.path().to_path_buf());
+        assert!(leader.try_acquire(), "first instance leads");
+        assert!(!follower.try_acquire(), "second instance follows");
+
+        let pool = db::init_test_db().expect("test db");
+        let id = seed_running_job(&pool);
+        recover_persona_job_orphans(&pool, &follower);
+        assert_eq!(status_of(&pool, &id), "running");
+    }
+
+    /// A lone instance acquires leadership and still sweeps, as before.
+    #[test]
+    fn a_lone_instance_still_sweeps_orphans() {
+        let tmp = tempfile::TempDir::new().expect("tmp");
+        let lone = EngineLeadership::new(tmp.path().to_path_buf());
+        assert!(lone.try_acquire());
+
+        let pool = db::init_test_db().expect("test db");
+        let id = seed_running_job(&pool);
+        recover_persona_job_orphans(&pool, &lone);
+        assert_eq!(status_of(&pool, &id), "failed");
+    }
 }
