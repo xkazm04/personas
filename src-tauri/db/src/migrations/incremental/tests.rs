@@ -2652,3 +2652,56 @@ fn knowledge_annotations_are_storable_after_the_rebuild() {
         .unwrap();
     assert_eq!((learned, idx), (1, 4), "learned row kept, indexes replayed");
 }
+
+/// `legacy_table_alignment` used to discard every step's Result, so a failed
+/// `CREATE TABLE` let boot report success and the first sign was a later
+/// "no such table". Injects a genuine failure: SQLite refuses a
+/// `CREATE TABLE IF NOT EXISTS x` when an INDEX named `x` exists (the two share
+/// a namespace and IF NOT EXISTS only checks tables), so the step cannot
+/// succeed. Under the discarded Result the boot chain (`migrations::run`, whose
+/// tail runs c02) returned `Ok(())`.
+#[test]
+fn a_failed_alignment_create_table_fails_the_migration_run(
+) -> Result<(), personas_core::error::AppError> {
+    let pool = crate::init_test_db()?;
+    let conn = pool.get()?;
+    conn.execute_batch(
+        "DROP TABLE scheduled_retries;
+         CREATE INDEX scheduled_retries ON personas(name);",
+    )?;
+
+    let err = crate::migrations::run(&conn)
+        .expect_err("a CREATE TABLE that cannot succeed must surface, not be swallowed");
+    assert!(
+        err.to_string().contains("scheduled_retries"),
+        "the surfaced error must name the failing object, got: {err}",
+    );
+    assert!(
+        !has_table(&conn, "scheduled_retries")?,
+        "precondition of the injection: the table was never created",
+    );
+    Ok(())
+}
+
+/// The three alignment indexes that name a column/table created LATER in the
+/// chain are guarded by `has_column` instead of absorbing the error. On a
+/// fresh install they are skipped on the first boot and must land on the
+/// second, exactly as the swallowed error used to converge.
+#[test]
+fn guarded_alignment_indexes_land_on_the_second_boot() -> Result<(), personas_core::error::AppError>
+{
+    let pool = crate::init_test_db()?;
+    let conn = pool.get()?;
+    crate::migrations::run(&conn)?;
+    run_incremental(&conn)?;
+    for index in [
+        "idx_team_channel_messages_deliberation",
+        "idx_team_channel_messages_persona",
+        "idx_execution_knowledge_sync_watermark",
+        "idx_persona_tombstones_sync_watermark",
+        "idx_tas_execution",
+    ] {
+        assert!(has_index(&conn, index)?, "{index} missing after a replay");
+    }
+    Ok(())
+}

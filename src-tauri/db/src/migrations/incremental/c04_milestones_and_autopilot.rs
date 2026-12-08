@@ -511,11 +511,16 @@ pub(super) fn run(conn: &Connection) -> Result<(), AppError> {
     // fixed, the hourly cleanup tick suddenly deletes ~1,776 rows. Without this
     // index that is a ~26 s app-wide write stall on a local SQLite file. The
     // index must therefore land BEFORE any retention change, not with it.
-    let _ = ddl_step(
-        conn,
-        "CREATE INDEX IF NOT EXISTS idx_tas_execution
-            ON team_assignment_steps(execution_id);",
-    );
+    // Guarded rather than absorbed: a missing table/column is the only failure
+    // that may legitimately happen here (it never did in a measured run), and
+    // anything else now fails the boot instead of vanishing.
+    if has_column(conn, "team_assignment_steps", "execution_id")? {
+        ddl_step(
+            conn,
+            "CREATE INDEX IF NOT EXISTS idx_tas_execution
+                ON team_assignment_steps(execution_id);",
+        )?;
+    }
 
     // -- App master proposal + gate ledgers (P5a) ----------------------------
     // The backbone kp scores an App master on wants three readings Personas had

@@ -373,35 +373,45 @@ pub(super) fn repoint_mcp_gateway_members_fk(conn: &Connection) -> Result<(), Ap
 
 /// Drop the legacy `tool_calls_expected/actual` JSON columns from the 5 lab
 /// result tables and `persona_test_results` now that `lab_tool_calls` is the
-/// canonical source. Idempotent: each `ALTER TABLE ... DROP COLUMN` is wrapped
-/// in `let _ =` so the duplicate-no-such-column error on re-run is the
-/// success path. SQLite 3.35+ supports DROP COLUMN natively (rusqlite 0.38
+/// canonical source. SQLite 3.35+ supports DROP COLUMN natively (rusqlite 0.38
 /// bundles a newer version), so no table-recreate-and-rename is needed.
 ///
-/// Tables that don't exist yet on a fresh DB are no-ops: the ALTER will fail
-/// silently and the swallowed error is the only signal — but the table will
-/// be created with the new (column-less) shape by initial.rs / incremental
-/// migrations, so the end state is correct either way.
+/// Idempotent through a `has_column` guard (a missing table reads as "no such
+/// column" too, so a fresh DB whose table arrives later is a no-op). The guard
+/// replaced a discarded Result: measured 2026-12-08, on a fresh install and on
+/// a long-lived database every one of the twelve drops failed on every boot
+/// with the expected "no such column"/"no such table", which hid any other
+/// failure. Now only a real failure reaches the log. These columns are dead
+/// weight (nothing reads them since `lab_tool_calls`), so a refused drop is
+/// reported at error level and boot continues, the same contract as
+/// [`report_failed_group_id_drop`].
 ///
 /// ADR: 2026-05-02-lab-tool-calls-child-table.
-pub(super) fn drop_legacy_tool_calls_columns(conn: &Connection) {
-    let drops: &[&str] = &[
-        "ALTER TABLE lab_arena_results DROP COLUMN tool_calls_expected",
-        "ALTER TABLE lab_arena_results DROP COLUMN tool_calls_actual",
-        "ALTER TABLE lab_ab_results DROP COLUMN tool_calls_expected",
-        "ALTER TABLE lab_ab_results DROP COLUMN tool_calls_actual",
-        "ALTER TABLE lab_matrix_results DROP COLUMN tool_calls_expected",
-        "ALTER TABLE lab_matrix_results DROP COLUMN tool_calls_actual",
-        "ALTER TABLE lab_consensus_results DROP COLUMN tool_calls_expected",
-        "ALTER TABLE lab_consensus_results DROP COLUMN tool_calls_actual",
-        "ALTER TABLE lab_eval_results DROP COLUMN tool_calls_expected",
-        "ALTER TABLE lab_eval_results DROP COLUMN tool_calls_actual",
-        "ALTER TABLE persona_test_results DROP COLUMN tool_calls_expected",
-        "ALTER TABLE persona_test_results DROP COLUMN tool_calls_actual",
+pub(super) fn drop_legacy_tool_calls_columns(conn: &Connection) -> Result<(), AppError> {
+    const TABLES: &[&str] = &[
+        "lab_arena_results",
+        "lab_ab_results",
+        "lab_matrix_results",
+        "lab_consensus_results",
+        "lab_eval_results",
+        "persona_test_results",
     ];
-    for sql in drops {
-        let _ = ddl_step(conn, sql);
+    for table in TABLES {
+        for column in ["tool_calls_expected", "tool_calls_actual"] {
+            if !has_column(conn, table, column)? {
+                continue;
+            }
+            if let Err(e) = ddl_step(conn, &format!("ALTER TABLE {table} DROP COLUMN {column}")) {
+                tracing::error!(
+                    table = %table,
+                    column = %column,
+                    error = %e,
+                    "drop_legacy_tool_calls_columns: DROP COLUMN failed — the dead column stays",
+                );
+            }
+        }
     }
+    Ok(())
 }
 
 /// Backfill `lab_tool_calls` from the legacy JSON-array columns on the 5 lab
@@ -515,14 +525,33 @@ pub(super) fn backfill_lab_tool_calls(conn: &Connection) -> Result<(), AppError>
 
 /// Idempotent alignment of legacy table schemas and late-added tables, run on
 /// every boot. (Its Research Lab column ALTERs left with the plugin.)
-pub(super) fn legacy_table_alignment(conn: &Connection) {
+///
+/// Every step propagates its error. Until 2026-12-08 all of them discarded
+/// their Result, so a failed `CREATE TABLE` (disk full, a locked file) let boot
+/// report success and surfaced later as "no such table" at some write.
+///
+/// Which steps may legitimately not apply, and how that was decided: each step
+/// was instrumented and the chain run on a fresh install, on its two replays,
+/// and on a copy of a long-lived production database. The ONLY steps that ever
+/// failed were three indexes naming a table or column the chain creates LATER
+/// than this function on a fresh install's first boot —
+/// `idx_team_channel_messages_deliberation` (column added by e07),
+/// `idx_execution_knowledge_sync_watermark` and
+/// `idx_persona_tombstones_sync_watermark` (tables created after c02). They
+/// converged on the second boot. Those index steps (and `persona_id`'s, which
+/// names an e11 column on upgrade DBs) are now guarded by `has_column` — which
+/// also reads false for a missing table — instead of absorbing the error, so
+/// the same convergence happens without a swallowed Result. Every
+/// `CREATE TABLE` and every index on a table created here is unconditional and
+/// propagates.
+pub(super) fn legacy_table_alignment(conn: &Connection) -> Result<(), AppError> {
     // Team channel (C1 — multi-author orchestration channel). The authoritative
     // store for messages from all four author kinds (user / athena / director /
     // persona). Design B's directives previously lived in `team_memories`
     // (category='directive'); they are dual-read by `list_team_channel` during
     // the transition, while new posts land here. See
     // docs/architecture/team-channel-orchestration.md.
-    let _ = ddl_step(
+    ddl_step(
         conn,
         "CREATE TABLE IF NOT EXISTS team_channel_messages (
             id            TEXT PRIMARY KEY,
@@ -542,36 +571,40 @@ pub(super) fn legacy_table_alignment(conn: &Connection) {
             -- e24_channel_authority for why.
             authority     TEXT
         );",
-    );
-    let _ = ddl_step(
+    )?;
+    ddl_step(
         conn,
         "CREATE INDEX IF NOT EXISTS idx_team_channel_messages_team
             ON team_channel_messages(team_id, created_at);",
-    );
+    )?;
     // Deliberation turns are read newest-first per deliberation on the
-    // moderator/persona-turn hot path (list_for_deliberation).
-    let _ = ddl_step(
-        conn,
-        "CREATE INDEX IF NOT EXISTS idx_team_channel_messages_deliberation
-            ON team_channel_messages(deliberation_id, created_at);",
-    );
+    // moderator/persona-turn hot path (list_for_deliberation). The column is
+    // added by e07, which runs after this on a fresh install's first boot, so
+    // the index lands on the next boot.
+    if has_column(conn, "team_channel_messages", "deliberation_id")? {
+        ddl_step(
+            conn,
+            "CREATE INDEX IF NOT EXISTS idx_team_channel_messages_deliberation
+                ON team_channel_messages(deliberation_id, created_at);",
+        )?;
+    }
     // Persona channel chat lens (channels-v2 W3). Fresh installs get the
     // column from the CREATE TABLE above; upgrade DBs lack it until e11 runs
-    // in phase 2, so this index create fails silently on THAT boot (the
-    // `let _` swallow is the established convergence mechanism here — see
-    // deliberation_id above) and e11 then adds both column and index.
-    let _ = ddl_step(
-        conn,
-        "CREATE INDEX IF NOT EXISTS idx_team_channel_messages_persona
-            ON team_channel_messages(persona_id, created_at DESC);",
-    );
+    // in phase 2, which then adds both column and index.
+    if has_column(conn, "team_channel_messages", "persona_id")? {
+        ddl_step(
+            conn,
+            "CREATE INDEX IF NOT EXISTS idx_team_channel_messages_persona
+                ON team_channel_messages(persona_id, created_at DESC);",
+        )?;
+    }
 
     // Obsidian Brain — Revitalize run history. One row per finished pass
     // (completed or failed) so the panel can show "last runs: when, which
     // vault, what the cleaning achieved" after the in-memory job store's
     // 30-minute TTL evicts the live job. Counts come from the model's
     // REVITALIZE_SUMMARY line; notes/tokens before/after are measured scans.
-    let _ = ddl_step(
+    ddl_step(
         conn,
         "CREATE TABLE IF NOT EXISTS obsidian_revitalize_runs (
             id                TEXT PRIMARY KEY,
@@ -591,12 +624,12 @@ pub(super) fn legacy_table_alignment(conn: &Connection) {
             started_at        TEXT NOT NULL,
             created_at        TEXT NOT NULL DEFAULT (datetime('now'))
         );",
-    );
-    let _ = ddl_step(
+    )?;
+    ddl_step(
         conn,
         "CREATE INDEX IF NOT EXISTS idx_obsidian_revitalize_runs_created
             ON obsidian_revitalize_runs(created_at DESC);",
-    );
+    )?;
 
     // Durable usage-limit retries. When a run fails on a provider usage-limit
     // WINDOW (e.g. Claude's rolling ~5h cap), healing schedules a retry at the
@@ -604,7 +637,7 @@ pub(super) fn legacy_table_alignment(conn: &Connection) {
     // over a multi-hour horizon, so the schedule is persisted here and drained
     // by the event-bus tick (ExecutionEngine::drain_due_scheduled_retries).
     // One pending retry per failed execution; rows are deleted on dispatch.
-    let _ = ddl_step(
+    ddl_step(
         conn,
         "CREATE TABLE IF NOT EXISTS scheduled_retries (
             execution_id  TEXT PRIMARY KEY,
@@ -613,12 +646,12 @@ pub(super) fn legacy_table_alignment(conn: &Connection) {
             reason        TEXT,
             created_at    TEXT NOT NULL DEFAULT (datetime('now'))
         );",
-    );
-    let _ = ddl_step(
+    )?;
+    ddl_step(
         conn,
         "CREATE INDEX IF NOT EXISTS idx_scheduled_retries_due
             ON scheduled_retries(retry_at);",
-    );
+    )?;
 
     // Cloud-sync watermark expression indexes. The incremental sync predicate
     // is `datetime({cursor_col}) > datetime(?)` (rows.rs::fetch) — datetime()
@@ -642,20 +675,25 @@ pub(super) fn legacy_table_alignment(conn: &Connection) {
         ("persona_triggers", "updated_at"),
         ("persona_tombstones", "deleted_at"),
     ] {
-        let _ = ddl_step(
+        // `execution_knowledge` and `persona_tombstones` are created after this
+        // step on a fresh install's first boot; their index lands on the next.
+        if !has_column(conn, table, col)? {
+            continue;
+        }
+        ddl_step(
             conn,
             &format!(
                 "CREATE INDEX IF NOT EXISTS idx_{table}_sync_watermark
                     ON {table}(datetime({col}));"
             ),
-        );
+        )?;
     }
 
     // -- Project Memory Ledger (docs/plans/skill-memory-unification.md P0) ----
     // Graph-shaped project working memory: nodes anchored to dev_contexts,
     // typed edges. Canonical store for skill/terminal memory; the Obsidian
     // vault (P3) is only a projection of these tables.
-    let _ = ddl_step(
+    ddl_step(
         conn,
         "CREATE TABLE IF NOT EXISTS memory_nodes (
             id            TEXT PRIMARY KEY,
@@ -670,23 +708,23 @@ pub(super) fn legacy_table_alignment(conn: &Connection) {
             created_at    TEXT NOT NULL DEFAULT (datetime('now')),
             updated_at    TEXT NOT NULL DEFAULT (datetime('now'))
         );",
-    );
-    let _ = ddl_step(
+    )?;
+    ddl_step(
         conn,
         "CREATE INDEX IF NOT EXISTS idx_memory_nodes_project
             ON memory_nodes(project_id, status, updated_at);",
-    );
-    let _ = ddl_step(
+    )?;
+    ddl_step(
         conn,
         "CREATE INDEX IF NOT EXISTS idx_memory_nodes_context
             ON memory_nodes(project_id, context_id);",
-    );
-    let _ = ddl_step(
+    )?;
+    ddl_step(
         conn,
         "CREATE INDEX IF NOT EXISTS idx_memory_nodes_hash
             ON memory_nodes(project_id, content_hash);",
-    );
-    let _ = ddl_step(
+    )?;
+    ddl_step(
         conn,
         "CREATE TABLE IF NOT EXISTS memory_edges (
             from_id     TEXT NOT NULL REFERENCES memory_nodes(id) ON DELETE CASCADE,
@@ -695,11 +733,11 @@ pub(super) fn legacy_table_alignment(conn: &Connection) {
             created_at  TEXT NOT NULL DEFAULT (datetime('now')),
             PRIMARY KEY (from_id, to_id, rel)
         );",
-    );
-    let _ = ddl_step(
+    )?;
+    ddl_step(
         conn,
         "CREATE INDEX IF NOT EXISTS idx_memory_edges_to ON memory_edges(to_id);",
-    );
+    )?;
 
     // -- Per-environment connector bindings ----------------------------------
     // `dev_projects` carries four SINGULAR credential pointers
@@ -718,7 +756,7 @@ pub(super) fn legacy_table_alignment(conn: &Connection) {
     // `dimension` is the passport row key ('persistence' | 'monitoring' | …)
     // optionally suffixed with a capability ('monitoring.logs'); `env` is the
     // EnvKey ('local' | 'test' | 'production'). One connector per pair.
-    let _ = ddl_step(
+    ddl_step(
         conn,
         "CREATE TABLE IF NOT EXISTS dev_project_env_connectors (
             project_id     TEXT NOT NULL REFERENCES dev_projects(id) ON DELETE CASCADE,
@@ -729,17 +767,18 @@ pub(super) fn legacy_table_alignment(conn: &Connection) {
             updated_at     TEXT NOT NULL DEFAULT (datetime('now')),
             PRIMARY KEY (project_id, dimension, env)
         );",
-    );
-    let _ = ddl_step(
+    )?;
+    ddl_step(
         conn,
         "CREATE INDEX IF NOT EXISTS idx_dev_project_env_connectors_project
             ON dev_project_env_connectors(project_id);",
-    );
+    )?;
 
     // The Workspace Knowledge Center's context-state, pattern-edge, playbook and
     // consult-log tables were created here. They were retired by
     // `e28_retire_workspace_knowledge`, and a CREATE left in this replayed-at-
     // every-boot function would re-create them one boot after the drop.
+    Ok(())
 }
 
 /// Widen `dev_kpi_measurements.source` with `'ai-compose'`.
@@ -869,8 +908,9 @@ pub(super) fn normalize_goal_statuses_in_place(
                 );
                 if signals_table {
                     // Best-effort: the signal is the user-visible half of the
-                    // report, but losing it must not cost the migration.
-                    let _ = conn.execute(
+                    // report, but losing it must not cost the migration. No
+                    // error is expected here, so any failure is logged.
+                    if let Err(e) = conn.execute(
                         "INSERT INTO dev_goal_signals (id, goal_id, signal_type, message)
                          VALUES (?1, ?2, 'status_unmappable', ?3)",
                         rusqlite::params![
@@ -881,7 +921,13 @@ pub(super) fn normalize_goal_statuses_in_place(
                                  \"open\" (which is how it was already being displayed)."
                             ),
                         ],
-                    );
+                    ) {
+                        tracing::error!(
+                            goal_id = %id,
+                            error = %e,
+                            "dev_goals.status: could not record the status_unmappable signal",
+                        );
+                    }
                 }
                 conn.execute(
                     "UPDATE dev_goals SET status = 'open' WHERE id = ?1",

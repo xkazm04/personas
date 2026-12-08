@@ -2,7 +2,8 @@
 //! could never reach.
 //!
 //! `c01_plugin_tables` adds `eval_method` to all four lab result tables in a
-//! loop whose failures are discarded (`let _ = ddl_step(...)`), because three
+//! loop whose failures were discarded (`let _ = ddl_step(...)`; guarded by
+//! `has_table`/`has_column` since 2026-12-08), because three
 //! of those tables ship in the initial consolidated schema and the ALTER is a
 //! no-op on a database that already has the column. The fourth,
 //! `lab_eval_results`, is created by `e01_execution_and_use_cases` — inside
