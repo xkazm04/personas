@@ -117,6 +117,14 @@ pub async fn infer_schema(
 /// Create an extraction run and process every document in the KB against the
 /// approved schema, writing `kb_entities`. Emits progress on `PROGRESS_EVENT`.
 /// Long-running — call from a spawned task, not inline in a command.
+///
+/// Every run ends in exactly one terminal progress event and one terminal
+/// ledger row, whatever happens:
+/// - `completed` when at least one attempted document extracted (a partial
+///   failure carries `documents_failed`);
+/// - `failed` with an `error` when every attempted document's extraction
+///   failed (no model call worked: a missing CLI, a rate limit, bad output)
+///   or the run aborted (a DB read/write error mid-loop).
 pub async fn run_extraction(
     app: AppHandle,
     user_db: UserDbPool,
@@ -124,54 +132,161 @@ pub async fn run_extraction(
     run_id: String,
     schema: KbExtractionSchema,
 ) -> Result<(), AppError> {
-    let docs = crate::engine::kb_ingest::list_kb_documents(&user_db, &kb_id, None, None)?;
-    let indexed: Vec<_> = docs.into_iter().filter(|d| d.status == "indexed").collect();
+    let mut emit = |progress: &KbExtractionProgress| emit_progress(&app, progress);
+    run_extraction_with(
+        &user_db,
+        &kb_id,
+        &run_id,
+        &schema,
+        &mut emit,
+        |prompt, title, text| async move { extract_document(&prompt, &title, &text).await },
+    )
+    .await
+}
 
+/// Send one progress event. A dropped event is logged, not fatal: the run
+/// ledger row still records the outcome for the tab to read on reopen.
+pub fn emit_progress(app: &AppHandle, progress: &KbExtractionProgress) {
+    if let Err(e) = app.emit(PROGRESS_EVENT, progress) {
+        tracing::warn!(run_id = %progress.run_id, error = %e, "Failed to emit KB extraction progress");
+    }
+}
+
+/// The terminal `failed` event for a run that never produced its own (it
+/// panicked, or it aborted before the first document). Counts are unknown
+/// here, so they read zero; the reason is what matters.
+pub fn failed_progress(kb_id: &str, run_id: &str, error: &str) -> KbExtractionProgress {
+    KbExtractionProgress {
+        run_id: run_id.to_string(),
+        kb_id: kb_id.to_string(),
+        status: "failed".into(),
+        error: Some(error.to_string()),
+        ..Default::default()
+    }
+}
+
+/// The run loop with its two side doors injected (event sink, per-document
+/// extractor) so the terminal-state contract is testable without a window or
+/// a model CLI.
+async fn run_extraction_with<F, Fut>(
+    user_db: &UserDbPool,
+    kb_id: &str,
+    run_id: &str,
+    schema: &KbExtractionSchema,
+    emit: &mut (dyn FnMut(&KbExtractionProgress) + Send),
+    extract: F,
+) -> Result<(), AppError>
+where
+    F: Fn(String, String, String) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<ExtractedRow>, AppError>>,
+{
     let mut progress = KbExtractionProgress {
-        run_id: run_id.clone(),
-        kb_id: kb_id.clone(),
+        run_id: run_id.to_string(),
+        kb_id: kb_id.to_string(),
         status: "running".into(),
-        documents_total: indexed.len(),
-        documents_done: 0,
-        entities_found: 0,
-        current_document: None,
-        error: None,
+        ..Default::default()
     };
 
+    let outcome =
+        extract_documents(user_db, kb_id, run_id, schema, &mut progress, emit, extract).await;
+
+    progress.current_document = None;
+    let error = match outcome {
+        Err(e) => Some(e.to_string()),
+        Ok((last_error, documents_empty)) => {
+            let attempted = progress.documents_done.saturating_sub(documents_empty);
+            if attempted > 0 && progress.documents_failed == attempted {
+                Some(format!(
+                    "Extraction failed for all {attempted} document(s). Last error: {}",
+                    last_error.unwrap_or_default()
+                ))
+            } else {
+                None
+            }
+        }
+    };
+    // The ledger first, so a tab reopened after this event reads the same
+    // outcome. A ledger write that fails is still reported on the event.
+    let finalized = finalize_run(
+        user_db,
+        run_id,
+        progress.entities_found as i32,
+        error.as_deref(),
+    );
+    progress.status = if error.is_some() {
+        "failed"
+    } else {
+        "completed"
+    }
+    .into();
+    progress.error = match (&error, &finalized) {
+        (Some(e), _) => Some(e.clone()),
+        (None, Err(fe)) => Some(fe.to_string()),
+        (None, Ok(())) => None,
+    };
+    emit(&progress);
+    finalized?;
+    match error {
+        Some(e) => Err(AppError::Internal(format!("KB extraction run failed: {e}"))),
+        None => Ok(()),
+    }
+}
+
+/// The per-document loop. `Ok` carries the last per-document extraction
+/// error (if any) and how many documents had no text to extract from; `Err`
+/// is an abort.
+async fn extract_documents<F, Fut>(
+    user_db: &UserDbPool,
+    kb_id: &str,
+    run_id: &str,
+    schema: &KbExtractionSchema,
+    progress: &mut KbExtractionProgress,
+    emit: &mut (dyn FnMut(&KbExtractionProgress) + Send),
+    extract: F,
+) -> Result<(Option<String>, usize), AppError>
+where
+    F: Fn(String, String, String) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<ExtractedRow>, AppError>>,
+{
+    let docs = crate::engine::kb_ingest::list_kb_documents(user_db, kb_id, None, None)?;
+    let indexed: Vec<_> = docs.into_iter().filter(|d| d.status == "indexed").collect();
+    progress.documents_total = indexed.len();
+
     let schema_prompt = render_schema_for_prompt(&schema.entities);
+    let mut last_error: Option<String> = None;
+    let mut documents_empty = 0usize;
 
     for (i, doc) in indexed.iter().enumerate() {
         progress.current_document = Some(doc.title.clone());
-        let _ = app.emit(PROGRESS_EVENT, &progress);
+        emit(progress);
 
-        let (text, pages) = document_text(&user_db, &doc.id, EXTRACT_DOC_CHAR_CAP)?;
+        let (text, pages) = document_text(user_db, &doc.id, EXTRACT_DOC_CHAR_CAP)?;
         if text.trim().is_empty() {
             progress.documents_done = i + 1;
+            documents_empty += 1;
             continue;
         }
 
-        match extract_document(&schema_prompt, &doc.title, &text).await {
+        match extract(schema_prompt.clone(), doc.title.clone(), text).await {
             Ok(rows) => {
-                let stored = store_entities(&user_db, &run_id, &kb_id, &doc.id, &pages, rows)?;
+                let stored = store_entities(user_db, run_id, kb_id, &doc.id, &pages, rows)?;
                 progress.entities_found += stored;
             }
             Err(e) => {
-                // One bad document should not abort the whole run — record it
-                // and keep going, same posture as ingest_files.
+                // One bad document should not abort the whole run: count it
+                // and keep going, same posture as ingest_files. The count is
+                // what lets the run say "N of M failed" instead of a clean
+                // finish over an empty table.
                 tracing::warn!(doc = %doc.title, error = %e, "Entity extraction failed for document");
+                progress.documents_failed += 1;
+                last_error = Some(e.to_string());
             }
         }
 
         progress.documents_done = i + 1;
-        let _ = app.emit(PROGRESS_EVENT, &progress);
+        emit(progress);
     }
-
-    finalize_run(&user_db, &run_id, progress.entities_found as i32, None)?;
-    progress.status = "completed".into();
-    progress.current_document = None;
-    let _ = app.emit(PROGRESS_EVENT, &progress);
-
-    Ok(())
+    Ok((last_error, documents_empty))
 }
 
 /// Extract rows from one document's text against the schema.
@@ -496,6 +611,138 @@ mod tests {
         assert_eq!(ok.len(), 1);
 
         assert!(parse_schema_output("prose only").is_err());
+    }
+
+    fn seeded_run(docs: &[&str]) -> Result<(UserDbPool, KbExtractionSchema), AppError> {
+        let db = crate::db::init_test_user_db()?;
+        let conn = db.get()?;
+        conn.execute(
+            "INSERT INTO knowledge_bases (id, credential_id, name) VALUES ('kb', 'cred', 'KB')",
+            [],
+        )?;
+        for (i, doc) in docs.iter().enumerate() {
+            conn.execute(
+                "INSERT INTO kb_documents (id, kb_id, source_type, title, content_hash, status)
+                 VALUES (?1, 'kb', 'text', ?1, ?1, 'indexed')",
+                params![doc],
+            )?;
+            conn.execute(
+                "INSERT INTO kb_chunks (id, kb_id, document_id, chunk_index, content)
+                 VALUES (?1, 'kb', ?2, 0, 'footing F1 is 2m wide')",
+                params![format!("chunk-{i}"), doc],
+            )?;
+        }
+        let schema = KbExtractionSchema {
+            entities: vec![KbSchemaEntity {
+                entity_type: "footing".into(),
+                description: "a footing".into(),
+                fields: vec![],
+            }],
+        };
+        create_run(&db, "kb", "run", &schema)?;
+        Ok((db, schema))
+    }
+
+    fn run_row(db: &UserDbPool) -> Result<(String, Option<String>), AppError> {
+        let conn = db.get()?;
+        Ok(conn.query_row(
+            "SELECT status, error_message FROM kb_extraction_runs WHERE id = 'run'",
+            [],
+            |row| Ok((row.get("status")?, row.get("error_message")?)),
+        )?)
+    }
+
+    fn one_row() -> Vec<ExtractedRow> {
+        vec![ExtractedRow {
+            entity_type: "footing".into(),
+            entity_key: "F1".into(),
+            attributes: serde_json::json!({}),
+            page: None,
+            confidence: None,
+        }]
+    }
+
+    #[tokio::test]
+    async fn every_document_failing_finalizes_failed_not_completed() -> Result<(), AppError> {
+        let (db, schema) = seeded_run(&["a", "b"])?;
+        let mut events: Vec<KbExtractionProgress> = Vec::new();
+        let outcome = run_extraction_with(
+            &db,
+            "kb",
+            "run",
+            &schema,
+            &mut |p| events.push(p.clone()),
+            |_, _, _| async {
+                Err::<Vec<ExtractedRow>, _>(AppError::Internal("claude CLI not found".into()))
+            },
+        )
+        .await;
+        assert!(outcome.is_err());
+        let (status, error) = run_row(&db)?;
+        assert_eq!(status, "failed");
+        assert!(error.is_some_and(|e| e.contains("claude CLI not found")));
+        let last = events
+            .last()
+            .ok_or_else(|| AppError::Internal("no event".into()))?;
+        assert_eq!(last.status, "failed");
+        assert_eq!(last.documents_failed, 2);
+        assert!(last.error.is_some());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_partial_failure_completes_and_counts_the_failed_documents() -> Result<(), AppError> {
+        let (db, schema) = seeded_run(&["a", "b"])?;
+        let mut events: Vec<KbExtractionProgress> = Vec::new();
+        run_extraction_with(
+            &db,
+            "kb",
+            "run",
+            &schema,
+            &mut |p| events.push(p.clone()),
+            |_, title, _| async move {
+                if title == "a" {
+                    Ok(one_row())
+                } else {
+                    Err(AppError::Internal("rate limited".into()))
+                }
+            },
+        )
+        .await?;
+        let (status, error) = run_row(&db)?;
+        assert_eq!(status, "completed");
+        assert_eq!(error, None);
+        let last = events
+            .last()
+            .ok_or_else(|| AppError::Internal("no event".into()))?;
+        assert_eq!(last.status, "completed");
+        assert_eq!((last.documents_failed, last.entities_found), (1, 1));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_aborted_run_emits_a_terminal_failed_event() -> Result<(), AppError> {
+        let (db, schema) = seeded_run(&["a"])?;
+        // A storage failure mid-loop aborts the run (the `?` on store_entities).
+        db.get()?.execute_batch("DROP TABLE kb_entities;")?;
+        let mut events: Vec<KbExtractionProgress> = Vec::new();
+        let outcome = run_extraction_with(
+            &db,
+            "kb",
+            "run",
+            &schema,
+            &mut |p| events.push(p.clone()),
+            |_, _, _| async { Ok(one_row()) },
+        )
+        .await;
+        assert!(outcome.is_err());
+        let last = events
+            .last()
+            .ok_or_else(|| AppError::Internal("no event".into()))?;
+        assert_eq!(last.status, "failed");
+        assert!(last.error.is_some());
+        assert_eq!(run_row(&db)?.0, "failed");
+        Ok(())
     }
 
     #[test]

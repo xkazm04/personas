@@ -3,4 +3,10 @@
 /**
  * Progress event for a running extraction pass.
  */
-export type KbExtractionProgress = { runId: string, kbId: string, status: string, documentsTotal: number, documentsDone: number, entitiesFound: number, currentDocument: string | null, error: string | null, };
+export type KbExtractionProgress = { runId: string, kbId: string, status: string, documentsTotal: number, documentsDone: number, entitiesFound: number, 
+/**
+ * Documents whose extraction call failed (CLI missing, rate limit, bad
+ * output). The run goes on past them; when every attempted document
+ * failed the run itself ends `failed`.
+ */
+documentsFailed: number, currentDocument: string | null, error: string | null, };

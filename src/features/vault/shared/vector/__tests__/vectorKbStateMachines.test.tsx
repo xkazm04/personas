@@ -45,6 +45,7 @@ vi.mock('@/api/vault/database/vectorKb', async (importOriginal) => {
     kbInferSchema: vi.fn(),
     kbRunExtraction: vi.fn(),
     kbListEntities: vi.fn(),
+    kbListExtractionRuns: vi.fn(async () => []),
   };
 });
 
