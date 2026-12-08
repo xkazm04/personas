@@ -7069,6 +7069,7 @@ export type Translations = {
         schema_spec_section: string;
         schema_spec_placeholder: string;
         auto_explore_label: string;
+        subtype_convex_no_healthcheck: string;
       };
     };
     body: {
@@ -7600,6 +7601,7 @@ export type Translations = {
       extract_export_csv: string;
       extract_export_json: string;
       oauth_context_lost: string;
+      extract_partial_failure: string;
     };
     manager: {
       title: string;
