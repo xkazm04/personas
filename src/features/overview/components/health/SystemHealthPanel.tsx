@@ -3,7 +3,7 @@ import { Monitor } from 'lucide-react';
 
 import { ConfigurationPopup } from '@/features/overview/components/health/ConfigurationPopup';
 import { ContentBody, ContentBox, ContentHeader } from '@/features/shared/components/layout/ContentLayout';
-import { KitHost, Segmented, Surface, Toolbar } from '@/features/shared/components/kit';
+import { KitHost, Surface } from '@/features/shared/components/kit';
 import { useAutoInstaller } from '@/hooks/utility/data/useAutoInstaller';
 import { useTranslation } from '@/i18n/useTranslation';
 import { silentCatch } from '@/lib/silentCatch';
@@ -13,22 +13,18 @@ import { CrashLogsSection } from './CrashLogsSection';
 import { FooterActions } from './FooterActions';
 import type { HealthActionDeps } from './HealthActions';
 import { LogDiskUsageSection } from './LogDiskUsageSection';
-import { HealthBoardA } from './prototypes/HealthBoardA';
-import { HealthFusionD } from './prototypes/HealthFusionD';
 import { HealthMachineE } from './prototypes/HealthMachineE';
-import { HealthSpineB } from './prototypes/HealthSpineB';
-import { HealthTriageC } from './prototypes/HealthTriageC';
 import { litellmFields, ollamaFields, OllamaFooter } from './popupFieldConfigs';
-import { useHealthVariant, type HealthVariantId } from './healthVariant';
 import { useHealthSections } from './useHealthSections';
 
 /**
- * Home > System Check: the host of the five 2-layer prototypes (kit batch home-3).
+ * Home > System Check: the host of the "Machine" 2-layer layout (kit batch home-3).
  *
  * The owner's verdict on 2026-10-03 was "design unusable and that's why hidden behind a dev flag",
  * with the brief: layer 1 is a GRAPHICAL overview of each environment, layer 2 carries the
- * metadata and the action, and the header's re-run button comes out. This file owns only what is
- * common to all three: the chrome, the install / auth / popup wiring, and the switch between them.
+ * metadata and the action, and the header's re-run button comes out. Four studies (fusion, board,
+ * spine, triage) and the dev-only switch between them were retired on 2026-12-08 once `machine`
+ * was confirmed as System Check. This file owns the chrome and the install / auth / popup wiring.
  *
  * **The re-run button is gone from the header.** The panel already re-runs by itself on an auth
  * change (:below), on an install completing, on a saved Ollama key, on a saved LiteLLM
@@ -40,17 +36,15 @@ import { useHealthSections } from './useHealthSections';
  * stats in `LogDiskUsageSection`, the crash corpora in `CrashLogsSection`. Nothing waits on
  * anything else (`docs/design/overview-loading.md` law 6, adopted 2026-10-03).
  */
-// The two diagnostics this surface carries in a dev build -- the prototype switch and the crash
-// corpus -- are declared ONCE here rather than decided inside a render brace, which is the form
+// The diagnostic this surface carries in a dev build -- the crash corpus -- is declared ONCE here rather than decided inside a render brace, which is the form
 // `App.tsx:46-50` uses and the one the census rule `inline-dev-build-gate` asks for: the set of
 // things a production build hides stays enumerable from the top of the module. In prod Vite
-// replaces `import.meta.env.DEV` with `false`, so both branches fold away.
+// replaces `import.meta.env.DEV` with `false`, so the branch folds away.
 const SHOW_DIAGNOSTICS = import.meta.env.DEV;
 
 export function SystemHealthPanel({ onNext }: { onNext?: () => void }) {
   const { t } = useTranslation();
   const board = useHealthSections();
-  const [variant, setVariant] = useHealthVariant();
   const loginWithGoogle = useAuthStore((s) => s.loginWithGoogle);
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
   const authLoading = useAuthStore((s) => s.isLoading);
@@ -125,13 +119,7 @@ export function SystemHealthPanel({ onNext }: { onNext?: () => void }) {
             labels at FULL type size, which is the whole mechanism that keeps text out of the
             drawing. */}
         <KitHost testId="system-check">
-          {SHOW_DIAGNOSTICS && <VariantSwitch value={variant} onChange={setVariant} />}
-
-          {variant === 'machine' && <HealthMachineE board={board} deps={deps} />}
-          {variant === 'fusion' && <HealthFusionD board={board} deps={deps} />}
-          {variant === 'board' && <HealthBoardA board={board} deps={deps} />}
-          {variant === 'spine' && <HealthSpineB board={board} deps={deps} />}
-          {variant === 'triage' && <HealthTriageC board={board} deps={deps} />}
+          <HealthMachineE board={board} deps={deps} />
 
           <Surface>
             {/* CrashLogsSection owns its own collapsible header and its own chrome, so wrapping it
@@ -179,30 +167,5 @@ export function SystemHealthPanel({ onNext }: { onNext?: () => void }) {
         )}
       </ContentBody>
     </ContentBox>
-  );
-}
-
-/**
- * The dev-only switch between the three prototypes. The page harness writes the same persisted key
- * from `?kit=<id>`, so `shoot.mjs --kit board|spine|triage` shoots whichever one it is handed.
- */
-function VariantSwitch({ value, onChange }: { value: HealthVariantId; onChange: (v: HealthVariantId) => void }) {
-  const { t } = useTranslation();
-  const s = t.system_health;
-  return (
-    <Toolbar label={s.variant_label}>
-      <Segmented<HealthVariantId>
-        label={s.variant_label}
-        value={value}
-        onChange={onChange}
-        options={[
-          { v: 'machine', label: s.variant_machine },
-          { v: 'fusion', label: s.variant_fusion },
-          { v: 'board', label: s.variant_board },
-          { v: 'spine', label: s.variant_spine },
-          { v: 'triage', label: s.variant_triage },
-        ]}
-      />
-    </Toolbar>
   );
 }
