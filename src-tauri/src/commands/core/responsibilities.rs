@@ -198,9 +198,7 @@ fn retire_charters_for_recipe(
     recipe_id: &str,
 ) -> Result<u32, AppError> {
     let recipe_id = recipe_id.trim();
-    if recipe_id.is_empty() {
-        return Err(AppError::Validation("recipe_id is empty".into()));
-    }
+    personas_core::validation::require_non_empty("recipe_id", recipe_id)?;
     let mut retired = 0u32;
     for row in repo::list_by_persona(pool, persona_id, false)? {
         let born_from_this_recipe = row.spec.migrated_from_use_case_id.is_some()

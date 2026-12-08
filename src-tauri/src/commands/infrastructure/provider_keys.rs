@@ -97,11 +97,7 @@ pub async fn set_byom_provider_key(
     require_auth(&state).await?;
     let secret = parse_provider(&provider)?;
     let api_key = api_key.trim().to_string();
-    if api_key.is_empty() {
-        return Err(AppError::Validation(
-            "Provider key must not be empty".into(),
-        ));
-    }
+    personas_core::validation::require_non_empty("api_key", &api_key)?;
     let pool = state.db.clone();
     let task = tokio::task::spawn_blocking(move || set_key(&pool, secret, &api_key));
     task.await.map_err(|e| join_error("set provider key", e))?
