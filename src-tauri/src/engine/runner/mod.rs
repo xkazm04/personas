@@ -1890,13 +1890,14 @@ pub async fn run_execution(
                 .flatten()
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| "auto".to_string());
-        // Hosted delegate backends (Ollama Cloud) authenticate with the
-        // shared `ollama_api_key` setting. Unset for local Ollama.
-        let api_key =
-            crate::db::repos::core::settings::get(&pool, crate::db::settings_keys::OLLAMA_API_KEY)
-                .ok()
-                .flatten()
-                .filter(|s| !s.trim().is_empty());
+        // Hosted delegate backends (Ollama Cloud) authenticate with the Ollama
+        // key, which lives in the OS keyring since 8678ae717c (the plain
+        // `ollama_api_key` settings row is retired and always empty). Unset
+        // for local Ollama.
+        let api_key = crate::engine::provider_secrets::load(
+            crate::engine::provider_secrets::ProviderSecret::OllamaApiKey,
+        )
+        .filter(|s| !s.trim().is_empty());
         logger.log(&format!(
             "[mixed-engine] llm_delegate armed (mode: {}, model: {model}, base: {base}, auth: {})",
             engine_mode.as_deref().unwrap_or("?"),
