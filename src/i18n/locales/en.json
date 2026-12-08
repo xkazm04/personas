@@ -6749,7 +6749,10 @@
     "lcx9_last_measured": "Measured {time}",
     "lcx9_goal_label": "Goal",
     "lcx9_no_steps": "No steps yet",
-    "lcx9_open_one": "1 open item"
+    "lcx9_open_one": "1 open item",
+    "sweep_outcome_reviewed": "{count} reviewed",
+    "sweep_outcome_failed": "{count} failed: {names}",
+    "sweep_outcome_stopped": "stopped after two failures in a row, {count} not reviewed"
   },
   "vault": {
     "workspace_connect": "Workspace Connect",

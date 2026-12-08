@@ -6756,6 +6756,9 @@ export type Translations = {
     lcx9_goal_label: string;
     lcx9_no_steps: string;
     lcx9_open_one: string;
+    sweep_outcome_reviewed: string;
+    sweep_outcome_failed: string;
+    sweep_outcome_stopped: string;
   };
   vault: {
     workspace_connect: string;
