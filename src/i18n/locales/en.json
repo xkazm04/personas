@@ -9505,7 +9505,12 @@
         "open_incident": "Open incident",
         "trail_handled_total": "handled without you",
         "trail_most_recent": "most recent",
-        "trail_sources": "sources"
+        "trail_sources": "sources",
+        "col_outcome": "Outcome",
+        "outcome_needs_human": "Needs you",
+        "outcome_moot": "Nothing to resume",
+        "outcome_unrecorded": "Not recorded",
+        "open_continuation_run": "Open the continuation run"
       },
       "kpi_autonomous": "Autonomous"
     },

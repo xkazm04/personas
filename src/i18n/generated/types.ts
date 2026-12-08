@@ -9512,6 +9512,11 @@ export type Translations = {
         trail_handled_total: string;
         trail_most_recent: string;
         trail_sources: string;
+        col_outcome: string;
+        outcome_needs_human: string;
+        outcome_moot: string;
+        outcome_unrecorded: string;
+        open_continuation_run: string;
       };
       kpi_autonomous: string;
     };
