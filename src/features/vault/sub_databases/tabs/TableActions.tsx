@@ -1,5 +1,6 @@
-import { Zap, CheckCircle2, XCircle, Loader2 } from 'lucide-react';
+import { Zap, Loader2 } from 'lucide-react';
 import { useCredentialHealth } from '@/features/vault/shared/hooks/health/useCredentialHealth';
+import { HealthProbeBanner } from '@/features/vault/shared/playground/tabs/HealthProbeBanner';
 import { useTranslation } from '@/i18n/useTranslation';
 import Button from '@/features/shared/components/buttons/Button';
 
@@ -27,20 +28,11 @@ export function TestConnectionButton({ credentialId }: { credentialId: string })
         {isHealthchecking ? db.testing : db.test_connection}
       </Button>
 
+      {/* The vault's typed probe banner: "could not reach" and "could not
+          verify" are not a rejected key, so they never paint red or green. */}
       {result && !isHealthchecking && (
-        <div
-          className={`flex items-center gap-2 px-3 py-1.5 rounded-card typo-body ${
-            result.success
-              ? 'bg-status-success/10 text-status-success'
-              : 'bg-status-error/10 text-status-error'
-          }`}
-        >
-          {result.success ? (
-            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-          ) : (
-            <XCircle className="w-3.5 h-3.5 shrink-0" />
-          )}
-          <span className="truncate max-w-xs">{result.message}</span>
+        <div className="max-w-xs">
+          <HealthProbeBanner result={result} onRetry={checkStored} />
         </div>
       )}
     </div>
