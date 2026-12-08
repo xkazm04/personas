@@ -4,6 +4,7 @@ import { KitHost } from '@/features/shared/components/kit';
 import { useStandupLive } from './data/useStandupLive';
 import { buildView } from './model/buildView';
 import { INITIAL_UI, type UiState } from './model/keymap';
+import { ArmConfirm } from './parts/ArmConfirm';
 import { AwayRulesSheet } from './parts/AwayRulesSheet';
 import { DossierDrawer } from './parts/DossierDrawer';
 import { KeyLegend } from './parts/KeyLegend';
@@ -45,6 +46,7 @@ export default function StandupPanel() {
         />
       )}
       <KeyLegend open={c.ui.keys} onClose={() => c.set({ keys: false })} />
+      <ArmConfirm view={view} open={c.ui.confirmArm} busy={Boolean(source.busy.arm)} onArm={c.confirmArm} onCancel={c.cancelArm} />
     </KitHost>
   );
 }

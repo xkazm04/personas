@@ -4,7 +4,7 @@ import { Kbd } from './Kbd';
 
 const KEYS = [
   ['j k / ↑ ↓', 'move'], ['1-4', 'pick'], ['E', 'edit'], ['S', 'skip'], ['T', 'talk'], ['⌫', 'undo'],
-  ['↵ / →', 'dossier'], ['Esc / ←', 'close'], ['Z', 'zoom'], ['R', 'rules'], ['G', 'arm'], ['N', 'amend'], ['?', 'keys'],
+  ['↵ / →', 'dossier'], ['Esc / ←', 'close'], ['Z', 'zoom'], ['R', 'rules'], ['G ↵', 'arm'], ['N', 'amend'], ['?', 'keys'],
 ] as const;
 
 /** The discoverable half of the keymap: "?" or the footer's keyboard button opens it. */
