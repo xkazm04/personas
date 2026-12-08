@@ -565,7 +565,11 @@
     "delete_query_title": "Delete saved query?",
     "delete_query_body": "\"{title}\" and its query text will be removed. This action cannot be undone.",
     "filtered_count": "{matched} of {total}",
-    "rename_failed": "Could not rename credential. The old name is still saved."
+    "rename_failed": "Could not rename credential. The old name is still saved.",
+    "table_count_more": "{count}+ tables",
+    "key_count_more": "{count}+ keys",
+    "database_count_more": "{count}+ databases",
+    "filter_drain_capped": "Searched the first {count} tables only. Refine the filter to narrow it."
   },
   "dependencies": {
     "simulate_revocation": "Simulate Revocation",

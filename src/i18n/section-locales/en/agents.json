@@ -766,7 +766,10 @@
     "what_changed_tool_calls": "Tool calls: {from} -> {to}",
     "what_changed_model": "Model changed: {from} -> {to}",
     "what_changed_none": "No significant differences detected",
-    "replay_capped": "Showing the first {count} lines of this run's log. Longer output is not replayed."
+    "replay_capped": "Showing the first {count} lines of this run's log. Longer output is not replayed.",
+    "log_line_ceiling": "This log is longer than {count} lines. Only the first {count} are shown and copied.",
+    "log_tail_window": "Showing the last {shown} of {total} lines. Copy includes every line.",
+    "log_show_earlier": "Show earlier lines"
   },
   "lab": {
     "vr_title": "Versions & Ratings",
@@ -1172,7 +1175,10 @@
     "notify_mode_breed": "Breed",
     "notify_mode_evolve": "Evolution",
     "notify_mode_versions": "Versions",
-    "notify_mode_regression": "Regression"
+    "notify_mode_regression": "Regression",
+    "vr_load_failed": "Couldn't load this agent's versions.",
+    "arena_champion_tied": "Tied, no standing champion",
+    "arena_champion_tied_record": "{count} models tied at {wins} of {total} judged matches won · {runs} runs logged"
   },
   "design": {
     "select_agent": "Select an agent to start design analysis",

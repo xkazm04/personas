@@ -3841,7 +3841,10 @@
       "what_changed_tool_calls": "Tool calls: {from} -> {to}",
       "what_changed_model": "Model changed: {from} -> {to}",
       "what_changed_none": "No significant differences detected",
-      "replay_capped": "Showing the first {count} lines of this run's log. Longer output is not replayed."
+      "replay_capped": "Showing the first {count} lines of this run's log. Longer output is not replayed.",
+      "log_line_ceiling": "This log is longer than {count} lines. Only the first {count} are shown and copied.",
+      "log_tail_window": "Showing the last {shown} of {total} lines. Copy includes every line.",
+      "log_show_earlier": "Show earlier lines"
     },
     "lab": {
       "vr_title": "Versions & Ratings",
@@ -4247,7 +4250,10 @@
       "notify_mode_breed": "Breed",
       "notify_mode_evolve": "Evolution",
       "notify_mode_versions": "Versions",
-      "notify_mode_regression": "Regression"
+      "notify_mode_regression": "Regression",
+      "vr_load_failed": "Couldn't load this agent's versions.",
+      "arena_champion_tied": "Tied, no standing champion",
+      "arena_champion_tied_record": "{count} models tied at {wins} of {total} judged matches won · {runs} runs logged"
     },
     "design": {
       "select_agent": "Select an agent to start design analysis",
@@ -7306,7 +7312,11 @@
       "delete_query_title": "Delete saved query?",
       "delete_query_body": "\"{title}\" and its query text will be removed. This action cannot be undone.",
       "filtered_count": "{matched} of {total}",
-      "rename_failed": "Could not rename credential. The old name is still saved."
+      "rename_failed": "Could not rename credential. The old name is still saved.",
+      "table_count_more": "{count}+ tables",
+      "key_count_more": "{count}+ keys",
+      "database_count_more": "{count}+ databases",
+      "filter_drain_capped": "Searched the first {count} tables only. Refine the filter to narrow it."
     },
     "dependencies": {
       "simulate_revocation": "Simulate Revocation",
@@ -13184,7 +13194,8 @@
       "tpl_desc_clipboard": "Monitor clipboard content",
       "tpl_desc_app_focus": "Monitor foreground app changes",
       "tpl_desc_composite": "Multi-condition trigger with time window",
-      "unknown_persona": "Unknown persona"
+      "unknown_persona": "Unknown persona",
+      "commit_blocked_duplicate": "This route already exists"
     },
     "subscription_list": {
       "active": "Active",
@@ -14571,7 +14582,10 @@
       "policy_toast_reset_failed": "Failed to reset policy",
       "policy_load_corrupt_fallback": "BYOM policy could not be loaded - the stored JSON may be corrupt.",
       "policy_changed_section": "BYOM Policy",
-      "sparkline_daily": "daily"
+      "sparkline_daily": "daily",
+      "audit_load_failed": "The audit log could not be loaded.",
+      "audit_latest_count": "Showing the latest {count} entries.",
+      "audit_loading": "Loading audit entries"
     },
     "admin": {
       "title": "Admin",

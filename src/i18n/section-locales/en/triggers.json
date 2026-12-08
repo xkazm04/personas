@@ -180,7 +180,8 @@
     "tpl_desc_clipboard": "Monitor clipboard content",
     "tpl_desc_app_focus": "Monitor foreground app changes",
     "tpl_desc_composite": "Multi-condition trigger with time window",
-    "unknown_persona": "Unknown persona"
+    "unknown_persona": "Unknown persona",
+    "commit_blocked_duplicate": "This route already exists"
   },
   "subscription_list": {
     "active": "Active",

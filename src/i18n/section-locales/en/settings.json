@@ -593,7 +593,10 @@
     "policy_toast_reset_failed": "Failed to reset policy",
     "policy_load_corrupt_fallback": "BYOM policy could not be loaded - the stored JSON may be corrupt.",
     "policy_changed_section": "BYOM Policy",
-    "sparkline_daily": "daily"
+    "sparkline_daily": "daily",
+    "audit_load_failed": "The audit log could not be loaded.",
+    "audit_latest_count": "Showing the latest {count} entries.",
+    "audit_loading": "Loading audit entries"
   },
   "admin": {
     "title": "Admin",

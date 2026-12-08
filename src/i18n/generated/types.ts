@@ -3848,6 +3848,9 @@ export type Translations = {
       what_changed_model: string;
       what_changed_none: string;
       replay_capped: string;
+      log_line_ceiling: string;
+      log_tail_window: string;
+      log_show_earlier: string;
     };
     lab: {
       vr_title: string;
@@ -4254,6 +4257,9 @@ export type Translations = {
       notify_mode_evolve: string;
       notify_mode_versions: string;
       notify_mode_regression: string;
+      vr_load_failed: string;
+      arena_champion_tied: string;
+      arena_champion_tied_record: string;
     };
     design: {
       select_agent: string;
@@ -7313,6 +7319,10 @@ export type Translations = {
       delete_query_body: string;
       filtered_count: string;
       rename_failed: string;
+      table_count_more: string;
+      key_count_more: string;
+      database_count_more: string;
+      filter_drain_capped: string;
     };
     dependencies: {
       simulate_revocation: string;
@@ -13191,6 +13201,7 @@ export type Translations = {
       tpl_desc_app_focus: string;
       tpl_desc_composite: string;
       unknown_persona: string;
+      commit_blocked_duplicate: string;
     };
     subscription_list: {
       active: string;
@@ -14578,6 +14589,9 @@ export type Translations = {
       policy_load_corrupt_fallback: string;
       policy_changed_section: string;
       sparkline_daily: string;
+      audit_load_failed: string;
+      audit_latest_count: string;
+      audit_loading: string;
     };
     admin: {
       title: string;
