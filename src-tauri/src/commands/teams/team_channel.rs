@@ -174,6 +174,27 @@ pub fn list_team_channel(
     Ok(items)
 }
 
+/// The events lens: bus traffic emitted by team members. Served by
+/// `idx_pev_source_created` (migration e77) for the member filter; without
+/// it every channel poll scanned the whole event log.
+const EVENTS_LENS_SQL: &str = "SELECT e.id,
+            strftime('%Y-%m-%dT%H:%M:%SZ', datetime(e.created_at)) AS at,
+            e.event_type, e.payload, e.source_id, e.payload_iv,
+            (SELECT group_concat(sub.persona_id)
+               FROM persona_event_subscriptions sub
+              WHERE sub.event_type = e.event_type
+                AND sub.enabled = 1
+                AND sub.persona_id IN (SELECT persona_id FROM persona_team_members WHERE team_id = ?1)
+            ) AS consumers
+     FROM persona_events e
+     WHERE e.source_id IN (SELECT persona_id FROM persona_team_members WHERE team_id = ?1)
+       AND e.event_type != 'task_completed'
+       AND e.event_type NOT LIKE '\\_chain\\_%' ESCAPE '\\'
+       AND (strftime('%Y-%m-%dT%H:%M:%SZ', datetime(e.created_at)) < ?2
+            OR (strftime('%Y-%m-%dT%H:%M:%SZ', datetime(e.created_at)) = ?2
+                AND ('pe-' || e.id) < ?4))
+     ORDER BY at DESC, e.id DESC LIMIT ?3";
+
 /// The read-model itself, over a bare connection — the command is auth + this.
 /// Split out so the cursor and lens behaviour can be tested against a real
 /// SQLite schema without standing up an AppState.
@@ -267,25 +288,7 @@ pub(crate) fn read_channel(
 
     // --- 2. Bus traffic from team members ---
     if lenses.events {
-        let mut stmt = conn.prepare(
-            "SELECT e.id,
-                    strftime('%Y-%m-%dT%H:%M:%SZ', datetime(e.created_at)) AS at,
-                    e.event_type, e.payload, e.source_id, e.payload_iv,
-                    (SELECT group_concat(sub.persona_id)
-                       FROM persona_event_subscriptions sub
-                      WHERE sub.event_type = e.event_type
-                        AND sub.enabled = 1
-                        AND sub.persona_id IN (SELECT persona_id FROM persona_team_members WHERE team_id = ?1)
-                    ) AS consumers
-             FROM persona_events e
-             WHERE e.source_id IN (SELECT persona_id FROM persona_team_members WHERE team_id = ?1)
-               AND e.event_type != 'task_completed'
-               AND e.event_type NOT LIKE '\\_chain\\_%' ESCAPE '\\'
-               AND (strftime('%Y-%m-%dT%H:%M:%SZ', datetime(e.created_at)) < ?2
-                    OR (strftime('%Y-%m-%dT%H:%M:%SZ', datetime(e.created_at)) = ?2
-                        AND ('pe-' || e.id) < ?4))
-             ORDER BY at DESC, e.id DESC LIMIT ?3",
-        )?;
+        let mut stmt = conn.prepare(EVENTS_LENS_SQL)?;
         let rows = stmt.query_map(params![team_id, cursor, limit, cursor_id], |r| {
             // `persona_events.payload` is AES-encrypted at rest when `payload_iv`
             // is set (mirrors events::row_to_event). Decrypt here — reading the
@@ -1327,6 +1330,27 @@ mod tests {
     use rusqlite::Connection;
 
     const TEAM: &str = "team-1";
+
+    /// The events lens is served by the source index, not a scan of the
+    /// whole event log (direction `channel-events-scan-per-poll`).
+    #[test]
+    fn events_lens_searches_the_source_index() -> Result<(), AppError> {
+        let pool = init_test_db()?;
+        let conn = pool.get()?;
+        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {EVENTS_LENS_SQL}"))?;
+        let plan = stmt
+            .query_map(params![TEAM, "9999-12-31T23:59:59Z", 60, ""], |r| {
+                r.get::<_, String>("detail")
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        assert!(
+            plan.iter()
+                .any(|d| d.starts_with("SEARCH e USING INDEX idx_pev_source_created")),
+            "{plan:?}"
+        );
+        assert!(!plan.iter().any(|d| d == "SCAN e"), "{plan:?}");
+        Ok(())
+    }
 
     fn seed_team(conn: &Connection) {
         conn.execute(
