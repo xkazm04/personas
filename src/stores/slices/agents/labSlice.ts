@@ -171,6 +171,17 @@ function createLabCrud<TRun extends { id: string; status: LabRunStatus }, TResul
   // persona to drop from `labRunningPersonaIds` when the run ends, which is
   // NOT the selected persona once the operator has navigated away.
   let ownerPersonaId: string | null = null;
+  const fetchRuns = async (personaId: string) => {
+    const token = fetchRunsLatestWins.next();
+    try {
+      const runs = await calls.list(personaId, RUN_HISTORY_LIMIT);
+      if (!fetchRunsLatestWins.isCurrent(token)) return;
+      set({ [runsKey]: runs } as Partial<AgentStore>);
+    } catch (err) {
+      if (!fetchRunsLatestWins.isCurrent(token)) return;
+      reportError(err, `Failed to fetch ${label} runs`, set, { action: `lab.${label}.fetchRuns` });
+    }
+  };
   return {
     owner: () => ownerPersonaId,
     adoptOwner: (personaId) => { ownerPersonaId = personaId; },
@@ -179,32 +190,31 @@ function createLabCrud<TRun extends { id: string; status: LabRunStatus }, TResul
       ownerPersonaId = null;
       return id;
     },
-    fetchRuns: async (personaId) => {
-      const token = fetchRunsLatestWins.next();
-      try {
-        const runs = await calls.list(personaId, RUN_HISTORY_LIMIT);
-        if (!fetchRunsLatestWins.isCurrent(token)) return;
-        set({ [runsKey]: runs } as Partial<AgentStore>);
-      } catch (err) {
-        if (!fetchRunsLatestWins.isCurrent(token)) return;
-        reportError(err, `Failed to fetch ${label} runs`, set, { action: `lab.${label}.fetchRuns` });
-      }
-    },
+    fetchRuns,
     cancelRun: async (runId) => {
+      // Use the per-mode lifecycle (`lc`), not the legacy `labLifecycle`.
+      // arena, ab, matrix, eval each pass their own RunLifecycle instance
+      // with mode-specific state keys (isArenaRunning, isMatrixRunning, …).
+      // Calling `labLifecycle.markCancelled` here only resets the legacy
+      // `isLabRunning` flag and leaves the per-mode flag stuck `true` —
+      // the cancel button stays visible, the launch button stays disabled,
+      // and the persona orbit dot never clears until app restart.
       try {
         await calls.cancel(runId);
       } catch (err) {
         reportError(err, `Failed to cancel ${label} test`, set, { action: `lab.${label}.cancelRun` });
-      } finally {
-        // Use the per-mode lifecycle (`lc`), not the legacy `labLifecycle`.
-        // arena, ab, matrix, eval each pass their own RunLifecycle instance
-        // with mode-specific state keys (isArenaRunning, isMatrixRunning, …).
-        // Calling `labLifecycle.markCancelled` here only resets the legacy
-        // `isLabRunning` flag and leaves the per-mode flag stuck `true` —
-        // the cancel button stays visible, the launch button stays disabled,
-        // and the persona orbit dot never clears until app restart.
-        lc.markCancelled(set);
+        // A failed cancel does not mean the run stopped: the worker may still
+        // be running and spending. Re-read the run and mark it stopped only if
+        // its row is terminal; otherwise keep it running so the operator cannot
+        // launch a second run on top of one they believe is dead. The
+        // lifecycle's safety timeout stays the backstop for a stuck flag.
+        if (ownerPersonaId) await fetchRuns(ownerPersonaId);
+        // `runsKey` holds this mode's TRun[] by construction (createLabCrud's caller pairs them).
+        const row = (getState()[runsKey] as unknown as TRun[]).find((r) => r.id === runId);
+        if (row && TERMINAL_STATUSES.has(row.status)) lc.markCancelled(set);
+        return;
       }
+      lc.markCancelled(set);
     },
     fetchResults: async (runId) => {
       try {
