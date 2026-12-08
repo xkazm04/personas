@@ -1,7 +1,7 @@
 import { Plus, Trash2, ToggleLeft, ToggleRight, AlertTriangle, AlertCircle, Info } from 'lucide-react';
 import { SectionHeading } from '@/features/shared/components/layout/SectionHeading';
 import type { RoutingRule, TaskComplexity } from '@/api/system/byom';
-import { PROVIDER_OPTIONS, COMPLEXITY_OPTIONS, type PolicyWarning, type PolicyWarningSeverity } from '../libs/byomHelpers';
+import { ROUTING_PROVIDER_OPTIONS, COMPLEXITY_OPTIONS, type PolicyWarning, type PolicyWarningSeverity } from '../libs/byomHelpers';
 import { useTranslation } from '@/i18n/useTranslation';
 import Button from '@/features/shared/components/buttons/Button';
 import { Tooltip } from '@/features/shared/components/display/Tooltip';
@@ -124,7 +124,7 @@ export function ByomRoutingRules({ rules, warnings, onAdd, onUpdate, onRemove }:
                           worstSeverity ? SEVERITY_STYLES[worstSeverity].border : 'border-hair'
                         }`}
                       >
-                        {PROVIDER_OPTIONS.map((p) => (
+                        {ROUTING_PROVIDER_OPTIONS.map((p) => (
                           <option key={p.id} value={p.id}>{p.label}</option>
                         ))}
                       </select>
