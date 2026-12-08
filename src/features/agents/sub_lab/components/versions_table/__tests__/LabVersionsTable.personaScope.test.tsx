@@ -26,7 +26,7 @@ vi.mock('@/i18n/useTranslation', async (importOriginal) => {
     useTranslation: () => {
       const real = actual.useTranslation();
       const lab = { ...real.t.agents.lab } as Record<string, string>;
-      lab.vr_load_failed = lab.vr_load_failed ?? 'Versions failed to load';
+      lab.vr_load_failed = lab.vr_load_failed ?? "Couldn't load this agent's versions.";
       return { ...real, t: { ...real.t, agents: { ...real.t.agents, lab } } };
     },
   };
@@ -78,7 +78,7 @@ describe('LabVersionsTable persona scope', () => {
     labGetVersions.mockRejectedValueOnce(new Error('boom'));
     render(<LabVersionsTable />);
     const alert = await screen.findByRole('alert');
-    expect(alert.textContent).toContain('Versions failed to load');
+    expect(alert.textContent).toContain("Couldn't load this agent's versions");
     expect(screen.queryByText('v7')).toBeNull();
     expect(screen.queryByText('No versions yet')).toBeNull();
 

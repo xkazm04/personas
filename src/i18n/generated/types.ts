@@ -12083,6 +12083,9 @@ export type Translations = {
       view_details: string;
       rebuild: string;
       delete_template: string;
+      delete_confirm_title: string;
+      delete_confirm_title_unnamed: string;
+      delete_confirm_body: string;
     };
     connector_readiness: {
       click_to_add: string;

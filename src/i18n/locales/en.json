@@ -12076,7 +12076,10 @@
       "row_actions_label": "Row actions",
       "view_details": "View Details",
       "rebuild": "Rebuild",
-      "delete_template": "Delete template"
+      "delete_template": "Delete template",
+      "delete_confirm_title": "Delete \"{name}\"?",
+      "delete_confirm_title_unnamed": "Delete this template?",
+      "delete_confirm_body": "This template is removed for good. Personas already adopted from it are not affected."
     },
     "connector_readiness": {
       "click_to_add": "click to add credential",
