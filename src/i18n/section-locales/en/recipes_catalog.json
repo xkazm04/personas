@@ -248,5 +248,7 @@
   "_comment_adopted_params_failed_toast": "Warning toast when adoption succeeded but the parameter sync call failed outright, so the capability has no editable settings at all.",
   "adopted_params_failed_toast": "Adopted \"{title}\", but its settings could not be created",
   "_comment_removed_params_failed_toast": "Warning toast when removal succeeded but the parameter re-sync failed, so the detached capability's lines are still in the prompt.",
-  "removed_params_failed_toast": "Removed \"{title}\", but its settings could not be cleaned up"
+  "removed_params_failed_toast": "Removed \"{title}\", but its settings could not be cleaned up",
+  "adopted_charter_failed_toast": "Adopted \"{title}\", but it could not be added to the agent's responsibilities, so its runs will not see it",
+  "removed_charter_failed_toast": "Removed \"{title}\", but its responsibility could not be retired"
 }

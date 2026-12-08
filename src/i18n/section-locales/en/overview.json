@@ -535,7 +535,15 @@
     "backlog_execute_accepted": "Execute accepted",
     "backlog_execute_none": "No accepted items to execute.",
     "backlog_execute_queued": "Queued {count} tasks on the Run Desk.",
-    "view_report": "View report"
+    "view_report": "View report",
+    "delete_all_confirm_body_all_agents": "This permanently deletes all {count} reviews across all agents, whatever the current filter shows. This cannot be undone.",
+    "delete_all_done": "Deleted {count} reviews",
+    "reply_hint_attached": "Enter to send, Shift+Enter for a new line. Your replies are attached to your approve or reject decision.",
+    "caught_up_title": "All caught up",
+    "caught_up_subtitle": "Nothing is waiting for your decision.",
+    "no_match_title": "No {filter} reviews match",
+    "no_match_subtitle": "Try another filter or agent, or clear the filters.",
+    "clear_filters": "Clear filters"
   },
   "cockpit": {
     "title_default": "Cockpit",
@@ -830,7 +838,8 @@
     "range_today": "Today",
     "range_yesterday": "Yesterday",
     "range_days_ago": "{days} Days Ago",
-    "reports_badge": "Reports"
+    "reports_badge": "Reports",
+    "tool_performance_capped": "The busiest {count} tools; quieter tools in this window are not shown"
   },
   "llm_spend": {
     "section_title": "Headless LLM Spend",

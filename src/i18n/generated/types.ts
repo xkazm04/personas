@@ -9878,6 +9878,14 @@ export type Translations = {
       backlog_execute_none: string;
       backlog_execute_queued: string;
       view_report: string;
+      delete_all_confirm_body_all_agents: string;
+      delete_all_done: string;
+      reply_hint_attached: string;
+      caught_up_title: string;
+      caught_up_subtitle: string;
+      no_match_title: string;
+      no_match_subtitle: string;
+      clear_filters: string;
     };
     cockpit: {
       title_default: string;
@@ -10173,6 +10181,7 @@ export type Translations = {
       range_yesterday: string;
       range_days_ago: string;
       reports_badge: string;
+      tool_performance_capped: string;
     };
     llm_spend: {
       section_title: string;
@@ -16439,6 +16448,8 @@ export type Translations = {
     adopted_params_failed_toast: string;
     _comment_removed_params_failed_toast: string;
     removed_params_failed_toast: string;
+    adopted_charter_failed_toast: string;
+    removed_charter_failed_toast: string;
   };
   explore: {
     adopt_not_found: string;
