@@ -13,6 +13,7 @@ export const LOCAL = {
   projectsCount: 'projects',
   scanned: 'scanned',
   passportsFailed: "Couldn't build project passports",
+  rescanFailed: 'Rescan failed, showing the last readings',
   noProjects: 'No projects to compare yet',
   noProjectsHint: 'Register a project in Dev-Tools and scan its context map, then Rescan to build its readiness passport.',
   switchProject: 'Switch project',
