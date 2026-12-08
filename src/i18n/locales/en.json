@@ -4460,7 +4460,7 @@
       "st_swap_alt": "Set up an alternative",
       "st_unlinked_warn": "{count} connector(s) missing credentials -- execution blocked",
       "st_unlinked_hint": "Link or create credentials for all connectors to enable execution.",
-      "st_unhealthy_warn": "{count} connector(s) failed healthcheck -- execution may fail at runtime",
+      "st_unhealthy_warn": "{count} connector(s) failed healthcheck. Runs are blocked until the credential passes a re-test or is re-linked.",
       "st_unhealthy_hint": "Re-test or re-link credentials for failing connectors.",
       "st_required": "{count} connector(s) required",
       "st_healthy": "{count} healthy",
