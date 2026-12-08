@@ -211,14 +211,91 @@ fn finish_scan(
     pool: &crate::db::DbPool,
     origin: &str,
     status: BrowserScanStatus,
-    scan: Option<&BrowserSiteScan>,
+    scan: &BrowserSiteScan,
+    tier: Option<u8>,
 ) {
-    let tier = scan.map(|s| s.tier);
-    let report = scan.and_then(|s| serde_json::to_string(s).ok());
+    file_scan(pool, origin, status, scan, tier);
+    announce_scan(app, origin, status, tier);
+}
+
+/// The durable half of [`finish_scan`], without the event (testable on a pool).
+fn file_scan(
+    pool: &crate::db::DbPool,
+    origin: &str,
+    status: BrowserScanStatus,
+    scan: &BrowserSiteScan,
+    tier: Option<u8>,
+) {
+    let report = serde_json::to_string(scan).ok();
     if let Err(e) = repo::set_scan(pool, origin, status, tier, report.as_deref(), None) {
         tracing::error!(origin = %origin, error = %e, "browser scan: could not file the result");
     }
-    announce_scan(app, origin, status, tier);
+}
+
+/// Mark `site` as being scanned. The row KEEPS its previous report and tier
+/// while the scan runs: the report is the only place the login form's refs
+/// live, and nulling it made `browser_login` refuse a site for the whole
+/// ten minutes a rescan may take.
+fn mark_scan_running(
+    pool: &crate::db::DbPool,
+    site: &BrowserSite,
+) -> Result<BrowserSite, AppError> {
+    let prior = site
+        .scan_report
+        .as_ref()
+        .map(|r| serde_json::to_string(&r.0))
+        .transpose()?;
+    repo::set_scan(
+        pool,
+        &site.origin,
+        BrowserScanStatus::Running,
+        site.scan_tier,
+        prior.as_deref(),
+        None,
+    )
+}
+
+/// How a failed rescan's notes begin, and where the previous scan's own notes
+/// follow (kept, so a probe-only report still says it was a probe).
+const RESCAN_FAILED_PREFIX: &str = "rescan failed: ";
+const RESCAN_KEPT_SEPARATOR: &str = " | kept from the previous scan: ";
+
+/// What a FAILED scan files, and with which tier.
+///
+/// With no previous report (a first scan) this is today's shape: an empty
+/// report whose `notes` carry the reason, tier 0. With one, the previous
+/// report and tier are KEPT, so a rescan that fails for an unrelated reason
+/// (bridge down, CLI usage limit, timeout) cannot downgrade a working site or
+/// lose its login form; only `notes` changes, to the reason followed by the
+/// previous scan's own notes. Repeated failures do not stack prefixes.
+fn failed_scan_record(
+    prior: Option<&BrowserSiteScan>,
+    prior_tier: Option<u8>,
+    reason: String,
+) -> (BrowserSiteScan, Option<u8>) {
+    let Some(prior) = prior else {
+        let scan = BrowserSiteScan {
+            notes: reason,
+            ..Default::default()
+        };
+        let tier = Some(scan.tier);
+        return (scan, tier);
+    };
+    let base = match prior.notes.strip_prefix(RESCAN_FAILED_PREFIX) {
+        Some(rest) => rest
+            .split_once(RESCAN_KEPT_SEPARATOR)
+            .map(|(_, kept)| kept)
+            .unwrap_or(""),
+        None => prior.notes.as_str(),
+    };
+    let notes = if base.is_empty() {
+        format!("{RESCAN_FAILED_PREFIX}{reason}")
+    } else {
+        format!("{RESCAN_FAILED_PREFIX}{reason}{RESCAN_KEPT_SEPARATOR}{base}")
+    };
+    let mut kept = prior.clone();
+    kept.notes = notes;
+    (kept, prior_tier.or(Some(prior.tier)))
 }
 
 /// The deterministic fallback when no `claude` CLI is installed.
@@ -443,15 +520,13 @@ pub fn browser_scan_site(
             "a scan of {origin} is already running"
         )));
     }
-    let running = repo::set_scan(
-        &state.db,
-        &origin,
-        BrowserScanStatus::Running,
-        site.scan_tier,
-        None,
-        None,
-    )?;
+    let running = mark_scan_running(&state.db, &site)?;
     announce_scan(&app, &origin, BrowserScanStatus::Running, site.scan_tier);
+    // What a failed scan falls back to: the report and tier the row had
+    // before this scan started (see `failed_scan_record`).
+    let prior = site.scan_report.as_ref().map(|r| r.0.clone());
+    let prior_tier = site.scan_tier;
+    let panic_prior = prior.clone();
 
     let pool = state.db.clone();
     let label = if site.label.trim().is_empty() {
@@ -479,7 +554,8 @@ pub fn browser_scan_site(
                     &pool,
                     &origin_task,
                     BrowserScanStatus::Proposed,
-                    Some(&scan),
+                    &scan,
+                    Some(scan.tier),
                 ),
                 // No CLI on this machine: answer with the deterministic subset a
                 // backend can prove, labelled as exactly that.
@@ -490,21 +566,20 @@ pub fn browser_scan_site(
                         &pool,
                         &origin_task,
                         BrowserScanStatus::Proposed,
-                        Some(&scan),
+                        &scan,
+                        Some(scan.tier),
                     );
                 }
                 Err(reason) => {
                     tracing::warn!(origin = %origin_task, %reason, "browser scan failed");
-                    let scan = BrowserSiteScan {
-                        notes: reason,
-                        ..Default::default()
-                    };
+                    let (scan, tier) = failed_scan_record(prior.as_ref(), prior_tier, reason);
                     finish_scan(
                         &app,
                         &pool,
                         &origin_task,
                         BrowserScanStatus::Failed,
-                        Some(&scan),
+                        &scan,
+                        tier,
                     );
                 }
             }
@@ -513,16 +588,16 @@ pub fn browser_scan_site(
         // a row stuck on `running` forever is the failure mode, and a panic
         // is the one exit `run_scan_turn` cannot report itself.
         move |msg| async move {
-            let scan = BrowserSiteScan {
-                notes: format!("the scan task panicked: {msg}"),
-                ..Default::default()
-            };
+            let reason = format!("the scan task panicked: {msg}");
+            tracing::warn!(origin = %panic_origin, %reason, "browser scan failed");
+            let (scan, tier) = failed_scan_record(panic_prior.as_ref(), prior_tier, reason);
             finish_scan(
                 &panic_app,
                 &panic_pool,
                 &panic_origin,
                 BrowserScanStatus::Failed,
-                Some(&scan),
+                &scan,
+                tier,
             );
         },
     );
@@ -629,6 +704,96 @@ mod scan_tests {
         let scan = parse_site_finding(&line).expect("still parses");
         assert_eq!(scan.tier, 2);
         assert_eq!(scan.operable_count, 12, "the rest of the report survives");
+    }
+
+    /// A rescan keeps the confirmed report (and its login form) while it runs
+    /// and after it fails; the failure reason is on the row.
+    #[test]
+    fn a_failed_rescan_keeps_the_previous_report_and_tier() {
+        let pool = crate::db::init_test_db().expect("test db");
+        let origin = "https://rescan-keeps.example";
+        repo::upsert(
+            &pool,
+            UpsertBrowserSiteInput {
+                origin: origin.into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut confirmed = parse_site_finding(GOOD).unwrap();
+        confirmed.login_form = Some(personas_core::models::BrowserLoginForm {
+            user_ref: "ref_1".into(),
+            pass_ref: "ref_2".into(),
+            submit_ref: "ref_3".into(),
+        });
+        let json = serde_json::to_string(&confirmed).unwrap();
+        repo::set_scan(
+            &pool,
+            origin,
+            BrowserScanStatus::Confirmed,
+            Some(2),
+            Some(&json),
+            None,
+        )
+        .unwrap();
+        let site = repo::get(&pool, origin).unwrap().unwrap();
+
+        // While the rescan runs, the row still carries the previous report.
+        let running = mark_scan_running(&pool, &site).unwrap();
+        assert_eq!(running.scan_status, BrowserScanStatus::Running);
+        assert_eq!(running.scan_tier, Some(2));
+        assert_eq!(
+            running.scan_report.as_ref().map(|r| r.0.clone()),
+            Some(confirmed.clone()),
+            "a running rescan keeps the previous report"
+        );
+
+        // The rescan fails: the report, its login form and the tier survive.
+        let prior = site.scan_report.as_ref().map(|r| r.0.clone());
+        let (scan, tier) = failed_scan_record(
+            prior.as_ref(),
+            site.scan_tier,
+            "the local bridge server is not up".into(),
+        );
+        file_scan(&pool, origin, BrowserScanStatus::Failed, &scan, tier);
+        let failed = repo::get(&pool, origin).unwrap().unwrap();
+        assert_eq!(failed.scan_status, BrowserScanStatus::Failed);
+        assert_eq!(failed.scan_tier, Some(2));
+        let report = failed.scan_report.expect("kept").0;
+        assert_eq!(report.login_form, confirmed.login_form);
+        assert_eq!(report.operable_count, 12);
+        assert_eq!(
+            report.notes,
+            "rescan failed: the local bridge server is not up | kept from the previous scan: ok"
+        );
+
+        // A second failure does not stack prefixes.
+        let (again, _) = failed_scan_record(Some(&report), Some(2), "timeout".into());
+        assert_eq!(
+            again.notes,
+            "rescan failed: timeout | kept from the previous scan: ok"
+        );
+
+        // A successful rescan still replaces the report and lands as proposed.
+        let fresh = BrowserSiteScan {
+            tier: 1,
+            notes: "new".into(),
+            ..Default::default()
+        };
+        file_scan(&pool, origin, BrowserScanStatus::Proposed, &fresh, Some(1));
+        let proposed = repo::get(&pool, origin).unwrap().unwrap();
+        assert_eq!(proposed.scan_status, BrowserScanStatus::Proposed);
+        assert_eq!(proposed.scan_tier, Some(1));
+        assert_eq!(proposed.scan_report.unwrap().0, fresh);
+    }
+
+    /// A failed FIRST scan records its reason in `notes`, as before.
+    #[test]
+    fn a_failed_first_scan_records_its_reason() {
+        let (scan, tier) = failed_scan_record(None, None, "the scan did not finish".into());
+        assert_eq!(scan.notes, "the scan did not finish");
+        assert_eq!(scan.login_form, None);
+        assert_eq!(tier, Some(0));
     }
 
     /// Confirming moves only the status, and refuses anything but a proposal.
