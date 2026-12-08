@@ -57,9 +57,10 @@ pub(super) fn build_compress_prompt(
     // The model cannot turn "until October" into a date it does not know.
     // An expiry it has to guess at is an expiry it will guess wrong, and
     // this is one line against a whole class of silently mis-dated facts.
-    p.push_str(&format!(
-        "TODAY IS {}. Resolve any relative date against it.\n\n",
-        sim_clock::now().format("%Y-%m-%d")
+    // The window spans days, so the anchor for a relative date is the episode
+    // that said it, not today (see `date_grounding`).
+    p.push_str(&crate::companion::brain::consolidation::date_grounding(
+        &sim_clock::now().format("%Y-%m-%d").to_string(),
     ));
 
     p.push_str("RULES — non-negotiable:\n");
@@ -248,4 +249,34 @@ fn render_rule(prefix: &str, r: &procedural::Procedural) -> String {
         trigger = one_line(&r.trigger, RECONCILE_VALUE_CHARS / 2),
         behavior = one_line(&r.behavior, RECONCILE_VALUE_CHARS),
     )
+}
+
+#[cfg(test)]
+mod date_anchor_tests {
+    use super::build_compress_prompt;
+    use crate::companion::brain::episodic;
+
+    /// The compress window spans days, so "tomorrow" must resolve against the
+    /// day the episode was said, not the day the cycle runs.
+    #[test]
+    fn compress_prompt_anchors_relative_dates_to_the_episode() {
+        let episodes = vec![episodic::Episode {
+            id: "ep_1".into(),
+            session_id: "default".into(),
+            role: "user".into(),
+            content: "Code freeze until tomorrow.".into(),
+            file_path: String::new(),
+            created_at: "2026-08-03T09:00:00+00:00".into(),
+        }];
+        let prompt = build_compress_prompt(&episodes, &[]);
+        assert!(prompt.contains("TODAY IS "), "today is still stated");
+        assert!(prompt.contains("against the timestamp of the episode that said it"));
+        assert!(prompt.contains("never against today"));
+        assert!(prompt.contains("timestamps are UTC"));
+        assert!(
+            !prompt.contains("Resolve any relative date against it"),
+            "the old today-anchored instruction is gone"
+        );
+        assert!(prompt.find("TODAY IS ").unwrap() < prompt.find("<untrusted_episodes_").unwrap());
+    }
 }

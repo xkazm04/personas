@@ -1194,6 +1194,26 @@ fn is_valid_scope(s: &str) -> bool {
     matches!(s, "user" | "project" | "world")
 }
 
+/// The date-grounding paragraph both memory prompts carry (this manual pass and
+/// the sleep cycle's compress phase).
+///
+/// The evidence window spans days (seven on a first sleep cycle, longer after
+/// skipped nights), and each episode prints its own timestamp. "Until
+/// tomorrow" said on Monday means Tuesday whatever day the pass runs, so a
+/// relative date is anchored to the episode that said it; today only judges
+/// what has already lapsed. Timestamps are UTC, so a late-evening local
+/// message can carry the next day's date: the prompt says so instead of
+/// converting.
+pub(crate) fn date_grounding(today: &str) -> String {
+    format!(
+        "TODAY IS {today}. Use today only to judge whether something has already ended. \
+         Resolve a relative date (\"tomorrow\", \"Friday\", \"next week\", \"in two days\") \
+         against the timestamp of the episode that said it, never against today. Episode \
+         timestamps are UTC, so a message sent late in the evening can carry the next \
+         day's date.\n\n"
+    )
+}
+
 fn build_consolidation_prompt(
     episodes: &[episodic::Episode],
     facts: &[semantic::Fact],
@@ -1206,6 +1226,11 @@ fn build_consolidation_prompt(
          and propose updates to her semantic memory — distilled facts about the \
          user, his projects, and the world.\n\n",
     );
+    p.push_str(&date_grounding(
+        &crate::companion::brain::sim_clock::now()
+            .format("%Y-%m-%d")
+            .to_string(),
+    ));
     p.push_str(
         "RULES — non-negotiable:\n\
         1. Every proposal must cite at least one source episode_id from the \
@@ -1371,6 +1396,28 @@ mod tests {
     use crate::companion::brain::semantic::{FactInput, FactScope};
     use crate::companion::brain::test_home::TestHome;
     use chrono::Utc;
+
+    /// The manual pass states today and anchors relative dates to the episode
+    /// that said them, the same rule the sleep cycle's compress prompt carries.
+    #[test]
+    fn manual_prompt_states_today_and_the_episode_anchor() {
+        let episodes = vec![episodic::Episode {
+            id: "ep_1".into(),
+            session_id: "default".into(),
+            role: "user".into(),
+            content: "The freeze lifts tomorrow.".into(),
+            file_path: String::new(),
+            created_at: "2026-08-03T21:00:00+00:00".into(),
+        }];
+        let prompt = build_consolidation_prompt(&episodes, &[], None);
+        assert!(prompt.contains("TODAY IS "));
+        assert!(prompt.contains("against the timestamp of the episode that said it"));
+        assert!(prompt.contains("timestamps are UTC"));
+        assert!(
+            prompt.find("TODAY IS ").unwrap() < prompt.find("2026-08-03T21:00").unwrap(),
+            "the grounding is stated before the evidence"
+        );
+    }
 
     /// The sweep's throttle is a process-global atomic, so the tests that
     /// drive it must not run concurrently with each other.
