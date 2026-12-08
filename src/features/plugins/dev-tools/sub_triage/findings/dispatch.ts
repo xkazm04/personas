@@ -19,7 +19,8 @@
 // run is held (`last_status = "held"`) and the human dispatches from Idea Triage.
 // (The persona-trigger `pending_trigger_fires` machinery is a DIFFERENT system and does
 // not apply here — an earlier version of this comment wrongly claimed it did.)
-import { getIdea, listProjects, createTask, executeTask, updateIdea } from '@/api/devTools/devTools';
+import { getIdea, listProjects, createTask, executeTask, linkFleetTask } from '@/api/devTools/devTools';
+import { decideIdeaRow } from '@/lib/decisions/rowWrites';
 import { spawnSession } from '@/api/fleet/fleet';
 import { useSystemStore } from '@/stores/systemStore';
 import { useToastStore } from '@/stores/toastStore';
@@ -57,9 +58,13 @@ export async function dispatchFinding(
   const prompt = dispatchPrompt(idea);
 
   // Dispatching IS a decision to do the work — reflect that, so the finding doesn't
-  // sit in the triage deck pretending nobody has looked at it.
+  // sit in the triage deck pretending nobody has looked at it. Through the verdict
+  // door (the same one `dispatchIdeas` uses), so the decision memory is recorded;
+  // `'pending'` makes it a compare-and-swap against a verdict landing concurrently.
   if (idea.status === 'pending') {
-    await updateIdea(ideaId, { status: 'accepted' }).catch(silentCatch('dispatch:accept'));
+    await decideIdeaRow(ideaId, 'accept', { seenStatus: 'pending' }).catch(
+      silentCatch('dispatch:accept'),
+    );
   }
 
   if (target === 'runner') {
@@ -74,16 +79,27 @@ export async function dispatchFinding(
   const project = projects.find((p) => p.id === idea.project_id);
   if (!project?.root_path) throw new Error('Project has no root path for a Fleet session');
 
-  // A task row is still created, so the finding↔task link (and therefore VERIFICATION)
-  // works identically whichever executor ran it. Without this, a Fleet-dispatched
-  // finding could never be judged — and the two arms of the A/B would not be comparable.
-  const task = await createTask(idea.title, idea.project_id, prompt, idea.id).catch((e) => {
+  // The session opens FIRST: a failed spawn throws here and leaves no task row behind.
+  const sessionId = await spawnSession(project.root_path, [prompt]);
+
+  // Then a task row bound to that session, so the finding↔task link (and therefore
+  // VERIFICATION) works whichever executor ran it. The row carries the session id
+  // from the start, so a later Start batch never runs the work the operator is
+  // steering, and it completes when the session ends cleanly (an unclean end is
+  // released by the orphaned-task sweep). Only a completed task makes the finding
+  // verifiable. A link that fails leaves the session running unlinked: said so in
+  // the outcome rather than leaving an unbound queued row the runner would pick up.
+  const task = await linkFleetTask(
+    sessionId,
+    idea.title,
+    idea.project_id,
+    prompt,
+    idea.id,
+  ).catch((e) => {
     silentCatch('dispatch:fleetTask')(e);
     return null;
   });
-
-  await spawnSession(project.root_path, [prompt]);
-  return task ? 'opened a Fleet session (task linked)' : 'opened a Fleet session';
+  return task ? 'opened a Fleet session (task linked)' : 'opened a Fleet session (task not linked)';
 }
 
 /** Event handler: a `signal_dispatch_*` op fired. Reports the real outcome back

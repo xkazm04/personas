@@ -1255,6 +1255,27 @@ export const memorySkillContextPairs = (projectId: string): Promise<SkillContext
 export const executeTask = (taskId: string, model?: string) =>
   invoke<{ task_id: string }>("dev_tools_execute_task", { taskId, model: model ?? null });
 
+/**
+ * Link an operator-steered Fleet session to a new task row for a finding. The
+ * row carries the session id from the start (`running`, or `queued` while the
+ * session waits in the fleet queue), so the runner never starts it again, and
+ * it completes when the session ends cleanly.
+ */
+export const linkFleetTask = (
+  sessionId: string,
+  title: string,
+  projectId?: string,
+  description?: string,
+  sourceIdeaId?: string,
+) =>
+  invoke<DevTask>("dev_tools_link_fleet_task", {
+    sessionId,
+    title,
+    projectId,
+    description,
+    sourceIdeaId,
+  });
+
 /** `maxParallel` is the lane width — see `dev_tools_start_batch`'s own doc for
  *  what omitting it means (the fan-out, bounded only by the fleet's cap).
  *  `lanes[i]` pins task ids to strand `i`, in order. */

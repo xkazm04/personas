@@ -202,6 +202,7 @@ pub(super) fn shard(
         commands::infrastructure::task_executor::dev_tools_execute_task,
         commands::infrastructure::task_executor::dev_tools_start_batch,
         commands::infrastructure::task_executor::dev_tools_cancel_task_execution,
+        commands::infrastructure::task_executor::dev_tools_link_fleet_task,
         commands::infrastructure::task_executor::dev_tools_start_auto_run,
         commands::infrastructure::task_executor::dev_tools_cancel_auto_run,
         commands::infrastructure::task_executor::dev_tools_get_auto_run_status,
