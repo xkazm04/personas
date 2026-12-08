@@ -1163,6 +1163,13 @@ export interface MemoryCoverage {
   covered: number;
   windowDays: number;
   unanchored: number;
+  /** Fresh (window) node count per context that has any; `covered` is its length. */
+  perContext: ContextFreshCount[];
+}
+
+export interface ContextFreshCount {
+  contextId: string;
+  freshNodes: number;
 }
 
 /** Ingest `<root>/.personas/memory-outbox.jsonl` into the project's ledger.

@@ -217,6 +217,16 @@ pub struct MemoryCoverage {
     pub window_days: i32,
     /// Active nodes not anchored to any context (excluded from coverage math).
     pub unanchored: i32,
+    /// Fresh node count for every context that has one (same window);
+    /// `covered` is this list's length.
+    pub per_context: Vec<ContextFreshCount>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextFreshCount {
+    pub context_id: String,
+    pub fresh_nodes: i32,
 }
 
 fn outbox_path(root: &str) -> PathBuf {
@@ -1289,6 +1299,43 @@ mod tests {
     }
 
     #[test]
+    fn coverage_counts_every_fresh_node_per_context_in_the_window() -> Result<(), AppError> {
+        let pool = crate::db::init_test_db()?;
+        let conn = pool.get().map_err(|e| AppError::Internal(e.to_string()))?;
+        conn.execute(
+            "INSERT INTO dev_projects (id, name, root_path, status, created_at, updated_at)
+             VALUES ('p1', 'P', '/tmp/p', 'active', datetime('now'), datetime('now'))",
+            [],
+        )
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+        // 60 fresh nodes over three contexts (more than the list cap of 50)...
+        for i in 0..60 {
+            let ctx = ["ctx_a", "ctx_b", "ctx_c"][i % 3];
+            conn.execute(
+                "INSERT INTO memory_nodes (id, project_id, context_id, title, updated_at)
+                 VALUES (?1, 'p1', ?2, 't', datetime('now', ?3))",
+                rusqlite::params![format!("n{i}"), ctx, format!("-{} minutes", i)],
+            )
+            .map_err(|e| AppError::Internal(e.to_string()))?;
+        }
+        // ...and a fourth context whose only node is 40 days old.
+        conn.execute(
+            "INSERT INTO memory_nodes (id, project_id, context_id, title, updated_at)
+             VALUES ('old', 'p1', 'ctx_old', 't', datetime('now', '-40 days'))",
+            [],
+        )
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+
+        let counts = fresh_nodes_by_context(&conn, "p1")?;
+        let got: Vec<(&str, i32)> = counts
+            .iter()
+            .map(|c| (c.context_id.as_str(), c.fresh_nodes))
+            .collect();
+        assert_eq!(got, vec![("ctx_a", 20), ("ctx_b", 20), ("ctx_c", 20)]);
+        Ok(())
+    }
+
+    #[test]
     fn slug_collapses_and_caps() {
         assert_eq!(slug("Hello, World!"), "hello-world");
         assert_eq!(slug("  --x--  "), "x");
@@ -1334,15 +1381,10 @@ pub fn dev_tools_memory_coverage(
             .map_err(|e| AppError::Internal(e.to_string()))
     };
     let contexts = q("SELECT COUNT(*) FROM dev_contexts WHERE project_id = ?1")?;
-    let covered = conn
-        .query_row(
-            "SELECT COUNT(DISTINCT context_id) FROM memory_nodes
-             WHERE project_id = ?1 AND status = 'active' AND context_id IS NOT NULL
-               AND datetime(updated_at) >= datetime('now', ?2)",
-            rusqlite::params![project_id, format!("-{FRESH_DAYS} days")],
-            |r| r.get::<_, i32>(0),
-        )
-        .map_err(|e| AppError::Internal(e.to_string()))?;
+    // One grouped read over the window; `covered` is its row count, so the
+    // headline and the per-context ranking can never disagree.
+    let per_context = fresh_nodes_by_context(&conn, &project_id)?;
+    let covered = i32::try_from(per_context.len()).unwrap_or(i32::MAX);
     let unanchored = q("SELECT COUNT(*) FROM memory_nodes
          WHERE project_id = ?1 AND status = 'active' AND context_id IS NULL")?;
     Ok(MemoryCoverage {
@@ -1350,5 +1392,38 @@ pub fn dev_tools_memory_coverage(
         covered,
         window_days: FRESH_DAYS as i32,
         unanchored,
+        per_context,
     })
+}
+
+/// Fresh (window) active node count per context, one row per context that
+/// has any. The Coverage pipeline ranks from this; it used to count the 50
+/// newest nodes of `dev_tools_memory_list` client-side, with no window, so
+/// every context outside those 50 read 0 and an old-only context read covered.
+fn fresh_nodes_by_context(
+    conn: &rusqlite::Connection,
+    project_id: &str,
+) -> Result<Vec<ContextFreshCount>, AppError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT context_id, COUNT(id) AS fresh_nodes FROM memory_nodes
+             WHERE project_id = ?1 AND status = 'active' AND context_id IS NOT NULL
+               AND datetime(updated_at) >= datetime('now', ?2)
+             GROUP BY context_id ORDER BY context_id",
+        )
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+    let rows = stmt
+        .query_map(
+            rusqlite::params![project_id, format!("-{FRESH_DAYS} days")],
+            |r| {
+                Ok(ContextFreshCount {
+                    context_id: r.get("context_id")?,
+                    fresh_nodes: r.get("fresh_nodes")?,
+                })
+            },
+        )
+        .map_err(|e| AppError::Internal(e.to_string()))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+    Ok(rows)
 }
