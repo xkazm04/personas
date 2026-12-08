@@ -18,14 +18,16 @@ use crate::error::AppError;
 use crate::ipc_auth::require_auth;
 use crate::AppState;
 
-/// The live standup (the newest `draft` or `armed` revision), if any.
+/// The standup the page shows: the live one (the newest `draft` or `armed`
+/// revision, with its live report), else the last ended revision with its
+/// final report until the next open, else none.
 #[tauri::command]
 pub async fn standup_current(
     state: State<'_, Arc<AppState>>,
     app: AppHandle,
 ) -> Result<Option<Standup>, AppError> {
     require_auth(&state).await?;
-    service::current(&app).await
+    service::current_or_last_ended(&app).await
 }
 
 /// Open a standup: a fresh revision 1, or revision n+1 copied from the armed

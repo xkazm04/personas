@@ -20,7 +20,10 @@ import type { StandupItemPatch } from '@/lib/bindings/StandupItemPatch';
 /** Arming amends charters and queues dispatches across every accepted item. */
 const ARM_TIMEOUT_MS = 60_000;
 
-/** The live standup (newest draft or armed revision), or null when none is open. */
+/**
+ * The standup the page shows: the live one (newest draft or armed revision, with its live
+ * report), else the last ENDED revision with its final report until the next open, else null.
+ */
 export const standupCurrent = () => invoke<Standup | null>('standup_current');
 
 /** Open a standup: revision 1, or revision n+1 copied from the armed plan. */

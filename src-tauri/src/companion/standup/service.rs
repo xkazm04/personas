@@ -183,13 +183,38 @@ fn live_view(db: &DbPool, user_db: &UserDbPool) -> Result<Option<Standup>, AppEr
     Ok(plan::current(user_db)?.map(|s| with_live_report(db, user_db, s)))
 }
 
+/// What the Standup page shows: the live standup, else the last ENDED
+/// revision with its stored final report until the next open (operator
+/// decision 2026-12-08), else nothing.
+fn page_view(db: &DbPool, user_db: &UserDbPool) -> Result<Option<Standup>, AppError> {
+    match live_view(db, user_db)? {
+        Some(s) => Ok(Some(s)),
+        None => plan::last_ended(user_db),
+    }
+}
+
 /// The live standup (newest draft or armed revision), if any, carrying its
-/// live report (see [`with_live_report`]).
+/// live report (see [`with_live_report`]). The terminal client's door: a
+/// non-null answer is a standup it can still act on.
 pub async fn current(app: &AppHandle) -> Result<Option<Standup>, AppError> {
-    let (imported, pruned, current) = blocking(app, "current", |db, user_db| {
+    read_current(app, live_view).await
+}
+
+/// [`current`] for the Standup page (`standup_current`): when nothing is
+/// live, the last ended revision with its final report, so ending a standup
+/// leaves its report on the page until the next open.
+pub async fn current_or_last_ended(app: &AppHandle) -> Result<Option<Standup>, AppError> {
+    read_current(app, page_view).await
+}
+
+async fn read_current(
+    app: &AppHandle,
+    view: fn(&DbPool, &UserDbPool) -> Result<Option<Standup>, AppError>,
+) -> Result<Option<Standup>, AppError> {
+    let (imported, pruned, current) = blocking(app, "current", move |db, user_db| {
         let imported = import_terminal_plan_once(&db, &user_db);
         let pruned = prune_live_draft(&db, &user_db)?;
-        Ok((imported, pruned, live_view(&db, &user_db)?))
+        Ok((imported, pruned, view(&db, &user_db)?))
     })
     .await?;
     if let Some(id) = imported.filter(|id| pruned.as_deref() != Some(id.as_str())) {
@@ -280,38 +305,64 @@ pub async fn arm(app: &AppHandle, standup_id: &str) -> Result<Standup, AppError>
     Ok(out.standup)
 }
 
-/// End a revision and store its final report. Ending a draft amendment also
-/// ends the armed revision it amends: the standup as a whole is over.
-pub async fn end(app: &AppHandle, standup_id: &str) -> Result<Standup, AppError> {
-    let id = standup_id.to_string();
-    let (s, ended) = blocking(app, "end", move |db, user_db| {
-        let s = plan::require(&user_db, &id)?;
-        let mut ended = Vec::new();
-        let mut targets = vec![s.clone()];
-        if s.status == super::model::StandupStatus::Draft {
-            if let Some(parent) = s.parent_id.as_deref().map(|p| plan::get(&user_db, p)).transpose()?.flatten() {
-                if parent.status == super::model::StandupStatus::Armed {
-                    targets.push(parent);
-                }
+/// The body of [`end`]: end `id` (and, for a draft amendment, the armed
+/// revision it amends), storing each one's final report. A draft amendment
+/// writes no ledger of its own, so it stores its ARMED parent's report: the
+/// ended draft is the newest ended revision, the one the page goes on showing
+/// (`last_ended`), and it must carry what the standup produced. Returns the
+/// ended `id` and every revision this call ended.
+fn end_in(
+    db: &DbPool,
+    user_db: &UserDbPool,
+    id: &str,
+    now: i64,
+) -> Result<(Standup, Vec<String>), AppError> {
+    use super::model::StandupStatus;
+    let s = plan::require(user_db, id)?;
+    let mut targets = vec![s.clone()];
+    if s.status == StandupStatus::Draft {
+        if let Some(parent) = s
+            .parent_id
+            .as_deref()
+            .map(|p| plan::get(user_db, p))
+            .transpose()?
+            .flatten()
+        {
+            if parent.status == StandupStatus::Armed {
+                targets.push(parent);
             }
         }
-        let now = chrono::Utc::now().timestamp_millis();
-        for t in targets {
-            if t.status == super::model::StandupStatus::Ended {
-                continue;
-            }
-            let built = match report::build_with(&user_db, &db, &t.id) {
+    }
+    let mut built: std::collections::HashMap<String, Option<super::model::StandupReport>> =
+        std::collections::HashMap::new();
+    let mut ended = Vec::new();
+    for t in targets {
+        if t.status == StandupStatus::Ended {
+            continue;
+        }
+        let reported = reported_revision(user_db, &t)?.unwrap_or_else(|| t.id.clone());
+        let report = built
+            .entry(reported.clone())
+            .or_insert_with(|| match report::build_with(user_db, db, &reported) {
                 Ok(r) => Some(r),
                 Err(e) => {
                     tracing::warn!(standup_id = %t.id, error = %e, "standup: report not built; ending without one");
                     None
                 }
-            };
-            if plan::mark_ended(&user_db, &t.id, now, built.as_ref())? {
-                ended.push(t.id);
-            }
+            });
+        if plan::mark_ended(user_db, &t.id, now, report.as_ref())? {
+            ended.push(t.id);
         }
-        Ok((plan::require(&user_db, &id)?, ended))
+    }
+    Ok((plan::require(user_db, id)?, ended))
+}
+
+/// End a revision and store its final report. Ending a draft amendment also
+/// ends the armed revision it amends: the standup as a whole is over.
+pub async fn end(app: &AppHandle, standup_id: &str) -> Result<Standup, AppError> {
+    let id = standup_id.to_string();
+    let (s, ended) = blocking(app, "end", move |db, user_db| {
+        end_in(&db, &user_db, &id, chrono::Utc::now().timestamp_millis())
     })
     .await?;
     for id in ended {
@@ -516,6 +567,58 @@ mod tests {
         let live = live_view(&db, &user_db)?.expect("still live");
         assert_eq!(live.id, draft.id);
         assert!(live.report.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn an_ended_standup_stays_on_the_page_with_its_report_until_the_next_open(
+    ) -> Result<(), AppError> {
+        let (db, user_db) = (crate::db::init_test_db()?, crate::db::init_test_user_db()?);
+        let armed = armed_with_a_parked_ask(&user_db)?;
+
+        let (ended, which) = end_in(&db, &user_db, &armed.id, 5_000)?;
+        assert_eq!(which, vec![armed.id.clone()]);
+        assert_eq!(ended.status, super::super::model::StandupStatus::Ended);
+
+        // The re-read after `standup://updated`: nothing is live, the page
+        // still gets the ended revision with its final report.
+        assert!(
+            live_view(&db, &user_db)?.is_none(),
+            "the terminal door: none live"
+        );
+        let shown = page_view(&db, &user_db)?.expect("the ended standup stays readable");
+        assert_eq!(shown.id, armed.id);
+        assert_eq!(shown.ended_at, Some(5_000));
+        assert_eq!(
+            parked_summaries(&shown),
+            vec!["Parked for you: drop_table (schema)"]
+        );
+
+        // Opening a new standup replaces it.
+        let (fresh, created) = plan::open(&user_db, "dev-1", 6_000, &seeds(), None)?;
+        assert!(created);
+        assert_eq!(fresh.revision, 1);
+        assert_eq!(page_view(&db, &user_db)?.map(|s| s.id), Some(fresh.id));
+        Ok(())
+    }
+
+    #[test]
+    fn ending_a_draft_amendment_stores_the_armed_parents_report_on_both() -> Result<(), AppError> {
+        let (db, user_db) = (crate::db::init_test_db()?, crate::db::init_test_user_db()?);
+        let armed = armed_with_a_parked_ask(&user_db)?;
+        let (draft, _) = plan::open(&user_db, "dev-1", 4_000, &seeds(), None)?;
+
+        let (_, which) = end_in(&db, &user_db, &draft.id, 5_000)?;
+        assert_eq!(which, vec![draft.id.clone(), armed.id.clone()]);
+        let shown = page_view(&db, &user_db)?.expect("ended");
+        assert_eq!(shown.id, draft.id, "the newest revision is the one shown");
+        assert_eq!(shown.report.as_ref().map(|r| r.since_ms), Some(2_000));
+        assert_eq!(parked_summaries(&shown).len(), 1);
+        assert_eq!(
+            plan::require(&user_db, &armed.id)?.report,
+            shown.report,
+            "one report for the standup"
+        );
         Ok(())
     }
 

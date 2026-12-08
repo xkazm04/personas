@@ -321,6 +321,24 @@ pub fn current(pool: &UserDbPool) -> Result<Option<Standup>, AppError> {
     current_in(&conn)
 }
 
+/// The newest ENDED revision, with the final report `mark_ended` stored on
+/// it. The Standup page shows it while nothing is live (operator decision
+/// 2026-12-08: the last ended standup stays readable until the next open).
+pub fn last_ended(pool: &UserDbPool) -> Result<Option<Standup>, AppError> {
+    let conn = pool.get()?;
+    let row = conn
+        .query_row(
+            &format!(
+                "SELECT {COLUMNS} FROM companion_standup WHERE status = 'ended'
+                 ORDER BY ended_at DESC, revision DESC, id DESC LIMIT 1"
+            ),
+            [],
+            row_to_standup,
+        )
+        .optional()?;
+    row.map(into_standup).transpose()
+}
+
 /// The newest `opened_at` of any revision (the PLAN.json import watermark).
 pub fn latest_opened_at(pool: &UserDbPool) -> Result<Option<i64>, AppError> {
     let conn = pool.get()?;

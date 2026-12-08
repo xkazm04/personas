@@ -134,6 +134,16 @@ describe('buildView: a wire-shaped standup with the live report', () => {
     expect(v.rows.some((r) => r.state === 'waits')).toBe(true);
   });
 
+  it('the last ended revision reads as the ended life with its final report, nothing editable', () => {
+    const final = wire('armed').report;
+    if (!final) throw new Error('wire() always carries a report');
+    const v = live(wire('ended', { endedAt: 9_000, report: { ...final, createdAgents: [{ personaId: 'p-9', name: 'Triage', away: true }] } }));
+    expect(v.life).toBe('ended');
+    expect(v.sinceLast).toMatchObject({ moved: 1, parked: 1, created: ['Triage'] });
+    expect(v.rows.find((r) => r.state === 'waits')).toMatchObject({ headline: 'Parked for you: drop_table (schema)' });
+    expect(v.rows.find((r) => r.key === 'sti_1')).toMatchObject({ moved: 1, state: 'decided' });
+  });
+
   it('armed with no report (the build failed) stays the armed life, with no since line', () => {
     const v = live(wire('armed', { report: undefined }));
     expect(v.life).toBe('armed');
