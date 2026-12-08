@@ -3,12 +3,9 @@
  * auditing a gate wants. Every site's tier, scan state, write policy,
  * credential and enabled switch on one line, sortable, with the row actions at
  * the end. `UnifiedTable` brings the ghost-under-header loading state, the
- * settled-only empty state and the row-entrance cascade, so none of that is
- * hand-rolled here.
- *
- * It was one of three layouts behind a switcher until spark server-control
- * (2026-10-05) kept it as the only one; Edit opens the site modal, which now
- * carries the credential, the budget and the ask-first overrides too.
+ * settled-only empty state and the row-entrance cascade. Edit opens the site
+ * modal (credential, budget, ask-first overrides); Report opens the scan's
+ * report under the table, so Confirm is agreement with a survey you can read.
  */
 import { useState } from 'react';
 import { ExternalLink, ScanSearch, Check } from 'lucide-react';
@@ -23,6 +20,7 @@ import { useTranslation } from '@/i18n/useTranslation';
 
 import type { BrowserSite } from '../types';
 import { CredentialChip, PatternChip, ScanChip, TierChip, WritesChip } from './SiteChips';
+import { hasScanReport, ScanReportPanel } from './ScanReportPanel';
 
 export interface WhitelistLedgerProps {
   sites: readonly BrowserSite[];
@@ -51,6 +49,8 @@ export default function WhitelistLedger({
   // Remove drops the origin, its overrides and its credential binding with no
   // undo, so it asks first (a wildcard row revokes access to many sites).
   const [pendingRemove, setPendingRemove] = useState<BrowserSite | null>(null);
+  const [reportOrigin, setReportOrigin] = useState<string | null>(null);
+  const reportSite = sites.find((s) => s.origin === reportOrigin);
 
   const columns: TableColumn<BrowserSite>[] = [
     {
@@ -126,6 +126,9 @@ export default function WhitelistLedger({
           >
             {site.scanStatus === 'none' ? w.action_scan : w.action_rescan}
           </AsyncButton>
+          {hasScanReport(site) && (
+            <Button size="xs" variant="ghost" onClick={() => setReportOrigin(reportOrigin === site.origin ? null : site.origin)} data-testid={`whitelist-report-${site.origin}`}>{w.action_report}</Button>
+          )}
           {site.scanStatus === 'proposed' && (
             <AsyncButton
               size="xs"
@@ -174,19 +177,15 @@ export default function WhitelistLedger({
         // extend has no natural ceiling on how many origins it holds.
         rowHeight={56}
         density="compact"
-        defaultSortKey="origin"
-        defaultSortDir="asc"
-        ariaLabel={w.table_aria}
-        emptyArt="shield"
-        emptyTitle={w.empty_title}
-        emptyDescription={w.empty_description}
+        defaultSortKey="origin" defaultSortDir="asc"
+        ariaLabel={w.table_aria} emptyArt="shield"
+        emptyTitle={w.empty_title} emptyDescription={w.empty_description}
       />
+      {reportSite && hasScanReport(reportSite) && <ScanReportPanel site={reportSite} onClose={() => setReportOrigin(null)} />}
       {pendingRemove && (
         <ConfirmDialog
-          danger
-          title={w.action_remove}
+          danger title={w.action_remove} confirmLabel={w.action_remove}
           body={tx(w.remove_body, { origin: pendingRemove.origin })}
-          confirmLabel={w.action_remove}
           onConfirm={async () => {
             const site = pendingRemove;
             setPendingRemove(null);
