@@ -15,6 +15,7 @@ export default function TourLauncher() {
   const tourStepCompleted = useTourStore((s) => s.tourStepCompleted);
   const tourActiveTourId = useTourStore((s) => s.tourActiveTourId);
   const tourCompletionMap = useTourStore((s) => s.tourCompletionMap);
+  const tourStepsByTour = useTourStore((s) => s.tourStepsByTour);
   // Onboarding modal owns the screen — see precedence contract in
   // `src/features/onboarding/README.md`. While the welcome modal is
   // open we hide the launcher button so the user only sees one
@@ -45,9 +46,12 @@ export default function TourLauncher() {
   // tour's map, so counting all truthy values showed e.g. "Resume 5/4" on
   // the getting-started launcher after finishing a different 5-step tour.
   // (Mirrors GuidedTour's per-tour computation.)
+  // The fallback tour is not the active one, so read ITS saved steps
+  // (`tourStepsByTour`), not the active tour's map filtered by its ids.
+  const fallbackSteps = tourId === tourActiveTourId ? tourStepCompleted : (tourStepsByTour[tourId] ?? {});
   const completedCount = activeIsResumable
     ? activeCompleted
-    : steps.filter((s) => tourStepCompleted[s.id]).length;
+    : steps.filter((s) => fallbackSteps[s.id]).length;
   const totalSteps = steps.length;
   const hasProgress = completedCount > 0;
 

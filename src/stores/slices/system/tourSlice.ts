@@ -1365,6 +1365,14 @@ export interface TourSlice {
   tourCredentialInteractions: { categoriesBrowsed: string[]; connectorsViewed: number };
   /** Per-tour completion tracking for Learning center */
   tourCompletionMap: Record<TourId, boolean>;
+  /**
+   * Per-tour completed-step maps, for display (Home > Learning cards). Hydrated
+   * from every tour in `guided-tour-state` and kept in step wherever this slice
+   * writes a tour's `completedSteps` (persistCurrentTour / startTour / resetTour).
+   * `tourStepCompleted` is only the ACTIVE tour's map; reading it for every card
+   * drew a paused tour as never started.
+   */
+  tourStepsByTour: Record<string, Record<string, boolean>>;
 
   /**
    * Start (or restart) a tour. `opts.preCompletedSteps` carries over steps a
@@ -1433,6 +1441,11 @@ export const createTourSlice: StateCreator<
   for (const [id, state] of Object.entries(persisted?.tours ?? {})) {
     if (isDynamicTourId(id) && state?.completed) completionMap[id] = true;
   }
+  // Every tour's own saved steps, not just the active one's.
+  const stepsByTour: Record<string, Record<string, boolean>> = {};
+  for (const [id, state] of Object.entries(persisted?.tours ?? {})) {
+    if (state?.completedSteps) stepsByTour[id] = state.completedSteps;
+  }
 
   function getPersistedTours(): PersistedTourState['tours'] {
     const existing = loadPersistedState();
@@ -1460,6 +1473,9 @@ export const createTourSlice: StateCreator<
       subStepIndex: s.tourSubStepIndex,
     };
     persistState({ tours });
+    if (s.tourStepsByTour[s.tourActiveTourId] !== s.tourStepCompleted) {
+      set({ tourStepsByTour: { ...s.tourStepsByTour, [s.tourActiveTourId]: s.tourStepCompleted } });
+    }
   }
 
   return {
@@ -1479,6 +1495,7 @@ export const createTourSlice: StateCreator<
     tourAppearanceBaseline: null,
     tourCredentialInteractions: { categoriesBrowsed: [], connectorsViewed: 0 },
     tourCompletionMap: completionMap,
+    tourStepsByTour: stepsByTour,
 
     startTour: (tourId?: TourId, opts?: { preCompletedSteps?: string[] }) => {
       const id = tourId ?? get().tourActiveTourId;
@@ -1565,6 +1582,7 @@ export const createTourSlice: StateCreator<
         tourDismissed: false,
         tourCurrentStepIndex: resumeIndex,
         tourStepCompleted: ts.completedSteps,
+        tourStepsByTour: { ...get().tourStepsByTour, [id]: ts.completedSteps },
         tourSubStepIndex: hasProgress ? ts.subStepIndex : 0,
         tourCredentialInteractions: { categoriesBrowsed: [], connectorsViewed: 0 },
         tourAppearanceBaseline: null,
@@ -1678,9 +1696,13 @@ export const createTourSlice: StateCreator<
           tourAppearanceBaseline: null,
           tourCredentialInteractions: { categoriesBrowsed: [], connectorsViewed: 0 },
           tourCompletionMap: { ...get().tourCompletionMap, [id]: false },
+          tourStepsByTour: { ...get().tourStepsByTour, [id]: {} },
         });
       } else {
-        set({ tourCompletionMap: { ...get().tourCompletionMap, [id]: false } });
+        set({
+          tourCompletionMap: { ...get().tourCompletionMap, [id]: false },
+          tourStepsByTour: { ...get().tourStepsByTour, [id]: {} },
+        });
       }
     },
 

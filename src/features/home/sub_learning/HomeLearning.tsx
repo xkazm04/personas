@@ -9,7 +9,7 @@ import { TourDetailModal } from './TourDetailModal';
 import { PowerMovesPanel } from './powerMoves/PowerMovesPanel';
 import { useComposedTours } from './useComposedTours';
 import { GuidedToursSection, ComposedToursSection } from './TourSections';
-import { completedStepsOf } from './tourCards';
+import { completedStepsOf, useStepsByTour } from './tourCards';
 
 /**
  * Home > Learning, composed from the kit (batch home-1): the guided tours as a
@@ -20,6 +20,11 @@ import { completedStepsOf } from './tourCards';
 export default function HomeLearning() {
   const tourCompletionMap = useTourStore((s) => s.tourCompletionMap);
   const tourStepCompleted = useTourStore((s) => s.tourStepCompleted);
+  const tourStepsByTour = useTourStore((s) => s.tourStepsByTour);
+  const tourActiveTourId = useTourStore((s) => s.tourActiveTourId);
+  // Each card reads its own tour's saved steps; the active tour's live map is
+  // laid over its entry so a step done right now shows without a reload.
+  const stepsByTour = useStepsByTour(tourStepsByTour, tourActiveTourId, tourStepCompleted);
   const startTour = useTourStore((s) => s.startTour);
   const [activeTour, setActiveTour] = useState<TourDef | null>(null);
   const composed = useComposedTours();
@@ -47,7 +52,7 @@ export default function HomeLearning() {
             <GuidedToursSection
               tours={tours}
               completion={tourCompletionMap}
-              stepCompleted={tourStepCompleted}
+              stepsByTour={stepsByTour}
               onOpen={setActiveTour}
             />
           </Surface>
@@ -56,7 +61,7 @@ export default function HomeLearning() {
               <ComposedToursSection
                 composed={composed}
                 completion={tourCompletionMap}
-                stepCompleted={tourStepCompleted}
+                stepsByTour={stepsByTour}
                 onOpen={setActiveTour}
               />
             </Surface>
@@ -70,7 +75,7 @@ export default function HomeLearning() {
           <TourDetailModal
             tour={activeTour}
             isCompleted={activeDone}
-            completedSteps={activeDone ? activeTour.steps.length : completedStepsOf(activeTour, tourStepCompleted)}
+            completedSteps={activeDone ? activeTour.steps.length : completedStepsOf(activeTour, stepsByTour)}
             onStart={() => {
               const id = activeTour.id;
               setActiveTour(null);

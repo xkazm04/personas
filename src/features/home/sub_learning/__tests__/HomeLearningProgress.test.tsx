@@ -39,6 +39,7 @@ describe('HomeLearning tour progress', () => {
       tourCompleted: false,
       tourDismissed: false,
       tourStepCompleted: {} as never,
+      tourStepsByTour: {},
       tourCompletionMap: {} as never,
       tourActiveTourId: 'getting-started',
       startTour: vi.fn() as never,
@@ -46,7 +47,7 @@ describe('HomeLearning tour progress', () => {
   });
 
   it('shows an in-progress chip for a tour with saved steps', async () => {
-    useTourStore.setState({ tourStepCompleted: stepsDone(TOUR, 2) as never });
+    useTourStore.setState({ tourStepsByTour: { [TOUR]: stepsDone(TOUR, 2) } });
     render(<HomeLearning />);
     const total = getActiveTourSteps(TOUR as never).length;
     const chip = await screen.findByTestId(`learning-tour-progress-${TOUR}`);
@@ -62,7 +63,7 @@ describe('HomeLearning tour progress', () => {
   it('offers Continue in the detail modal, and startTour resumes at the saved step', async () => {
     const startTour = vi.fn();
     useTourStore.setState({
-      tourStepCompleted: stepsDone(TOUR, 2) as never,
+      tourStepsByTour: { [TOUR]: stepsDone(TOUR, 2) },
       startTour: startTour as never,
     });
     render(<HomeLearning />);
@@ -79,7 +80,7 @@ describe('HomeLearning tour progress', () => {
 
   it('still says Restart for a completed tour', async () => {
     useTourStore.setState({
-      tourStepCompleted: stepsDone(TOUR, 2) as never,
+      tourStepsByTour: { [TOUR]: stepsDone(TOUR, 2) },
       tourCompletionMap: { [TOUR]: true } as never,
     });
     render(<HomeLearning />);
