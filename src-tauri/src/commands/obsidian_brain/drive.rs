@@ -757,24 +757,16 @@ pub async fn pull_from_drive(
             // Check if local file is already up-to-date with what we last
             // synced. If it matches, skip without downloading -- a file
             // neither side has touched since the last sync needs no re-check.
-            // If it DIVERGED (edited directly in the vault, not yet pushed),
-            // remember the divergence so we can classify the outcome after
-            // seeing the current Drive content, instead of blindly
-            // overwriting the local edit below.
-            let mut local_divergence: Option<(String, String)> = None; // (local_hash, base_hash)
-            if local_path.exists() {
-                if let Ok(local_content) = std::fs::read_to_string(&local_path) {
-                    let local_hash = compute_content_hash(&local_content);
-                    match manifest.files.get(&file_key) {
-                        Some(entry) if entry.content_hash == local_hash => {
-                            result.skipped += 1;
-                            continue;
-                        }
-                        Some(entry) => {
-                            local_divergence = Some((local_hash, entry.content_hash.clone()));
-                        }
-                        None => {}
-                    }
+            let base_hash = manifest
+                .files
+                .get(&file_key)
+                .map(|e| e.content_hash.clone());
+            if let (Some(base), LocalFile::Present { hash }) =
+                (base_hash.as_deref(), read_local_file(&local_path))
+            {
+                if hash == base {
+                    result.skipped += 1;
+                    continue;
                 }
             }
 
@@ -782,61 +774,29 @@ pub async fn pull_from_drive(
             match download_file(&client, &df.id).await {
                 Ok(content) => {
                     let hash = compute_content_hash(&content);
-
-                    // Re-read-before-overwrite: local content changed since
-                    // last sync. Refuse to clobber it with whatever's on
-                    // Drive -- mirrors `classify_push`'s guard on the local
-                    // vault sync lane (mod.rs) and the symmetric fix on the
-                    // push side above. Without this, pulling always
-                    // overwrote a not-yet-pushed local edit with the stale
-                    // pre-edit Drive copy, silently discarding it.
-                    if let Some((local_hash, base_hash)) = local_divergence {
-                        if hash == local_hash {
-                            // Converged by luck -- nothing to write, just
-                            // advance the manifest to the shared hash.
-                            manifest.files.insert(
-                                file_key,
-                                ManifestEntry {
-                                    drive_file_id: df.id,
-                                    content_hash: hash,
-                                    synced_at: Utc::now().to_rfc3339(),
-                                    size_bytes: content.len() as u64,
-                                },
-                            );
-                            result.skipped += 1;
-                            continue;
-                        }
-                        if hash != base_hash {
-                            // Drive also changed since last sync AND
-                            // disagrees with the local edit -- a real
-                            // conflict. Skip + record instead of silently
-                            // discarding the local edit.
-                            result.errors.push(format!(
-                                "{file_key}: local and Drive both changed since last sync -- skipped pull to avoid overwriting the local edit; resolve manually (e.g. push first)"
-                            ));
-                            continue;
-                        }
-                        // Drive matches the last-synced base -- only the
-                        // local side moved. Nothing new to pull; leave the
-                        // local edit alone.
-                        result.skipped += 1;
-                        continue;
+                    // The local file is read AFTER the download, right before
+                    // the decision: a note created or edited in the vault
+                    // while the download was in flight is still seen.
+                    let local = read_local_file(&local_path);
+                    if apply_pulled_file(
+                        &local_path,
+                        &file_key,
+                        &content,
+                        &hash,
+                        &local,
+                        base_hash.as_deref(),
+                        &mut result,
+                    ) {
+                        manifest.files.insert(
+                            file_key,
+                            ManifestEntry {
+                                drive_file_id: df.id,
+                                content_hash: hash,
+                                synced_at: Utc::now().to_rfc3339(),
+                                size_bytes: content.len() as u64,
+                            },
+                        );
                     }
-
-                    if let Err(e) = std::fs::write(&local_path, &content) {
-                        result.errors.push(format!("write {file_key}: {e}"));
-                        continue;
-                    }
-                    manifest.files.insert(
-                        file_key,
-                        ManifestEntry {
-                            drive_file_id: df.id,
-                            content_hash: hash,
-                            synced_at: Utc::now().to_rfc3339(),
-                            size_bytes: content.len() as u64,
-                        },
-                    );
-                    result.downloaded += 1;
                 }
                 Err(e) => {
                     result.errors.push(format!("download {file_key}: {e}"));
@@ -853,6 +813,113 @@ pub async fn pull_from_drive(
     }
 
     Ok(result)
+}
+
+/// What the vault holds at a pull target, read immediately before deciding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LocalFile {
+    Absent,
+    Present {
+        hash: String,
+    },
+    /// Something is there that could not be read as text (non-UTF-8, a
+    /// directory, a locked file). It is NOT ours to replace.
+    Unreadable(String),
+}
+
+fn read_local_file(path: &Path) -> LocalFile {
+    match std::fs::read_to_string(path) {
+        Ok(text) => LocalFile::Present {
+            hash: compute_content_hash(&text),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => LocalFile::Absent,
+        Err(e) => LocalFile::Unreadable(e.to_string()),
+    }
+}
+
+/// The pull's verdict for one file. Pure, so it is tested without a client.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PullDecision {
+    /// Nothing local: write the Drive copy.
+    Write,
+    /// The local bytes already equal Drive's: record the Drive hash, no write.
+    Adopt,
+    /// Leave the local file alone, nothing to record.
+    Skip,
+    /// Leave the local file alone and report why.
+    Conflict(String),
+}
+
+/// Decide what a pull does with one Drive file.
+///
+/// The vault has no undo, so the rule is: the Drive copy is written ONLY where
+/// nothing exists locally. A local file the manifest has never seen (first
+/// pull on a machine that already had the vault, or a manifest that failed to
+/// save last run) is not proven to be a copy of anything this sync wrote, so a
+/// difference is a conflict, never an overwrite. That `None` arm used to fall
+/// through to the write.
+fn decide_pull(local: &LocalFile, base_hash: Option<&str>, drive_hash: &str) -> PullDecision {
+    match local {
+        LocalFile::Absent => PullDecision::Write,
+        LocalFile::Unreadable(e) => PullDecision::Conflict(format!(
+            "the local file could not be read ({e}) -- skipped pull to avoid overwriting it"
+        )),
+        LocalFile::Present { hash } if hash == drive_hash => PullDecision::Adopt,
+        LocalFile::Present { hash } => match base_hash {
+            None => PullDecision::Conflict(
+                "exists locally with different content and has no sync record -- skipped pull to avoid overwriting the local note; resolve manually (e.g. push first)"
+                    .to_string(),
+            ),
+            // Local matches the last sync (it was short-circuited before the
+            // download in the loop): keep the pre-existing behaviour.
+            Some(base) if base == hash => PullDecision::Skip,
+            // Drive also changed since last sync AND disagrees with the local
+            // edit: a real conflict.
+            Some(base) if base != drive_hash => PullDecision::Conflict(
+                "local and Drive both changed since last sync -- skipped pull to avoid overwriting the local edit; resolve manually (e.g. push first)"
+                    .to_string(),
+            ),
+            // Drive matches the last-synced base: only the local side moved.
+            Some(_) => PullDecision::Skip,
+        },
+    }
+}
+
+/// Apply [`decide_pull`] for one file. Returns true when the manifest should
+/// now record the Drive hash for `file_key`.
+fn apply_pulled_file(
+    local_path: &Path,
+    file_key: &str,
+    content: &str,
+    drive_hash: &str,
+    local: &LocalFile,
+    base_hash: Option<&str>,
+    result: &mut DriveSyncResult,
+) -> bool {
+    match decide_pull(local, base_hash, drive_hash) {
+        PullDecision::Write => {
+            // Temp-file + rename like every other vault write in this module:
+            // a truncating write killed midway left a partial note.
+            if let Err(e) = super::atomic_write(local_path, content.as_bytes()) {
+                result.errors.push(format!("write {file_key}: {e}"));
+                return false;
+            }
+            result.downloaded += 1;
+            true
+        }
+        PullDecision::Adopt => {
+            result.skipped += 1;
+            true
+        }
+        PullDecision::Skip => {
+            result.skipped += 1;
+            false
+        }
+        PullDecision::Conflict(why) => {
+            result.errors.push(format!("{file_key}: {why}"));
+            false
+        }
+    }
 }
 
 /// Get Drive connection status and storage info.
@@ -959,6 +1026,114 @@ mod tests {
         let again = SyncClaim::acquire("vault-single-flight-test");
         assert!(again.is_ok(), "released claim must free the vault");
         drop(other);
+    }
+
+    fn empty_result() -> DriveSyncResult {
+        DriveSyncResult {
+            uploaded: 0,
+            downloaded: 0,
+            deleted: 0,
+            skipped: 0,
+            errors: Vec::new(),
+        }
+    }
+
+    /// A temp vault folder this test owns; never a real vault.
+    fn temp_vault(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("drive_pull_{tag}_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn pull_one(path: &Path, drive: &str, base: Option<&str>, r: &mut DriveSyncResult) -> bool {
+        let local = read_local_file(path);
+        apply_pulled_file(
+            path,
+            "Notes/a.md",
+            drive,
+            &compute_content_hash(drive),
+            &local,
+            base,
+            r,
+        )
+    }
+
+    /// F2: a local note the manifest has never seen is not replaced by a
+    /// differing Drive copy - it used to fall through to the write.
+    #[test]
+    fn an_unmanifested_local_note_is_not_overwritten() {
+        let dir = temp_vault("unmanifested");
+        let p = dir.join("a.md");
+        std::fs::write(&p, "laptop edit").unwrap();
+        let mut r = empty_result();
+
+        let record = pull_one(&p, "drive copy", None, &mut r);
+
+        assert!(!record, "no manifest entry may be recorded for a conflict");
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "laptop edit");
+        assert_eq!(r.downloaded, 0);
+        assert_eq!(r.errors.len(), 1);
+        assert!(r.errors[0].contains("Notes/a.md"), "{:?}", r.errors);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// F2: identical content with no manifest entry is adopted, not rewritten.
+    #[test]
+    fn an_unmanifested_identical_note_is_adopted_without_a_write() {
+        let dir = temp_vault("adopt");
+        let p = dir.join("a.md");
+        std::fs::write(&p, "same").unwrap();
+        let before = std::fs::metadata(&p).unwrap().modified().unwrap();
+        let mut r = empty_result();
+
+        assert!(pull_one(&p, "same", None, &mut r), "the hash is adopted");
+        assert_eq!((r.skipped, r.downloaded), (1, 0));
+        assert!(r.errors.is_empty());
+        assert_eq!(std::fs::metadata(&p).unwrap().modified().unwrap(), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// F2: a local file that cannot be read as text is reported, not replaced.
+    #[test]
+    fn an_unreadable_local_file_is_not_overwritten() {
+        let dir = temp_vault("unreadable");
+        let p = dir.join("a.md");
+        let bytes = [0xff_u8, 0xfe, 0x00, 0x41];
+        std::fs::write(&p, bytes).unwrap();
+        let mut r = empty_result();
+
+        assert!(!pull_one(&p, "drive copy", Some("whatever"), &mut r));
+        assert_eq!(std::fs::read(&p).unwrap(), bytes);
+        assert_eq!(r.downloaded, 0);
+        assert_eq!(r.errors.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// F2: with nothing local the Drive copy is written whole.
+    #[test]
+    fn an_absent_local_file_is_written() {
+        let dir = temp_vault("absent");
+        let p = dir.join("a.md");
+        let mut r = empty_result();
+
+        assert!(pull_one(&p, "drive copy", None, &mut r));
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "drive copy");
+        assert_eq!(r.downloaded, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn decide_pull_keeps_the_manifest_known_rules() {
+        let local = LocalFile::Present { hash: "L".into() };
+        // Local edited, Drive unchanged since base: leave the edit.
+        assert_eq!(decide_pull(&local, Some("B"), "B"), PullDecision::Skip);
+        // Both moved: conflict.
+        assert!(matches!(
+            decide_pull(&local, Some("B"), "D"),
+            PullDecision::Conflict(_)
+        ));
+        // Converged.
+        assert_eq!(decide_pull(&local, Some("B"), "L"), PullDecision::Adopt);
     }
 
     #[test]
