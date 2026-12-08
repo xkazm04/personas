@@ -1,35 +1,18 @@
 /**
- * Template Origin Verification & Sandbox Mode
+ * Template content hashing and the built-in template registry.
  *
- * Provides content-hash based integrity verification for templates,
- * origin tracking, trust level derivation, and sandbox policy enforcement.
+ * `computeContentHashSync` is the digest the load-time checksum gate in
+ * `templateCatalog.ts` compares against the generated checksum manifest
+ * (`scripts/generate-template-checksums.mjs` carries the same function).
  *
- * Built-in templates (shipped with the app) are automatically verified.
- * AI-generated templates get "generated" origin with full trust.
- * Community/imported templates from unknown origins are sandboxed with
- * restricted capabilities until explicitly approved by the user.
+ * The frontend trust layer that once sat on top of this module (origin
+ * detection, a Verified/Sandboxed/Untrusted verdict, a sandbox policy and its
+ * enforcement helpers) was retired on 2026-12-08: it rendered nowhere and no
+ * live code path read its verdict. The two registries below are still filled
+ * by the catalog loader and the seeder, but nothing reads them today.
  */
-import type {
-  TemplateOrigin,
-  TemplateTrustLevel,
-  TemplateVerification,
-  SandboxPolicy,
-} from '@/lib/types/templateTypes';
-import { SANDBOX_POLICY } from '@/lib/types/templateTypes';
 
 // -- Content hashing --------------------------------------------------
-
-/**
- * Compute a SHA-256 hex digest of a string using the Web Crypto API.
- * Used to verify template content integrity.
- */
-export async function computeContentHash(content: string): Promise<string> {
-  const encoder = new TextEncoder();
-  const data = encoder.encode(content);
-  const hashBuffer = await crypto.subtle.digest('SHA-256', data);
-  const hashArray = Array.from(new Uint8Array(hashBuffer));
-  return hashArray.map((b) => b.toString(16).padStart(2, '0')).join('');
-}
 
 /**
  * Synchronous content hash using a simple deterministic hash.
@@ -50,36 +33,15 @@ export function computeContentHashSync(content: string): string {
   return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16).padStart(16, '0');
 }
 
-// -- Known built-in template IDs --------------------------------------
+// -- Known built-in templates -----------------------------------------
 
-/** Set of template IDs that ship with the application (populated at build time) */
+/** Set of template IDs that ship with the application (filled at catalog load). */
 const builtinTemplateIds = new Set<string>();
 
-/**
- * Expected content hash of each built-in's `design_result`, recorded by the
- * seeder at the moment it writes the row (`seedTemplates.ts`). This is what
- * turns `contentHash` from a number nobody reads into an integrity check: a
- * built-in whose stored payload no longer hashes to what the catalog seeded
- * is not the template we shipped, whatever its origin says.
- *
- * Absent for an id → nothing to compare against (the gallery can render
- * before the seeder has run, and a language switch re-seeds), so verification
- * falls back to the origin-only verdict rather than accusing a template the
- * app has not yet fingerprinted.
- */
+/** Digest of each built-in's `design_result`, recorded by the seeder as it writes the row. */
 const builtinTemplateHashes = new Map<string, string>();
 
-/**
- * Register a template ID as a known built-in.
- * Called during catalog initialization.
- */
-export function registerBuiltinTemplate(id: string): void {
-  builtinTemplateIds.add(id);
-}
-
-/**
- * Register all built-in template IDs from the catalog.
- */
+/** Register all built-in template IDs from the catalog. */
 export function registerBuiltinTemplates(ids: string[]): void {
   for (const id of ids) {
     builtinTemplateIds.add(id);
@@ -90,236 +52,3 @@ export function registerBuiltinTemplates(ids: string[]): void {
 export function registerBuiltinContentHash(id: string, contentHash: string): void {
   builtinTemplateHashes.set(id, contentHash);
 }
-
-/** The digest a built-in's `design_result` is expected to hash to, if known. */
-export function expectedBuiltinContentHash(id: string | undefined | null): string | null {
-  if (!id) return null;
-  return builtinTemplateHashes.get(id) ?? null;
-}
-
-/** Test seam — the registries are module state that outlives a render tree. */
-export function resetBuiltinTemplateRegistry(): void {
-  builtinTemplateIds.clear();
-  builtinTemplateHashes.clear();
-}
-
-/** Check if a template ID is a registered built-in */
-export function isBuiltinTemplate(id: string): boolean {
-  return builtinTemplateIds.has(id);
-}
-
-// -- Origin detection -------------------------------------------------
-
-/** Well-known seed run IDs that indicate built-in templates */
-const BUILTIN_RUN_IDS = new Set(['seed-category-v1']);
-
-/**
- * Determine the origin of a template based on available metadata.
- */
-export function detectTemplateOrigin(params: {
-  testCaseId?: string;
-  testRunId?: string;
-  /** Whether the template was generated by the design engine */
-  isDesignGenerated?: boolean;
-}): TemplateOrigin {
-  const { testCaseId, testRunId, isDesignGenerated } = params;
-
-  // Check if it's a registered built-in template
-  if (testCaseId && isBuiltinTemplate(testCaseId)) {
-    return 'builtin';
-  }
-
-  // Check if it was seeded from the built-in catalog
-  if (testRunId && BUILTIN_RUN_IDS.has(testRunId)) {
-    return 'builtin';
-  }
-
-  // Check if it was generated by the design engine
-  if (isDesignGenerated) {
-    return 'generated';
-  }
-
-  return 'unknown';
-}
-
-// -- Trust level derivation -------------------------------------------
-
-/**
- * Derive the trust level from a template's origin and integrity status.
- */
-export function deriveTrustLevel(
-  origin: TemplateOrigin,
-  integrityValid: boolean,
-): TemplateTrustLevel {
-  switch (origin) {
-    case 'builtin':
-      // Built-in templates are verified if integrity check passes
-      return integrityValid ? 'verified' : 'untrusted';
-    case 'generated':
-      // User-generated templates within the app are trusted
-      return 'verified';
-    case 'community':
-      // Community templates are sandboxed
-      return 'sandboxed';
-    case 'unknown':
-    default:
-      return 'untrusted';
-  }
-}
-
-/**
- * Get the appropriate sandbox policy for a trust level.
- */
-export function getSandboxPolicy(trustLevel: TemplateTrustLevel): SandboxPolicy | null {
-  switch (trustLevel) {
-    case 'verified':
-      return null; // No restrictions
-    case 'sandboxed':
-      return { ...SANDBOX_POLICY };
-    case 'untrusted':
-      return {
-        ...SANDBOX_POLICY,
-        canUsePolling: false,
-        requireApproval: true,
-      };
-  }
-}
-
-// -- Integrity ---------------------------------------------------------
-
-/**
- * Origin is where a template CAME FROM; integrity is whether its payload is
- * still the one we shipped. Deriving the second from the first is why a
- * built-in id over a mutated `design_result` still wore ShieldCheck: the
- * content hash was computed and then compared to nothing.
- *
- * The expected digest exists only once the seeder has fingerprinted this id
- * (see `builtinTemplateHashes`), so an un-fingerprinted catalog — a gallery
- * painted before seeding, a language switch mid-flight — keeps the origin
- * verdict it always had rather than being accused on missing evidence.
- */
-export function resolveIntegrityValid(
-  origin: TemplateOrigin,
-  testCaseId: string | undefined | null,
-  contentHash: string | null,
-): boolean {
-  if (origin !== 'builtin' && origin !== 'generated') return false;
-  const expected = expectedBuiltinContentHash(testCaseId);
-  if (expected === null) return true;
-  return contentHash === expected;
-}
-
-// -- Full verification ------------------------------------------------
-
-/**
- * Build a complete TemplateVerification for a template.
- */
-export function verifyTemplate(params: {
-  testCaseId?: string;
-  testRunId?: string;
-  isDesignGenerated?: boolean;
-  designResultJson?: string | null;
-}): TemplateVerification {
-  const origin = detectTemplateOrigin(params);
-
-  // Compute content hash if design result is available
-  const contentHash = params.designResultJson
-    ? computeContentHashSync(params.designResultJson)
-    : null;
-
-  const integrityValid = resolveIntegrityValid(origin, params.testCaseId, contentHash);
-  const trustLevel = deriveTrustLevel(origin, integrityValid);
-  const sandboxPolicy = getSandboxPolicy(trustLevel);
-
-  return {
-    origin,
-    trustLevel,
-    contentHash,
-    integrityValid,
-    sandboxPolicy,
-  };
-}
-
-// -- Sandbox enforcement helpers --------------------------------------
-
-/**
- * Filter suggested triggers based on sandbox policy restrictions.
- */
-export function filterTriggersForSandbox(
-  triggerTypes: string[],
-  policy: SandboxPolicy | null,
-): string[] {
-  if (!policy) return triggerTypes;
-
-  return triggerTypes.filter((t) => {
-    if (t === 'webhook' && !policy.canUseWebhooks) return false;
-    if (t === 'polling' && !policy.canUsePolling) return false;
-    return true;
-  });
-}
-
-/**
- * Apply sandbox policy overrides to adoption preferences.
- * Returns the adjusted values with explanations of what was changed.
- */
-export function applySandboxOverrides(
-  policy: SandboxPolicy | null,
-  preferences: {
-    maxConcurrent: number;
-    requireApproval: boolean;
-    maxBudgetUsd: number | null;
-  },
-): {
-  maxConcurrent: number;
-  requireApproval: boolean;
-  maxBudgetUsd: number | null;
-  overrides: string[];
-} {
-  if (!policy) {
-    return { ...preferences, overrides: [] };
-  }
-
-  const overrides: string[] = [];
-  let { maxConcurrent, requireApproval, maxBudgetUsd } = preferences;
-
-  if (maxConcurrent > policy.maxConcurrent) {
-    maxConcurrent = policy.maxConcurrent;
-    overrides.push(`Max concurrent limited to ${policy.maxConcurrent} (sandbox mode)`);
-  }
-
-  if (policy.requireApproval && !requireApproval) {
-    requireApproval = true;
-    overrides.push('Human review required (sandbox mode)');
-  }
-
-  if (policy.budgetEnforced && maxBudgetUsd === null) {
-    maxBudgetUsd = 5.0;
-    overrides.push('Budget cap set to $5.00 (sandbox mode)');
-  }
-
-  return { maxConcurrent, requireApproval, maxBudgetUsd, overrides };
-}
-
-// -- Display helpers --------------------------------------------------
-
-/** Human-readable labels for trust levels */
-export const TRUST_LEVEL_LABELS: Record<TemplateTrustLevel, string> = {
-  verified: 'Verified',
-  sandboxed: 'Sandboxed',
-  untrusted: 'Unverified',
-};
-
-/** Color classes for trust level badges */
-export const TRUST_LEVEL_COLORS: Record<TemplateTrustLevel, { bg: string; text: string; border: string }> = {
-  verified: { bg: 'bg-emerald-500/10', text: 'text-emerald-400', border: 'border-emerald-500/20' },
-  sandboxed: { bg: 'bg-amber-500/10', text: 'text-amber-400', border: 'border-amber-500/20' },
-  untrusted: { bg: 'bg-red-500/10', text: 'text-red-400', border: 'border-red-500/20' },
-};
-
-/** Origin display labels */
-export const ORIGIN_LABELS: Record<TemplateOrigin, string> = {
-  builtin: 'Built-in',
-  generated: 'AI Generated',
-  community: 'Community',
-  unknown: 'Unknown Origin',
-};

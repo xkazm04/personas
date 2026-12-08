@@ -1,54 +1,5 @@
 import type { AgentIR } from './designTypes';
 
-// -- Template Origin & Trust ------------------------------------------
-
-/** Where a template came from */
-export type TemplateOrigin = 'builtin' | 'generated' | 'community' | 'unknown';
-
-/** Derived trust level based on origin + signature verification */
-export type TemplateTrustLevel = 'verified' | 'sandboxed' | 'untrusted';
-
-/** Capabilities that can be restricted in sandbox mode */
-export interface SandboxPolicy {
-  /** Whether the persona can emit events to the event bus */
-  canEmitEvents: boolean;
-  /** Whether the persona can trigger chain executions */
-  canChainTrigger: boolean;
-  /** Whether the persona can use webhook triggers */
-  canUseWebhooks: boolean;
-  /** Whether the persona can use polling triggers */
-  canUsePolling: boolean;
-  /** Max concurrent executions allowed (overrides template preference) */
-  maxConcurrent: number;
-  /** Whether budget limits are enforced (cannot be disabled) */
-  budgetEnforced: boolean;
-  /** Whether human review is mandatory */
-  requireApproval: boolean;
-}
-
-/** Default sandbox policy for unverified/community templates */
-export const SANDBOX_POLICY: SandboxPolicy = {
-  canEmitEvents: false,
-  canChainTrigger: false,
-  canUseWebhooks: false,
-  canUsePolling: true,
-  maxConcurrent: 1,
-  budgetEnforced: true,
-  requireApproval: true,
-};
-
-/** Verification metadata attached to a template */
-export interface TemplateVerification {
-  origin: TemplateOrigin;
-  trustLevel: TemplateTrustLevel;
-  /** SHA-256 content hash for integrity verification */
-  contentHash: string | null;
-  /** Whether the content hash matches the expected value */
-  integrityValid: boolean;
-  /** Active sandbox policy (null = unrestricted) */
-  sandboxPolicy: SandboxPolicy | null;
-}
-
 // -- Template Catalog -------------------------------------------------
 
 /**
