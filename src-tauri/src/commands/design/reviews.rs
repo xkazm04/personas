@@ -1250,6 +1250,12 @@ pub(crate) fn delete_all_manual_reviews_inner(pool: &crate::db::DbPool) -> Resul
 /// `tauri::State`) can call it directly without going through IPC.
 /// Best-effort audit fan-out: a `policy_events::insert` failure logs
 /// warn but does not roll back the resolution.
+///
+/// The sweep is a raw status flip, not a decision: it never reaches
+/// [`react_to_review_decision`], so it must not touch a review that gates a
+/// held team assignment (nothing else would resume it). The repo's
+/// `gc_stale_pending` spares those rows; they age out once the assignment
+/// leaves `awaiting_review` / `paused`.
 pub(crate) fn gc_stale_manual_reviews_inner(
     pool: &crate::db::DbPool,
     cutoff_iso: &str,

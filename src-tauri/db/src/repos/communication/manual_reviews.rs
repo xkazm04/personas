@@ -856,21 +856,33 @@ pub fn is_gc_expired(reviewer_notes: Option<&str>) -> bool {
 ///
 /// Reviewer notes are set to [`GC_AUTO_RESOLVED_NOTE`], which
 /// [`is_gc_expired`] detects so no reader mistakes the row for a decision.
+///
+/// A pending review that gates a HELD team assignment ([`HELD_GATE_PREDICATE`])
+/// is never aged out: this flip is raw SQL, not a decision, so nothing would
+/// resume the assignment and it would sit in `awaiting_review` with nothing
+/// left to decide. Once the assignment leaves the held set (done, aborted,
+/// resumed) the old review ages out on the next sweep.
 pub fn gc_stale_pending(
     pool: &DbPool,
     cutoff_iso: &str,
 ) -> Result<Vec<StaleReviewResolution>, AppError> {
     timed_query!("manual_reviews", "manual_reviews::gc_stale_pending", {
         let now = chrono::Utc::now().to_rfc3339();
+        // Pending past the cutoff (`?1`), except a held assignment's gate. One
+        // string, so the SELECT that names the rows and the UPDATE that flips
+        // them cannot disagree.
+        let stale =
+            format!("status = 'pending' AND created_at < ?1 AND NOT ({HELD_GATE_PREDICATE})");
         let mut conn = pool.get()?;
-        let tx = conn.transaction()?;
+        // Immediate: the SELECT decides what the UPDATE flips.
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
 
         let resolved: Vec<StaleReviewResolution> = {
-            let mut stmt = tx.prepare(
+            let mut stmt = tx.prepare(&format!(
                 "SELECT id, execution_id, persona_id, use_case_id, created_at
                  FROM persona_manual_reviews
-                 WHERE status = 'pending' AND created_at < ?1",
-            )?;
+                 WHERE {stale}"
+            ))?;
             let rows = stmt.query_map(params![cutoff_iso], |row| {
                 Ok(StaleReviewResolution {
                     id: row.get("id")?,
@@ -892,24 +904,36 @@ pub fn gc_stale_pending(
         // the SELECT above (no concurrent writer can sneak in between).
         // The reviewer_notes sentinel is matched by the frontend to
         // tag the row visually as "auto-aged-out".
-        tx.execute(
-            "UPDATE persona_manual_reviews
+        // `?1` is the cutoff in both statements, so they share one predicate.
+        let flipped = tx.execute(
+            &format!(
+                "UPDATE persona_manual_reviews
              SET status = 'resolved',
                  reviewer_notes = COALESCE(reviewer_notes, '') ||
                                   CASE WHEN COALESCE(reviewer_notes, '') = ''
                                        THEN ?3
                                        ELSE ?4
                                   END,
-                 resolved_at = ?1,
-                 updated_at = ?1
-             WHERE status = 'pending' AND created_at < ?2",
+                 resolved_at = ?2,
+                 updated_at = ?2
+             WHERE {stale}"
+            ),
             params![
-                now,
                 cutoff_iso,
+                now,
                 GC_AUTO_RESOLVED_NOTE,
                 GC_AUTO_RESOLVED_SUFFIX
             ],
         )?;
+        if flipped != resolved.len() {
+            // Same transaction, so this only fires if a row failed to decode
+            // above (collect_rows skips it): refuse to resolve rows the audit
+            // fan-out would not name.
+            return Err(AppError::Internal(format!(
+                "manual_reviews::gc_stale_pending: selected {} rows but would resolve {flipped}",
+                resolved.len()
+            )));
+        }
 
         tx.commit()?;
         drop(conn);
@@ -1853,6 +1877,60 @@ mod tests {
         assert_eq!(deleted, expected);
         assert_eq!(get_by_id(&pool, &gate)?.status, ManualReviewStatus::Pending);
         assert_eq!(get_pending_count(&pool, None)?, 1);
+        Ok(())
+    }
+
+    /// The stale-review sweep must not age out the gate of a held team
+    /// assignment: the flip is raw SQL, so nothing would resume the assignment.
+    /// An equally old advisory review (or one linked to a finished assignment)
+    /// still ages out, and once the held assignment finishes, so does its gate.
+    #[test]
+    fn gc_sweep_keeps_pending_gate_of_held_assignment() -> Result<(), AppError> {
+        let pool = init_test_db()?;
+        let (persona_id, execution_id) = setup_persona_and_execution(&pool);
+        let held = assignment_in_status(&pool, &persona_id, "awaiting_review")?;
+        let paused = assignment_in_status(&pool, &persona_id, "paused")?;
+        let finished = assignment_in_status(&pool, &persona_id, "done")?;
+
+        let gate = review_linked_to(&pool, &persona_id, &execution_id, Some(&held))?;
+        let paused_gate = review_linked_to(&pool, &persona_id, &execution_id, Some(&paused))?;
+        let stale_link = review_linked_to(&pool, &persona_id, &execution_id, Some(&finished))?;
+        let advisory = review_linked_to(&pool, &persona_id, &execution_id, None)?;
+
+        let cutoff = (chrono::Utc::now() + chrono::Duration::minutes(1)).to_rfc3339();
+        let mut swept: Vec<String> = gc_stale_pending(&pool, &cutoff)?
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        swept.sort();
+        let mut expected = vec![stale_link.clone(), advisory.clone()];
+        expected.sort();
+        assert_eq!(swept, expected, "the returned rows are the flipped rows");
+        assert_eq!(get_by_id(&pool, &gate)?.status, ManualReviewStatus::Pending);
+        assert_eq!(
+            get_by_id(&pool, &paused_gate)?.status,
+            ManualReviewStatus::Pending
+        );
+        assert_eq!(
+            get_by_id(&pool, &advisory)?.status,
+            ManualReviewStatus::Resolved
+        );
+
+        // The held assignment finishes: its old gate now ages out like any other.
+        let moved = pool.get()?.execute(
+            "UPDATE team_assignments SET status = 'done' WHERE id = ?1",
+            params![held],
+        )?;
+        assert_eq!(moved, 1);
+        let swept: Vec<String> = gc_stale_pending(&pool, &cutoff)?
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(swept, vec![gate.clone()]);
+        assert_eq!(
+            get_by_id(&pool, &gate)?.status,
+            ManualReviewStatus::Resolved
+        );
         Ok(())
     }
 }
