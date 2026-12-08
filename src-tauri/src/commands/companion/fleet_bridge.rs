@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use tauri::{Emitter, State};
 
-use crate::commands::fleet::types::{FleetSession, FleetSessionState};
+use crate::commands::fleet::types::{token_to_state, FleetSession, FleetSessionState};
 use crate::companion::brain::fleet::{record_fleet_event, FleetEpisodeInput, FleetEventKind};
 use crate::companion::orchestration::operative_memory::OperationStatus;
 use crate::error::AppError;
@@ -60,28 +60,7 @@ pub async fn companion_record_fleet_event(
 ) -> Result<String, AppError> {
     crate::ipc_auth::require_auth(&state).await?;
 
-    let kind = match input.kind.as_str() {
-        "spawned" => FleetEventKind::Spawned {
-            athena_owned: input.athena_owned.unwrap_or(false),
-        },
-        "exited" => FleetEventKind::Exited {
-            exit_code: input.exit_code,
-        },
-        "state_changed" => {
-            let st = parse_state_token(input.state.as_deref().unwrap_or("")).ok_or_else(|| {
-                AppError::Validation(format!("unknown fleet state token: {:?}", input.state,))
-            })?;
-            FleetEventKind::StateChanged {
-                state: st,
-                reason: input.reason.as_deref(),
-            }
-        }
-        other => {
-            return Err(AppError::Validation(format!(
-                "unknown fleet event kind: {other}",
-            )));
-        }
-    };
+    let kind = parse_event_kind(&input)?;
 
     let session_label =
         crate::companion::brain::fleet::session_label_for(&input.session_id, &input.project_label);
@@ -116,6 +95,17 @@ pub async fn companion_record_fleet_event(
             // the per-session throttle dedups the two paths.)
             if matches!(*fs_state, FleetSessionState::AwaitingInput) {
                 orchestrate_on_awaiting(&app, &state, &input.session_id, &input.project_label);
+            }
+            // A classified completion is announced by `notify_completion` (its
+            // `[Fleet] … finished` line); a second "→ task complete" line for
+            // the same finish would announce it twice. Operative memory is
+            // updated above either way. The empty id is never read by the
+            // bridge (it only catches errors).
+            if matches!(*fs_state, FleetSessionState::Finished)
+                && completion_already_announced(&input.session_id)
+            {
+                crate::companion::orchestration::emit_digest_changed(&app);
+                return Ok(String::new());
             }
         }
         FleetEventKind::Spawned { .. } => {
@@ -2320,6 +2310,22 @@ fn completion_notified() -> &'static Mutex<std::collections::HashSet<String>> {
     NOTIFIED.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
 }
 
+/// True when `notify_completion` already handled this session's finish, so the
+/// bridge's own `finished` state episode would announce it a second time.
+///
+/// Reads the same in-process set `notify_completion` dedupes on, so it shares
+/// that set's limits: it resets on restart, and a session whose completion was
+/// deferred (siblings still running) is in it without a `[Fleet]` line of its
+/// own. Ordering holds in practice: the ticker calls `notify_completion`
+/// synchronously right after emitting `finished`, while the bridge hears the
+/// state only after a round trip through the frontend.
+fn completion_already_announced(session_id: &str) -> bool {
+    completion_notified()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(session_id)
+}
+
 /// What to do about a detected completion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CompletionPolicy {
@@ -2506,18 +2512,34 @@ fn write_episode_with_summary(
     append_episode(pool, DEFAULT_SESSION_ID, EpisodeRole::System, &body)
 }
 
-fn parse_state_token(s: &str) -> Option<FleetSessionState> {
-    match s {
-        "queued" => Some(FleetSessionState::Queued),
-        "spawning" => Some(FleetSessionState::Spawning),
-        "running" => Some(FleetSessionState::Running),
-        "awaiting_input" => Some(FleetSessionState::AwaitingInput),
-        "idle" => Some(FleetSessionState::Idle),
-        "stale" => Some(FleetSessionState::Stale),
-        "hibernated" => Some(FleetSessionState::Hibernated),
-        "exited" => Some(FleetSessionState::Exited),
-        _ => None,
-    }
+/// Parse the bridge's event discriminator. State tokens go through the fleet's
+/// own [`token_to_state`], the inverse of the `state_to_token` every emitter
+/// uses, so a state the fleet adds is accepted here without a second list.
+fn parse_event_kind(
+    input: &CompanionRecordFleetEventInput,
+) -> Result<FleetEventKind<'_>, AppError> {
+    Ok(match input.kind.as_str() {
+        "spawned" => FleetEventKind::Spawned {
+            athena_owned: input.athena_owned.unwrap_or(false),
+        },
+        "exited" => FleetEventKind::Exited {
+            exit_code: input.exit_code,
+        },
+        "state_changed" => {
+            let st = token_to_state(input.state.as_deref().unwrap_or("")).ok_or_else(|| {
+                AppError::Validation(format!("unknown fleet state token: {:?}", input.state))
+            })?;
+            FleetEventKind::StateChanged {
+                state: st,
+                reason: input.reason.as_deref(),
+            }
+        }
+        other => {
+            return Err(AppError::Validation(format!(
+                "unknown fleet event kind: {other}",
+            )));
+        }
+    })
 }
 
 /// Read-only inspector for the in-process operative-memory digest.
@@ -2814,5 +2836,108 @@ mod athena_grant_tests {
         assert!(reg.set_athena_flagged("theirs", false));
 
         assert_eq!(candidates(&reg), vec!["hers".to_string()]);
+    }
+}
+
+#[cfg(test)]
+mod state_token_tests {
+    use super::{
+        completion_already_announced, completion_notified, parse_event_kind,
+        CompanionRecordFleetEventInput,
+    };
+    use crate::commands::fleet::types::{state_to_token, FleetSessionState};
+    use crate::companion::brain::fleet::FleetEventKind;
+    use crate::companion::orchestration::operative_memory::OperativeMemory;
+
+    /// Every fleet state. The exhaustive match is the tether: a new variant
+    /// fails to compile here until it is added to the list below.
+    fn every_state() -> Vec<FleetSessionState> {
+        use FleetSessionState as S;
+        let all = vec![
+            S::Queued,
+            S::Spawning,
+            S::Running,
+            S::AwaitingInput,
+            S::Idle,
+            S::Stale,
+            S::Finished,
+            S::Hibernated,
+            S::Exited,
+            S::Expired,
+        ];
+        for s in &all {
+            match s {
+                S::Queued
+                | S::Spawning
+                | S::Running
+                | S::AwaitingInput
+                | S::Idle
+                | S::Stale
+                | S::Finished
+                | S::Hibernated
+                | S::Exited
+                | S::Expired => {}
+            }
+        }
+        all
+    }
+
+    fn state_event(session_id: &str, token: &str) -> CompanionRecordFleetEventInput {
+        CompanionRecordFleetEventInput {
+            session_id: session_id.to_string(),
+            claude_session_id: None,
+            project_label: "proj".to_string(),
+            cwd: "/tmp/proj".to_string(),
+            kind: "state_changed".to_string(),
+            state: Some(token.to_string()),
+            reason: None,
+            exit_code: None,
+            athena_owned: None,
+        }
+    }
+
+    #[test]
+    fn every_fleet_state_token_is_accepted_by_the_bridge() {
+        for s in every_state() {
+            let input = state_event("s1", state_to_token(s));
+            match parse_event_kind(&input) {
+                Ok(FleetEventKind::StateChanged { state, .. }) => assert_eq!(state, s),
+                Ok(_) => panic!("{s:?} parsed as a non-state event"),
+                Err(e) => panic!("{s:?} rejected by the bridge: {e}"),
+            }
+        }
+        assert!(parse_event_kind(&state_event("s1", "nonsense")).is_err());
+    }
+
+    #[test]
+    fn finished_event_reaches_operative_memory_digest() {
+        let mem = OperativeMemory::default();
+        let sid = "fin-sess-0001";
+        mem.record_session_event(sid, None, "proj", "/tmp/proj", FleetSessionState::Running);
+        assert!(mem.digest_for_prompt().contains("working"));
+
+        let input = state_event(sid, "finished");
+        let Ok(FleetEventKind::StateChanged { state, .. }) = parse_event_kind(&input) else {
+            panic!("finished must parse as a state change");
+        };
+        mem.record_session_event(sid, None, "proj", "/tmp/proj", state);
+        let digest = mem.digest_for_prompt();
+        assert!(digest.contains("task complete"), "digest: {digest}");
+        assert!(!digest.contains(": working"), "digest: {digest}");
+    }
+
+    /// A finish `notify_completion` already handled is recognised, so the
+    /// bridge skips its duplicate `finished` episode; any other finish lane
+    /// (FLEET:DONE, unmarked, unanswered) is not, and keeps its episode.
+    #[test]
+    fn a_classified_completion_is_recognised_as_already_announced() {
+        let sid = "fin-sess-dedupe-0001";
+        assert!(!completion_already_announced(sid));
+        completion_notified()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(sid.to_string());
+        assert!(completion_already_announced(sid));
+        assert!(!completion_already_announced("fin-sess-other-0002"));
     }
 }
