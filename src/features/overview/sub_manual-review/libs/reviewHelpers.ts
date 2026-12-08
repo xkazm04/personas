@@ -124,17 +124,34 @@ export function detectAutoResolution(
  * rendered rows), a first load shows the ghost, a failure shows the error,
  * and `empty` stays reserved for a SUCCESSFUL fetch that returned nothing.
  */
-export type ReviewQueueView = 'ghost' | 'error' | 'empty' | 'list';
+/**
+ * A successful empty fetch has three causes, and they used to share one body
+ * (the first-run hero with a Create Persona CTA):
+ * - `empty`: no review has ever been filed (`total === 0`), the first-run hero;
+ * - `caught-up`: reviews exist, the unnarrowed Pending view is empty, which
+ *   is the daily good outcome, not an unconfigured app;
+ * - `no-match`: reviews exist but the active status / persona / source
+ *   narrowing matches none of them.
+ */
+export type ReviewQueueView = 'ghost' | 'error' | 'empty' | 'caught-up' | 'no-match' | 'list';
 
 export function resolveReviewQueueView(state: {
   loading: boolean;
   error: string | null;
   visibleCount: number;
+  /** Every review, across all agents and statuses (L0 total + cloud). */
+  total?: number;
+  /** The active status filter tab. */
+  status?: FilterStatus;
+  /** A persona or source filter narrows the view beyond the status tab. */
+  narrowed?: boolean;
 }): ReviewQueueView {
   if (state.visibleCount > 0) return 'list';
   if (state.loading) return 'ghost';
   if (state.error) return 'error';
-  return 'empty';
+  if ((state.total ?? 0) === 0) return 'empty';
+  if (state.status === 'pending' && !state.narrowed) return 'caught-up';
+  return 'no-match';
 }
 
 /**

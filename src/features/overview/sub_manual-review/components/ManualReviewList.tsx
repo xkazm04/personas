@@ -1,7 +1,7 @@
 import { useEffect, useState, useMemo, useCallback } from 'react';
 import Button from '@/features/shared/components/buttons/Button';
 import { motion, AnimatePresence } from 'framer-motion';
-import { ClipboardCheck, Plus, BookOpen, Trash2 } from 'lucide-react';
+import { ClipboardCheck, Plus, BookOpen, Trash2, CheckCircle2, FilterX } from 'lucide-react';
 import { useTranslation } from '@/i18n/useTranslation';
 import { IllustrationEmptyState } from '@/features/overview/shared/emptyStatePrototype';
 import { useOverviewStore } from "@/stores/overviewStore";
@@ -186,11 +186,22 @@ export default function ManualReviewList() {
 
   // Ghost / error / empty / list — the one place that decides which body the
   // queue paints, so a failed fetch can never be spelled as inbox-zero.
+  // Empty splits by cause: never-had-any (first-run hero) vs caught-up vs
+  // no-match, decided from the unscoped total rather than the filtered rows.
+  const narrowed = selectedPersonaId !== '' || sourceFilter !== 'all';
   const queueView = resolveReviewQueueView({
     loading: reviewQueue.loading,
     error: reviewQueue.error,
     visibleCount: filteredReviews.length,
+    total: unscopedTotal + enrichedCloudReviews.length,
+    status: filter,
+    narrowed,
   });
+  const clearFilters = useCallback(() => {
+    setFilter('all');
+    setSelectedPersonaId('');
+    setSourceFilter('all');
+  }, []);
 
   const activeReview = useMemo(() => filteredReviews.find((r) => r.id === activeReviewId) ?? null, [filteredReviews, activeReviewId]);
   useEffect(() => {
@@ -420,7 +431,7 @@ export default function ManualReviewList() {
       ) : (
       <>
       <FilterBar<FilterStatus>
-        options={(['all', 'pending', 'approved', 'rejected'] as FilterStatus[]).map((id) => ({
+        options={(['all', 'pending', 'approved', 'rejected', 'resolved'] as FilterStatus[]).map((id) => ({
           id, label: reviewStatusLabel(t, id), badge: statusCounts[id] ?? 0,
         }))}
         value={filter} onChange={setFilter} badgeStyle="paren" layoutIdPrefix="review-filter"
@@ -465,9 +476,10 @@ export default function ManualReviewList() {
               onRetry={reloadQueue}
             />
           </motion.div>
-        ) : queueView === 'empty' ? (
+        ) : queueView === 'empty' || queueView === 'caught-up' || queueView === 'no-match' ? (
           <motion.div
-            key="empty"
+            key={queueView}
+            data-testid={`review-queue-${queueView}`}
             className="flex-1 flex items-center justify-center p-6"
             variants={shouldAnimate ? dashboardItem : undefined}
             initial={shouldAnimate ? "hidden" : false}
@@ -476,7 +488,16 @@ export default function ManualReviewList() {
           >
             <IllustrationEmptyState
               motif="approval"
-              content={{
+              content={queueView === 'caught-up' ? {
+                icon: CheckCircle2,
+                title: t.overview.review.caught_up_title,
+                subtitle: t.overview.review.caught_up_subtitle,
+              } : queueView === 'no-match' ? {
+                icon: FilterX,
+                title: tx(t.overview.review.no_match_title, { filter: reviewStatusLabel(t, filter) }),
+                subtitle: t.overview.review.no_match_subtitle,
+                action: { label: t.overview.review.clear_filters, onClick: clearFilters, icon: FilterX },
+              } : {
                 icon: ClipboardCheck,
                 title: t.overview.review.empty_title,
                 subtitle: t.overview.review.empty_subtitle,
