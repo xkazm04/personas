@@ -118,6 +118,8 @@ export function useOnboardingState() {
   const [discoveryReloadNonce, setDiscoveryReloadNonce] = useState(0);
   const [approvedApps, setApprovedApps] = useState<Set<string>>(new Set());
   const [approvingApp, setApprovingApp] = useState<string | null>(null);
+  // Apps whose Approve found no connector manifest: nothing could be granted.
+  const [unapprovableApps, setUnapprovableApps] = useState<Set<string>>(new Set());
 
   // Run desktop discovery on mount and on retry. We track an explicit
   // (scanning | success | error) phase so a network blip or missing native
@@ -170,9 +172,19 @@ export function useOnboardingState() {
     setApprovingApp(connectorName);
     try {
       const manifest = await getDesktopConnectorManifest(connectorName);
-      if (manifest) {
-        await approveDesktopCapabilities(connectorName, manifest.capabilities);
+      if (!manifest) {
+        // No manifest means no grant was written. Showing "Approved" here told
+        // the user a connector was set up when nothing was; record why instead
+        // so the row says so in the modal (a toast paints under it).
+        setUnapprovableApps((prev) => new Set([...prev, connectorName]));
+        Sentry.addBreadcrumb({
+          category: 'onboarding.approve',
+          message: `No connector manifest for ${connectorName}; nothing approved`,
+          level: 'warning',
+        });
+        return;
       }
+      await approveDesktopCapabilities(connectorName, manifest.capabilities);
       setApprovedApps((prev) => new Set([...prev, connectorName]));
     } catch (err) {
       // Surface the failure: the user explicitly clicked Approve, so silent
@@ -356,6 +368,7 @@ export function useOnboardingState() {
     isScanning: discoveryState.phase === 'scanning',
     retryDesktopScan,
     approvedApps,
+    unapprovableApps,
     approvingApp,
     handleApproveApp,
     handleNextFromAppearance,
