@@ -40,15 +40,9 @@ vi.mock('@/i18n/useTranslation', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/i18n/useTranslation')>();
   return {
     ...actual,
-    // The `notification_*undetermined*` / `_unchecked` keys are reported to
-    // the Director and not yet in en.json; the fixture carries their English.
     getActiveTranslations: () => ({
       agents: {
         health_digest: {
-          notification_undetermined_one: '{count} check could not run',
-          notification_undetermined_other: '{count} checks could not run',
-          notification_body_unchecked: 'Score: {score}/100 · No issues found, but {undetermined}',
-          notification_body_with_undetermined: '{body} · {undetermined}',
           ...en.agents.health_digest,
         },
       },
