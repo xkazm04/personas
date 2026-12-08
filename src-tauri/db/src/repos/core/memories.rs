@@ -390,7 +390,7 @@ pub fn create_in(
     conn: &rusqlite::Connection,
     input: &CreatePersonaMemoryInput,
 ) -> Result<(String, bool), AppError> {
-    {
+    timed_query!("persona_memories", "persona_memories::create_in", {
         let title = strip_html_tags(&input.title);
         let content = strip_html_tags(&input.content);
 
@@ -469,7 +469,7 @@ pub fn create_in(
         )?;
 
         Ok((id, true))
-    }
+    })
 }
 
 /// Create a synthesized (reflection-derived) memory with provenance.
