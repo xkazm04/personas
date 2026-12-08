@@ -428,6 +428,10 @@ pub fn parse_stream_line(line: &str) -> (StreamLineType, Option<String>) {
                             StreamLineType::ToolResult {
                                 tool_use_id: str_field(block, "tool_use_id"),
                                 content_preview: preview,
+                                is_error: block
+                                    .get("is_error")
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(false),
                             },
                             Some(display),
                         );
@@ -1722,6 +1726,30 @@ mod tests {
         assert!(disp.starts_with("  Tool result: "));
     }
 
+    /// A failed tool call (`is_error: true` on the `tool_result` block) must
+    /// reach the runner as a failure, not as an indistinguishable success.
+    #[test]
+    fn test_parse_tool_result_carries_is_error() {
+        let line = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":"Exit code 1"}]}}"#;
+        match parse_stream_line(line).0 {
+            StreamLineType::ToolResult {
+                tool_use_id,
+                is_error,
+                ..
+            } => {
+                assert_eq!(tool_use_id.as_deref(), Some("t1"));
+                assert!(is_error, "is_error:true must survive the parser");
+            }
+            other => panic!("expected ToolResult, got {other:?}"),
+        }
+
+        let ok = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t2","is_error":false,"content":"fine"}]}}"#;
+        match parse_stream_line(ok).0 {
+            StreamLineType::ToolResult { is_error, .. } => assert!(!is_error),
+            other => panic!("expected ToolResult, got {other:?}"),
+        }
+    }
+
     #[test]
     fn test_parse_non_json_line() {
         let line = "This is just regular text output";
@@ -2798,9 +2826,12 @@ mod tool_call_decode_tests {
             StreamLineType::ToolResult {
                 tool_use_id,
                 content_preview,
+                is_error,
             } => {
                 assert_eq!(tool_use_id.as_deref(), Some("toolu_A"));
                 assert_eq!(content_preview, "ok");
+                // The CLI omits `is_error` on success: absent reads as false.
+                assert!(!is_error);
             }
             other => panic!("expected ToolResult, got {other:?}"),
         }

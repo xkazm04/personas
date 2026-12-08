@@ -3203,6 +3203,7 @@ pub async fn run_execution(
                             if let StreamLineType::ToolResult {
                                 ref tool_use_id,
                                 ref content_preview,
+                                is_error,
                             } = line_type
                             {
                                 let now = start_time.elapsed().as_millis() as u64;
@@ -3241,7 +3242,7 @@ pub async fn run_execution(
                                     }
                                 };
                                 if let Some(span_id) = tool_span_to_close {
-                                    trace.end_span_ok(&span_id);
+                                    end_tool_call_span(&trace, &span_id, is_error);
                                     // Emit live trace span end event
                                     if let Some(span_data) = trace.get_span(&span_id) {
                                         emit_to(&*emitter, event_name::EXECUTION_TRACE_SPAN, &TraceSpanEvent {
@@ -4332,6 +4333,43 @@ fn persona_resume_cli_args(
     }
     args.args.extend(guardrails.to_args());
     args
+}
+
+/// Error text on a ToolCall span whose `tool_result` came back `is_error`.
+/// Worded as the tool's outcome, not the execution's: a tool error is routine
+/// (grep with no match exits 1) and the run may well recover from it.
+const TOOL_RESULT_ERROR_SPAN: &str = "tool returned an error";
+
+/// Close a ToolCall span with the status its `tool_result` reported. Before
+/// this, every span ended `ok`, so a failed tool call was traced as a success.
+fn end_tool_call_span(trace: &TraceCollector, span_id: &str, is_error: bool) {
+    if is_error {
+        trace.end_span_error(span_id, TOOL_RESULT_ERROR_SPAN);
+    } else {
+        trace.end_span_ok(span_id);
+    }
+}
+
+#[cfg(test)]
+mod tool_result_span_tests {
+    use super::{end_tool_call_span, SpanType, TraceCollector, TOOL_RESULT_ERROR_SPAN};
+
+    #[test]
+    fn an_errored_tool_result_ends_its_span_with_an_error_and_a_clean_one_ok() {
+        let trace = TraceCollector::new("exec-t", "persona-t", None);
+        let failed = trace.start_span(SpanType::ToolCall, "ToolCall: Bash", None, None);
+        let clean = trace.start_span(SpanType::ToolCall, "ToolCall: Read", None, None);
+
+        end_tool_call_span(&trace, &failed, true);
+        end_tool_call_span(&trace, &clean, false);
+
+        let failed = trace.get_span(&failed).expect("failed span");
+        assert_eq!(failed.error.as_deref(), Some(TOOL_RESULT_ERROR_SPAN));
+        assert!(failed.end_ms.is_some());
+        let clean = trace.get_span(&clean).expect("clean span");
+        assert_eq!(clean.error, None);
+        assert!(clean.end_ms.is_some());
+    }
 }
 
 #[cfg(test)]

@@ -121,6 +121,11 @@ pub enum StreamLineType {
         /// The `tool_use_id` of the call this result answers, when the CLI sent one.
         tool_use_id: Option<String>,
         content_preview: String,
+        /// The block's `is_error` flag: the tool call failed (a non-zero Bash
+        /// exit, a denied permission, an MCP error). The CLI omits the key on
+        /// success, so absent reads as `false`. A tool error is routine (grep
+        /// with no match exits 1): it marks the tool call, not the execution.
+        is_error: bool,
     },
     Result {
         duration_ms: Option<u64>,
