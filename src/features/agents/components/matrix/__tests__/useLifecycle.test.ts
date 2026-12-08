@@ -132,6 +132,7 @@ const mockAppendToolTestResult = vi.fn();
 const mockRemoveBuildSession = vi.fn();
 const mockDeletePersona = vi.fn().mockResolvedValue(undefined);
 const mockSelectPersona = vi.fn();
+const mockApplyPersonaOp = vi.fn().mockResolvedValue(undefined);
 
 vi.mock("@/stores/agentStore", () => {
   const getState = () => ({
@@ -148,6 +149,7 @@ vi.mock("@/stores/agentStore", () => {
     removeBuildSession: mockRemoveBuildSession,
     deletePersona: mockDeletePersona,
     selectPersona: mockSelectPersona,
+    applyPersonaOp: mockApplyPersonaOp,
   });
 
   const useAgentStore = vi.fn(
@@ -941,6 +943,59 @@ describe("useLifecycle", () => {
       });
 
       expect(mockUpdatePersona).not.toHaveBeenCalled();
+    });
+
+    it("writes a configured model tier and effort to model_profile, over the build's profile", async () => {
+      promotableState();
+      mockGetPersona.mockResolvedValueOnce({
+        id: "persona-1",
+        setup_status: "ready",
+        setup_detail: null,
+        model_profile: '{"model":"claude-sonnet-5-5","prompt_cache_policy":"long"}',
+      });
+      const consume = vi.fn().mockReturnValue({
+        state: { archetypeId: null, conflictStyle: null, traits: [], model: "opus", effort: "high" },
+        archetype: null,
+      } satisfies PersonaCoreLaunchSnapshot);
+
+      const { result } = renderHook(() =>
+        useLifecycle({ personaId: "persona-1", consumeCoreSnapshot: consume }),
+      );
+      await act(async () => {
+        await result.current.handlePromote();
+      });
+
+      expect(mockApplyPersonaOp).toHaveBeenCalledTimes(1);
+      const [pid, op] = mockApplyPersonaOp.mock.calls[0]! as [string, { kind: string; model_profile: string }];
+      expect(pid).toBe("persona-1");
+      expect(op.kind).toBe("SwitchModel");
+      expect(JSON.parse(op.model_profile)).toEqual({
+        model: "opus",
+        provider: "anthropic",
+        effort: "high",
+        prompt_cache_policy: "long",
+      });
+      // The write lands after promote, so the build's solo-use-case seed cannot overwrite it.
+      expect(mockPromoteBuildDraft.mock.invocationCallOrder[0]!).toBeLessThan(
+        mockApplyPersonaOp.mock.invocationCallOrder[0]!,
+      );
+    });
+
+    it("an untouched core leaves model_profile to the build", async () => {
+      promotableState();
+      const consume = vi.fn().mockReturnValue({
+        state: { archetypeId: null, conflictStyle: null, traits: [], model: "sonnet", effort: "medium" },
+        archetype: null,
+      } satisfies PersonaCoreLaunchSnapshot);
+
+      const { result } = renderHook(() =>
+        useLifecycle({ personaId: "persona-1", consumeCoreSnapshot: consume }),
+      );
+      await act(async () => {
+        await result.current.handlePromote();
+      });
+
+      expect(mockApplyPersonaOp).not.toHaveBeenCalled();
     });
 
     it("composes over the design payload's own core when no archetype was picked", async () => {

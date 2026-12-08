@@ -16,21 +16,23 @@
  *  authored in its manifest now, in words, by whoever authored them.
  *
  *  The core doesn't run a bespoke pipeline: it augments the build intent with a
- *  directive block (launchAugmentation). Wiring these to real persona config
- *  (model_profile, --effort) is the next-leverage follow-up.
+ *  directive block (launchAugmentation). Model tier and effort also reach the
+ *  persona's real config: at promote, `useLifecycle` writes them to
+ *  `model_profile` through `composeModelProfilePatch` (composeCoreProfile.ts).
  */
 import { useState, useEffect, useMemo, useCallback } from "react";
 import { listArchetypes } from "@/api/archetypes";
 import { DEFAULT_EFFORT } from "@/lib/models/modelCatalog";
 import { silentCatch } from "@/lib/silentCatch";
 import { CONFLICT_DIRECTIVE, ARCHETYPE_TRAITS, modelTier, traitById } from "./catalog";
+import { DEFAULT_CORE_MODEL } from "./composeCoreProfile";
 import type { Archetype, EffortLevel, ModelTier, PersonaCore, PersonaCoreState } from "./types";
 
 const DEFAULT_CORE: PersonaCoreState = {
   archetypeId: null,
   conflictStyle: null,
   traits: [],
-  model: "sonnet",
+  model: DEFAULT_CORE_MODEL,
   effort: DEFAULT_EFFORT,
 };
 
