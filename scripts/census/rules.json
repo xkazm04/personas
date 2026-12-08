@@ -288,7 +288,7 @@
       },
       "baseline": {
         "files": 19,
-        "matches": 135
+        "matches": 134
       },
       "floor": 4000
     },
@@ -656,8 +656,8 @@
         "description": "a #[tauri::command] whose success type is serde_json::Value, directly or wrapped in Option/Vec. PROXY FOR the stack-free condition \"an operation's success payload is an untyped document, so the type generator emits nothing and the caller hand-authors the contract\". The [^{]{0,900} span cannot cross a function body, so the attribute and the return arrow are guaranteed to belong to the same signature. Measured consequence in this repo: 104 such commands; 55 production call sites in src/api/** hit them; 51 of those declare a concrete TypeScript type anyway; and 19 of those types are ORPHAN bindings whose Rust source no longer exists (src/lib/bindings/VaultStatus.ts, MigrationResult.ts, DesignStartResult.ts, ...). CI's binding-drift job cannot see them (ts-rs never deletes a file, so there is no diff) and check-unused-bindings.sh cannot see them (it asks whether a binding is USED, not whether it is still GENERATED). PRECONDITION: this repo spells its untyped escape hatch serde_json::Value; a repo using Box<dyn Serialize>, an un-schema'd JSON response, or `any` has the same condition wearing different markup and must re-derive the proxy. Legal destination: a named struct or enum carrying #[derive(TS)] #[ts(export)], imported on the frontend from @/lib/bindings/<Name>."
       },
       "baseline": {
-        "files": 31,
-        "matches": 79
+        "files": 29,
+        "matches": 76
       },
       "floor": 500
     },
@@ -771,8 +771,8 @@
         "description": "a ts-rs-generated field typed `bigint`. PROXY FOR the stack-free condition \"a generated wire type declares a value the transport cannot carry\". ts-rs v10 maps i64/u64/CORRECTED 2026-08-14 (this sentence previously claimed usize/isize also map to bigint, which is FALSE and would rewrite correct fields): ts-rs maps i64 and u64 to bigint, but usize maps to number (verified: LedgerAnomalyScore.sample_count is `number`) and isize does not appear in any exported type.parse (which cannot produce a bigint). Verified from the workaround rather than assumed - src/api/companion.ts:744 guards with `typeof raw.totalSignalsCaptured === 'bigint'`, a branch that can never be taken at runtime, and its comment at :722-726 states the coercion exists because the binding uses bigint; src/features/agents/sub_deployment/components/cloud/CloudExecutionRow.tsx:31 writes Number(exec.durationMs) for the same reason. Precision is 100% by construction: every match was emitted by the generator and the argument applies to all of them identically. 288 are field declarations; the balance are tuple positions such as Array<[string, bigint]>, which are the same defect. PRECONDITION (must be re-derived per repo): this repo generates frontend types with ts-rs v10. A repo whose generator emits number or string for 64-bit integers, or which hand-authors its types, has this condition wearing different markup and scores zero here. LEGAL FIX, in order: (1) narrow the Rust field to i32/f64 where the value provably fits, which is the honest fix; (2) `#[ts(type = \"number\")]` where the Rust type must stay 64-bit and the value stays under 2^53 - 314 such pins already exist, core/src/models/execution.rs:36,38,43,46,55 being the densest; (3) for a value that genuinely exceeds 2^53, change the Rust field to String, because JSON has no other honest carrier. Never hand-author a shadowing TypeScript interface - src/api/companion.ts:705-714 is what that costs."
       },
       "baseline": {
-        "files": 113,
-        "matches": 236
+        "files": 111,
+        "matches": 230
       },
       "floor": 900
     },
@@ -1575,8 +1575,8 @@
         }
       ],
       "baseline": {
-        "files": 8,
-        "matches": 10
+        "files": 7,
+        "matches": 9
       },
       "floor": 900
     },
@@ -1922,8 +1922,8 @@
         "description": "an emptiness test on a value whose guard consequent constructs an AppError::Validation - i.e. `require_non_empty(field, value)?` open-coded at the call site, with its own hand-written sentence. PROXY FOR the stack-free condition: a codebase owns a shared input-validation vocabulary and its call sites re-implement the vocabulary's most basic rule inline, so the rule's identity (which field, which rule id) is destroyed at the moment it is applied and only an English sentence survives. MEASURED CONSEQUENCE IN THIS REPO: 305 open-coded emptiness refusals across 135 files, against 31 real `require_non_empty(` call sites confined to 4 files (all of them on the import/export path) - a 9.8x ratio. The helper is one line, returns the identical AppError::Validation, and predates almost all 305. Each open-coded site also loses the {field, rule, message} triple that `ValidationError::new` would have produced, which is why `contract::check` reaches only 3 of 1,661 commands and why `src/lib/bindings/ValidationError.ts` has zero importers: there is nothing structured left to send. COUNTS PRODUCED TWICE, as the contract requires, by deliberately different methods: this bounded-span regex over RAW whole-file content through the real census engine reports 305 matches / 135 files / 950 walked; an independent comment-and-string-MASKED walk that pairs each emptiness test with its own guard consequent (the `{...}` block or the expression up to `;`) reports 301 / 129. The 1.3% gap is the regex's known bridging behaviour and is documented in the golden path. A FIRST attempt at the second implementation returned 17 - it split `if cond {` away from its own block, so the test and the refusal never co-occurred in one unit; recorded because that is precisely the failure the contract warns about, and the fix was to make the guard-with-its-consequent the unit rather than the statement. PRECISION audited on a systematic every-9th-file sample of 15 sites: 14/15 genuine; the one miss is src-tauri/src/commands/companion/browser_test.rs:92, where the span bridges `if x.is_empty() { return Ok(0); }` into a following, unrelated length check. PRECONDITION, which an adopting repo must re-derive: this repo spells emptiness as `.is_empty()` / `.trim().is_empty()` and spells refusal as `AppError::Validation(..)`. A repo that refuses with a schema (`zod .min(1)`), a typed extractor, or a `NonEmptyString` newtype scores zero here while being strictly MORE correct - the sibling sweep found exactly that: personas-cloud expresses the same rule declaratively in 20 zod schemas and brainiac's REST half gets it from `Path<Uuid>` with no code at all. LEGAL DESTINATION, in order of preference: (1) make it unrepresentable - a parameter newtype whose Deserialize refuses the empty case, so the command body never runs; (2) `personas_core::validation::require_non_empty(field, value)?`; (3) `ValidationError::new(field, \"required\", msg)` collected and passed to `contract::check`, which is the only form that preserves the field/rule identifiers the frontend binding was built to consume."
       },
       "baseline": {
-        "files": 136,
-        "matches": 273
+        "files": 135,
+        "matches": 270
       },
       "floor": 400,
       "exclude": [
@@ -1950,8 +1950,8 @@
         "description": "a `loop {` whose FIRST statement is a bare, un-raced time wait — an Interval tick, a tokio sleep, or a blocking thread::sleep awaited on its own rather than inside a `tokio::select!` that also arms a stop signal. For the whole interval nothing can reach the loop: app exit, a scheduler stop, a cancellation token and a user Stop all wait the timer out. PROXY FOR the stack-free condition 'a repeating unit of work no stop can reach'; the compliant form in this stack opens with `tokio::select!` racing the wait against a cancellation token, a shutdown receiver or an OS signal (`daemon_bin.rs:167`, `p2p/periodic.rs:94`)"
       },
       "baseline": {
-        "files": 13,
-        "matches": 14
+        "files": 12,
+        "matches": 12
       },
       "floor": 900
     },
@@ -1995,8 +1995,8 @@
         "description": "a `let _ =` binding whose right-hand side reaches a Tauri emit on the SAME statement (the fill class excludes `;` and newline, so a match can never run past its own statement into the next one). PROXY FOR the stack-free condition: a post-write notification is dispatched with no path by which a permanent delivery failure could ever be observed. Tauri's `emit` returns Err when the payload cannot be serialised — a PERMANENT, per-call-site failure, not a transient one — so `let _ =` makes 'this event has never once been delivered' look exactly like 'delivered'. Measured 2026-08-15 at HEAD a385c159d: 162 matches across 60 of 963 .rs files. TWO INDEPENDENT IMPLEMENTATIONS RECONCILE TO ONE DISAGREEMENT, AND THE DISAGREEMENT IS A FALSE POSITIVE IN THE LOOSER ONE: a line-oriented grep (`let _ = .*emit_event`) reports 163 because it matches src/engine/webhook_notifier.rs:601, `let _ = app; // reserved for future per-delivery emit_event` — a discard of an unrelated binding whose trailing COMMENT contains the token. This pattern excludes it by construction because `[^;\\n]` cannot cross the `;` after `app`; that is why the fill class is punctuation-bounded rather than a plain `.{0,140}?`. The COMPLIANT sibling form is used 39 times in 20 files (`if let Err(e) = app.emit(...) { tracing::warn!(...) }` — see the paired positive control), so this is a majority deviation from an in-repo convention that already exists and works, not a migration with no destination. NO EXCLUDE ENTRY EXISTS, DELIBERATELY: the shared helper's own body at engine/src/event_registry.rs:37 is the single most valuable match in the set, because it is `let _ = app.emit(event, payload.clone())` inside `emit_event`, and 20 further call sites inherit the discard through it — excluding the primitive would be the allowlist hiding the finding. PRECONDITION (must be re-derived per repo): this repo dispatches frontend notifications through a fallible `emit` whose Result is discardable with Rust's `let _ =` idiom, and its compliant form spells the check `if let Err`. A repo whose emitter returns void (personas-cloud's in-memory dispatcher.submit returns a bool; vibeman's eventBus.emit returns void) has the SAME condition wearing markup where there is no result to discard, and this pattern scores ZERO against it while the condition is present — there, the proxy has to become 'the emitter cannot report failure AT ALL', which is a signature property, not a call-site one. LEGAL FIX, in order: (1) change the shared helper's body to the `emit_event_bus` shape at engine/src/event_registry.rs:44-47 — return (), log the Err with tracing::warn! — which corrects 20 call sites in one edit and is the fix this rule most wants; (2) at a direct call site, `if let Err(e) = app.emit(name, &payload) { tracing::warn!(event = name, error = %e, \"...\"); }`. Do NOT silence a match by switching to try_emit_event and adding `?` — a failed notification must never fail the write that caused it (Principle 6), which is why try_emit_event has zero callers and should stay that way. Do NOT silence a match by deleting the emit."
       },
       "baseline": {
-        "files": 55,
-        "matches": 146
+        "files": 52,
+        "matches": 140
       },
       "floor": 700
     },
@@ -2047,8 +2047,8 @@
         }
       ],
       "baseline": {
-        "files": 6,
-        "matches": 10
+        "files": 5,
+        "matches": 8
       },
       "floor": 900
     },
@@ -2355,8 +2355,8 @@
         }
       ],
       "baseline": {
-        "files": 13,
-        "matches": 27
+        "files": 12,
+        "matches": 25
       },
       "floor": 500
     },
@@ -2495,8 +2495,8 @@
         "description": "a credential-bearing header attached to an outbound reqwest request under a name OUTSIDE the fixed set the client strips across a host change. PROXY FOR the stack-free condition: a credential is attached to an outbound request under a name the HTTP client does not recognise as sensitive, on a client that follows redirects, so a reply written by the remote host can carry the credential to a host that was never validated. THE MECHANISM, READ FROM THE DEPENDENCY'S SOURCE AND THEN EXECUTED: reqwest 0.12.28 src/redirect.rs:239-251 removes exactly AUTHORIZATION, COOKIE, cookie2, PROXY_AUTHORIZATION and WWW_AUTHENTICATE when `next.host_str() != previous.host_str() || next.port_or_known_default() != previous.port_or_known_default()`, and NOTHING ELSE; src/async_impl/client.rs:310 defaults redirect_policy to Policy::default() = Policy::limited(10) (src/redirect.rs:160-165), so an unconfigured client follows ten hops. VERIFIED TWICE, INDEPENDENTLY, 2026-08-15: (1) that predicate replayed verbatim in node against this app's seven real ConnectorStrategy::apply_auth shapes says four Authorization-family shapes are stripped and Circle-Token (connector_strategy.rs:676) and x-api-key (:839) survive; (2) a REAL two-hop listener on loopback (hop 1 -302-> hop 2 on a different port) driven with three credential headers saw all three at hop 1 and x-api-key + circle-token at hop 2. MEASURED at 0b9418d32: 22 matches / 9 files, ALL TWENTY-TWO OPENED AND CONFIRMED (precision 22/22), every one on a client that follows redirects - gitlab/client.rs:80 PRIVATE-TOKEN on a user-supplied self-hosted base_url via SHARED_HTTP (no SSRF resolver, follow 10); platforms/n8n.rs:141,171,199,243,278 X-N8N-API-KEY, likewise user-supplied base_url; engine/db_query.rs:1428,1471 Neon-Connection-String, which is the whole Postgres connection string INCLUDING THE PASSWORD, sent to a host derived from that same string; db_query.rs:1021,1107 apikey; connector_strategy.rs:676,839; cloud/sync/client.rs:73,99,125,150 and infrastructure/auth.rs:298,326 apikey; cloud/client.rs:416 X-User-Token; ocr/mod.rs:249 x-goog-api-key; connector_use.rs:1219,1277 xi-api-key. NOTE that SSRF_SAFE_HTTP does not clear this: its custom policy (url_safety.rs:273-281) refuses a redirect to a PRIVATE target and caps at 5 hops, but a redirect to another PUBLIC host is followed and the header goes with it. RECALL CAVEAT, published because it was a real miss: an earlier implementation with the vocabulary api.key|token|auth|secret|private|circle|admin.key|x-user returned 20, omitting connection-string and therefore missing the two highest-value matches. A vocabulary-based signal's recall is bounded by the author's word list; extend the alternation when a vendor invents a new noun. LEGAL FIX, in order: (1) use bearer_auth/basic_auth, or .header(\"Authorization\", ..), whenever the vendor accepts it - the client then strips it for you and the count drops; (2) where the vendor demands its own name, add .redirect(reqwest::redirect::Policy::none()) to that client, exactly as share_link.rs:259 and triggers.rs:449 already do, both with a comment naming this hazard; (3) if the vendor legitimately redirects, drive the redirect manually and re-attach per hop - a redirect::Policy callback cannot see the request headers, so it cannot strip for you (see the golden path's Gap 3). DO NOT 'fix' this by renaming the header to something the regex misses. END OF LIFE: this rule is designed to reach zero. When it does, the runner fails structurally on zero matches, by design - DELETE the rule then, do not baseline it at 0."
       },
       "baseline": {
-        "files": 9,
-        "matches": 22
+        "files": 8,
+        "matches": 17
       },
       "floor": 900
     },
@@ -2748,8 +2748,8 @@
         }
       ],
       "baseline": {
-        "files": 19,
-        "matches": 29
+        "files": 18,
+        "matches": 28
       },
       "floor": 900
     },
@@ -2827,8 +2827,8 @@
         "description": "a timeout application (`tokio::time::timeout(...)` or a reqwest `.timeout(...)`) whose duration is a numeric literal written inline at the application site. PROXY FOR the stack-free condition: the bound on this operation has no name, so nothing else can reference it, no other bound can be derived from it, and no test can assert its ordering against the bound that wraps it. Compliant form: a named `const`, which the positive control counts."
       },
       "baseline": {
-        "files": 34,
-        "matches": 57
+        "files": 33,
+        "matches": 56
       },
       "floor": 900
     },
@@ -3099,7 +3099,7 @@
       "exclude": [],
       "baseline": {
         "files": 25,
-        "matches": 47
+        "matches": 46
       },
       "floor": 3000
     },
@@ -3121,8 +3121,8 @@
         "description": "A `#[requires(auth)]` or `#[requires(privileged)]` attribute sitting immediately above a `pub fn` / `pub async fn`, in the two (tier, asyncness) combinations whose expanded guard CANNOT RETURN Err. PROXY FOR the stack-free condition: an authorization annotation expands to a guard whose failure condition cannot occur, so the annotation reports a tier the code cannot enforce. THE CLASSIFICATION CONTAINS NO JUDGEMENT: src-tauri/macros/src/lib.rs:67-82 is a TOTAL FUNCTION from (tier, asyncness) to a guard call, and three of its five arms name a function that is unconditionally Ok. `auth` (both arms) expands to require_auth_sync / require_auth, whose whole bodies are `Ok(())` (ipc_auth.rs:477-479, :537-539). `privileged` + ASYNC expands to require_privileged (ipc_auth.rs:547-562), whose ONLY Err branch tests IPC_SESSION_TOKEN.get().is_none() — unreachable, because init_session_token has exactly ONE call site (lib.rs:583), it is unconditional, it runs ABOVE the Tauri builder, and tauri-2.11.2/src/app.rs:2515-2517 creates every configured window INSIDE tauri::app::setup() at :2523, i.e. AFTER the mint; the app has one tauri::Builder and one generate_handler!, and no other binary in Cargo.toml references ipc_auth. MEASURED, not argued: six days of the operator's own tracing log (2026-08-11..16, 34 boots, 21,629 lines, read READ-ONLY) contain ZERO 'IPC session token not initialised' lines and ZERO 'without IPC validation flag' lines, and 14 'Rejected IPC call: invalid or missing session token' — all 14 from the WRAPPER, none from any in-body guard. WHY THE ASYNC ARM DEGENERATED, which is the leaf's whole subject: wrap_invoke_handler sets a THREAD-LOCAL (ipc_auth.rs:80-85, :657) and clears it when inner(invoke) returns (:659) — but tauri-macros-2.6.2/src/command/wrapper.rs:378 hands every async command to respond_async_serialized, which tauri-2.11.2/src/ipc/mod.rs:329 implements as async_runtime::spawn on a MULTI-THREAD tokio runtime (async_runtime.rs:222). The verdict is therefore gone, on a different thread, before the body's first statement — so the guard was rewritten to check something it could still see, and what it could still see cannot be false. 142 of the 234 gated commands are async. THE COST IS NOT THEORETICAL: 17 commands carry #[requires(privileged)], are async, and are on NEITHER PRIVILEGED_COMMANDS nor CLOUD_COMMANDS, so this inert guard is their ONLY authorization — including export_credentials (commands/core/data_portability.rs:9555, 'Export all credential secrets to a password-protected encrypted file'), import_credentials (:9669), export_full (:1799), import_portability_bundle (:1949), import_portability_bundle_from_path (:2193) and execute_api_request (commands/credentials/api_proxy.rs:36, outbound HTTP with a DECRYPTED vault credential at a caller-chosen method/path/headers/body). Eight of those names are COMMENTED OUT of PRIVILEGED_COMMANDS (ipc_auth.rs:243-253, :425-433) with a written justification that the wrapper's header check races a monkey-patch on Windows WebView2 — and that monkey-patch CANNOT INSTALL: replayed in Node against the exact descriptor tauri-2.11.2/scripts/core.js:81 creates ({writable:false, configurable:false}), the strict-mode assignment at ipc_auth.rs:712 throws, the defineProperty fallback at :720 throws, the outer catch at :734 returns TRUE, so :738 reads success and the 200x10ms retry loop is never scheduled and __ipc_patched is never set. THE REPO ALREADY KNOWS: src/test/automation/perfInstrument.ts:12-14 says 'Tauri 2 makes window.__TAURI_INTERNALS__.invoke non-configurable, so monkey-patching at that layer fails - see commit history for the rejected attempt', landed 2026-05-17 in 36acf8b17, the SAME DAY a WebView2-race comment was touched in ipc_auth.rs. PARTITION, NOT A RATIO: an anchor accepting any tier and any asyncness matches 243; this rule takes 105 and its positive control takes 138; 105 + 138 = 243 exactly, so there is no unexamined third population. Per-tier: auth+sync 18, auth+async 1, privileged+async 86 | privileged+sync 82, cloud+async 56, cloud+sync 0 (a compile error, macros/src/lib.rs:83-90). ZERO MATCHES INSIDE #[cfg(test)], verified by BRACE-MATCHED RANGE — never a line threshold — across all 243 anchor matches, in a tree where 265 of 564 files contain a #[cfg(test)] module. DOES NOT OVERLAP build-gated-ipc-entrypoint, its nearest neighbour by subject: that rule's single file is src/lib.rs and this rule's 34 files are all under src/commands/** and src/cloud/, with lib.rs in neither this rule's nor its control's file set. Nor unauthenticated-transport-route (.route( string literals, a different transport), nor caller-asserted-owner (Rust `if` conditions about a row's owner), nor undiscriminated-credential-rejection (OUTBOUND credentials), nor process-global-caches-a-failure (OnceLock<Result<..>>, whereas IPC_SESSION_TOKEN is OnceLock<String> and is deliberately not a cached failure). LEGAL FIX, in order: (1) delete require_privileged and change macros/src/lib.rs:77-79 to emit NOTHING for ('privileged', true), so the wrapper is visibly the only gate and the 17 unlisted commands become visibly ungated in the diff; (2) restore the eight commented-out list entries and fix the TRANSPORT instead — see the golden path's D4 (connect-src names asset: and omits ipc:) and D7; (3) for auth, delete the annotation, because require_auth/require_auth_sync are Ok(()) at 1,253 call sites and the annotation's only effect is to make a reader believe otherwise. DO NOT silence a match by renaming the tier, by moving the guard call into the body by hand, or by adding the command to DRIFT_BASELINE — all three preserve the defect, and the third is where 17 of them already are. END OF LIFE: this rule is a proxy for 'the guard behind this attribute cannot return Err'. If require_privileged is ever given evidence it can genuinely inspect (a Validated value threaded through the request, or shared state the request can disagree with, the way require_cloud_auth reads state.auth), THE PROXY IS VOID: move the privileged+async arm into the positive control and re-measure, do not baseline it. When the count reaches 0 the runner fails structurally on zero-matches, BY DESIGN — DELETE the rule then."
       },
       "baseline": {
-        "files": 32,
-        "matches": 92
+        "files": 30,
+        "matches": 85
       },
       "floor": 500
     },
@@ -3258,8 +3258,8 @@
         "$measured": "2026-08-16 @ 7b42f9333 — 4829 .ts/.tsx walked, floor 4000, run under 2s; two independent implementations (TypeScript 6 AST walker + the census engine) reconciled at identical membership after a diagnosed method-call-through-an-object gap; all 6 matches and all 9 control matches hand-read; the DispatchChooser double-press replayed in Node against transcribed AsyncButton + dispatch source; live counts from read-only copies of personas.db / personas_data.db and a read-only fleet_list_sessions probe of the running app (fleet_sessions 0 rows, live registry 0 sessions, dev_tasks 2 rows running since 2026-04-09, persona_executions 2188)."
       },
       "baseline": {
-        "files": 5,
-        "matches": 5
+        "files": 4,
+        "matches": 4
       },
       "floor": 4000
     },
@@ -3522,8 +3522,8 @@
         "description": "A spawn-family call in STATEMENT POSITION (preceded by ; { or }, so its JoinHandle is created and destroyed in the same statement) whose body is an INLINE async block or closure, and which contains no panic boundary (AssertUnwindSafe / catch_unwind / is_panic) within 2500 characters. PROXY FOR the stack-free condition: the only object that can report a task's abrupt death is discarded at the moment the task is created, so 'finished', 'crashed' and 'cancelled' become one observable — nothing. MEASURED 2026-08-16 at 17d059b1f over 963 .rs files: 169 matches across 86 files, commentMatchesSkipped 0. TWO INDEPENDENT IMPLEMENTATIONS — a comment/string-blanking Rust scanner with paren matching and brace-matched #[cfg(test)] exclusion, and the census engine — agree on 211 of 211 sites (ZERO membership disagreement) and on 210 of 211 classifications. AUDIT OF THE 169: 159 true production violations, 9 #[cfg(test)] sites the engine cannot exclude by range (subscription.rs:3325,3379,3393,3407 / cli_process.rs:852,882,902 / test_runner.rs:3042 / deliberation.rs:471 — carried in the baseline exactly as outcomeless-tick carries 2 and silent-row-skip carries 4), and 1 false positive (engine/mod.rs:3461, genuinely guarded 4619 chars into a 16324-char body, past the window; left in rather than excluded because an exclusion would be a claim about a body length, not about a file). PRECISION 159/169 = 94.1%; against the population the engine can reach, 159/160 = 99.4%. TWO FALSE NEGATIVES where the window spilled past a short body: db/src/embedder.rs:92, and companion/remote_jobs.rs:109 where the spill is SEMANTICALLY CORRECT — that dispatcher's callee holds the boundary (a call-graph fact no textual signal can follow; see the path's Gap 7, so any count here over-counts by however many sites push the boundary into a helper). test_automation.rs:1488 is counted as PRODUCTION (pub mod at lib.rs:43, shipped behind a cargo feature) — the first scanner's /(^|\\/)test_/ filename heuristic mis-filed it, the mirror image of the dev_tools_backlog_tests.rs hazard. CONSEQUENCE, MEASURED AGAINST THE OPERATOR'S OWN crash_logs/ DIRECTORY AND READ-ONLY COPIES OF THE LIVE DATABASES: 274 production spawn sites, 210 statement-position, 165 carrying no boundary at all (the [;{}] anchor reaches 161 of the 165 — the other 4 are spelled `let _ = spawn(..)`, listed in the path's Section 9); JoinError::is_panic() appears 3 times in 963 files and only ONE of those converts the panic into a value a caller can act on (companion/remote_jobs.rs:145, whose comment says 'instead of a task that vanishes and a job that never finishes'); 40 sites flatten the JoinError with .map_err and 7 with .ok(); ZERO use .await.unwrap(), .await.expect() or .await?. 20 persona_executions rows carry 'Internal error (panic):' — 7.8% of all 258 failed+incomplete — all with 0 tokens, 0 cost, 0 duration, 0 output. All 20 crash reports on disk are on a tokio-rt-worker thread and all 20 are panics the app SURVIVED, despite lib.rs:804 describing the hook as writing 'before aborting' (Cargo.toml:316 is panic = \"unwind\"). The 20 executions map to only 12 crash files — 8 reports (40%) lost to a one-second-resolution filename plus a truncating fs::write — and 17 of the 20 files contain zero application frames. commands/fleet/wait.rs:176 slices a String at a computed byte index and panicked 3 times inside the DETACHED task at commands/fleet/registry.rs:753, silently skipping the Enter-submit confirmation; the same defect class was closed in eval.rs by 6734382bf seven weeks earlier and this site was never enumerated. POSITIVE CONTROL: unobservable-detached-task-positive-control, the IDENTICAL anchor with the negative lookahead inverted, matches 30 files / 42 sites with ZERO overlap; 169 + 42 = 211 accounts for EVERY statement-position spawn with an inline body in the tree, so the partition is exact rather than a ratio. FAULT-INJECTED 18 WAYS, all correct, including a bound handle, handles.push(...), a `fn spawn(` definition, Command::new(..).spawn(), a function-call body, spawn_local, async { without move, CRLF, an interposed // comment, and a guard placed 3000 chars in (correctly NOT excluded). BACKTRACKING: the fill is a bounded [\\s\\S]{0,2500}? inside a ZERO-WIDTH lookahead — no nesting, no variable-length lookbehind; full 963-file run of rule + control 319 ms. OVERLAP-CHECKED against 469 match sites of the ten nearest rules (unraced-loop-wait, outcomeless-tick, unbound-child-lifetime, unpinned-billing-account-spawn, unowned-inflight-state-sweep, unverified-effect-dispatch, anonymous-deadline, silent-row-skip, unswept-job-registry-read, start-marker-before-admission): ONE collision, test_automation.rs:1486, shared with unverified-effect-dispatch (an app.emit on the line above the spawn); outcomeless-tick shares 4 files and 0 lines. LEGAL FIX: bind the handle and match on JoinError::is_panic(); or wrap the body in AssertUnwindSafe(..).catch_unwind() with a DURABLE Err arm; or move a periodic task into the subscription registry (background.rs::start_loops) and inherit run_single's boundary. Do NOT silence a match with `let _ = tokio::spawn(..)` (same discard, anchor still fires), by hoisting the body into a helper async fn so the call site has no inline block (the match disappears, the defect does not), or by adding an unused AssertUnwindSafe import near the top of the body. PRECONDITION (must be re-derived per repo): this repo spells detached work as tokio::spawn / tauri::async_runtime::spawn with an inline `async move {`. A TypeScript repo spells the identical condition as an unawaited promise, and all four TS siblings score a structural ZERO against this pattern while the condition is present at scale (vibeman 114 detached units vs 27 observed; ascent 50 vs 9). END OF LIFE: this rule is expected to FALL, not to reach zero — a population of deliberately detached tasks is correct (principle P8). If it ever does reach zero the runner fails structurally, BY DESIGN — DELETE the rule then, do not baseline it at 0."
       },
       "baseline": {
-        "files": 90,
-        "matches": 168
+        "files": 89,
+        "matches": 166
       },
       "floor": 900,
       "exclude": [
@@ -4398,8 +4398,8 @@
         }
       ],
       "baseline": {
-        "files": 5,
-        "matches": 6
+        "files": 4,
+        "matches": 5
       },
       "floor": 900
     },
@@ -4611,8 +4611,8 @@
         }
       ],
       "baseline": {
-        "files": 18,
-        "matches": 121
+        "files": 16,
+        "matches": 98
       },
       "floor": 900
     },
@@ -5285,8 +5285,8 @@
         "description": "A string truncation whose ONLY record of the cut is an ellipsis spliced into the payload. The caller gets a String and cannot ask whether anything was removed, so a downstream redactor, parser or size check sees a value that looks whole. Prefer (String, bool) — personas_engine::tool_outcome::cap_output is the shape."
       },
       "baseline": {
-        "files": 35,
-        "matches": 41
+        "files": 34,
+        "matches": 40
       },
       "floor": 900
     },
@@ -5537,8 +5537,8 @@
         }
       ],
       "baseline": {
-        "files": 56,
-        "matches": 105
+        "files": 55,
+        "matches": 103
       },
       "floor": 900
     },
@@ -5561,7 +5561,7 @@
       "exclude": [],
       "baseline": {
         "files": 90,
-        "matches": 707
+        "matches": 701
       },
       "floor": 100
     },
