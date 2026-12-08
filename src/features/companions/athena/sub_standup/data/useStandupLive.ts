@@ -36,6 +36,24 @@ export function refusalsFrom(events: readonly StandupEvent[]): Record<string, st
   return out;
 }
 
+/**
+ * The revisions whose away log the page shows. An armed revision writes its own. A draft
+ * amendment (or an amendment that was ended with it) writes none: its armed parent keeps
+ * running and writing, so the parent's ledger is read beside it.
+ */
+export function ledgerIds(s: Pick<Standup, 'id' | 'status' | 'parentId'> | null): string[] {
+  if (!s) return [];
+  return s.status !== 'armed' && s.parentId ? [s.id, s.parentId] : [s.id];
+}
+
+/** Several revisions' events as one log, newest first (the order `standup_events` answers in). */
+export function mergeLedgers(lists: readonly (readonly StandupEvent[])[], limit: number): StandupEvent[] {
+  return lists
+    .flat()
+    .sort((a, b) => b.at - a.at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
+    .slice(0, limit);
+}
+
 /** The live page: every call through `src/api/companion/standup.ts`, every region on its own. */
 export function useStandupLive(enabled: boolean, longHistory: boolean): StandupSource {
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -53,7 +71,12 @@ export function useStandupLive(enabled: boolean, longHistory: boolean): StandupS
   }
   const standup = override !== undefined ? override : current.data;
   const id = standup?.id ?? '';
-  const events = useRegion<StandupEvent[]>('standupEvents', `${id}`, EMPTY, () => (id ? list(standupEvents(id, EVENTS_LIMIT)) : null));
+  // At most two ledgers: the revision's own and, for an amendment, its parent's.
+  const [ownLedger, parentLedger] = ledgerIds(standup);
+  const readLedger = (sid: string | undefined) => (sid ? list(standupEvents(sid, EVENTS_LIMIT)) : Promise.resolve(EMPTY));
+  const events = useRegion<StandupEvent[]>('standupEvents', `${ownLedger ?? ''}:${parentLedger ?? ''}`, EMPTY, () => (ownLedger
+    ? Promise.all([readLedger(ownLedger), readLedger(parentLedger)]).then((lists) => mergeLedgers(lists, EVENTS_LIMIT))
+    : null));
   const forecast = useRegion('standupForecast', `${id}:${standup?.status}`, EMPTY, () => (id ? list(standupForecast(id)) : null));
   // The machine row re-reads every few minutes; the 12-day history only while Z shows it.
   const bucket = Math.floor(nowMs / (5 * MIN_MS));

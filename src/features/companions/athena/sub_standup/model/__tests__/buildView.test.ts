@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import type { Standup } from '@/lib/bindings/Standup';
 import { applyPatch, buildFixture } from '../../fixture/standupFixture';
 import { buildView } from '../buildView';
 import { pickPatch, typedPatch } from '../patch';
@@ -87,5 +88,55 @@ describe('deleted projects', () => {
     // while the list is still loading, nothing is hidden
     const loading = buildView({ ...fx, projectNames: rest, projectsKnown: false });
     expect(loading.rows.some((r) => r.projectId === 'castlecontrol')).toBe(true);
+  });
+});
+
+/** A standup as `standup_current` answers it on live data (no fixture). */
+function wire(status: Standup['status'], over: Partial<Standup> = {}): Standup {
+  return {
+    id: 'stu_2', revision: 1, status, deviceId: 'dev-1', openedAt: 1_000, armedAt: status === 'draft' ? undefined : 2_000,
+    plan: { items: [{
+      id: 'sti_1', kind: 'direction', projectId: 'p1', deviceId: 'dev-1', state: 'accepted', window: 'night', priority: 0,
+      proposals: [{ id: 'a', text: 'ship', rationale: 'r', recommended: true }], chosen: 'ship', evidence: '',
+    }] },
+    awayRules: { delegate: [], park: [], pushTargets: [] },
+    report: {
+      sinceMs: 2_000,
+      projects: [{
+        projectId: 'p1', moved: [{ sha: 'abc', summary: 'fix: one' }], running: 1,
+        parked: [{ eventId: 'sev_1', summary: 'Parked for you: drop_table (schema)', options: ['Approve', 'Reject'] }],
+        nextDecide: 'Decide: Parked for you: drop_table (schema)',
+      }],
+      createdAgents: [],
+    },
+    ...over,
+  };
+}
+
+const live = (standup: Standup) => buildView({
+  standup, events: [], forecast: [], utilization: [], projectNames: { p1: 'alpha' }, projectsKnown: true,
+  personaNames: {}, history: {}, refusals: {}, nowMs: 10_000,
+});
+
+describe('buildView: a wire-shaped standup with the live report', () => {
+  it('armed with a report is the return life: a waits row, the since line, moved and running from the fleet', () => {
+    const v = live(wire('armed'));
+    expect(v.life).toBe('return');
+    expect(v.rows.find((r) => r.state === 'waits')).toMatchObject({ key: 'ask:sev_1', group: 'waits', itemId: 'sti_1' });
+    expect(v.sinceLast).toMatchObject({ sinceMs: 2_000, moved: 1, parked: 1, running: 1 });
+    expect(v.rows.find((r) => r.key === 'sti_1')).toMatchObject({ moved: 1, state: 'running' });
+  });
+
+  it('a draft amendment carrying its armed parent\'s report keeps the since line and the waits row', () => {
+    const v = live(wire('draft', { id: 'stu_3', revision: 2, parentId: 'stu_2' }));
+    expect(v.life).toBe('decide');
+    expect(v.sinceLast).toMatchObject({ parked: 1 });
+    expect(v.rows.some((r) => r.state === 'waits')).toBe(true);
+  });
+
+  it('armed with no report (the build failed) stays the armed life, with no since line', () => {
+    const v = live(wire('armed', { report: undefined }));
+    expect(v.life).toBe('armed');
+    expect(v.sinceLast).toBeNull();
   });
 });

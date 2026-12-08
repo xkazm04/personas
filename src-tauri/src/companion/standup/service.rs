@@ -140,12 +140,56 @@ fn import_terminal_plan_once(db: &DbPool, user_db: &UserDbPool) -> Option<String
     }
 }
 
-/// The live standup (newest draft or armed revision), if any.
+/// The revision whose ledger a live standup reports: an armed revision its
+/// own, a draft amendment its ARMED parent's (the parent keeps running and
+/// writing events until the draft is armed, so "since last" survives Amend).
+fn reported_revision(user_db: &UserDbPool, s: &Standup) -> Result<Option<String>, AppError> {
+    use super::model::StandupStatus;
+    match s.status {
+        StandupStatus::Armed => Ok(Some(s.id.clone())),
+        StandupStatus::Draft => match s.parent_id.as_deref() {
+            Some(parent) => Ok(plan::get(user_db, parent)?
+                .filter(|p| p.status == StandupStatus::Armed)
+                .map(|p| p.id)),
+            None => Ok(None),
+        },
+        _ => Ok(None),
+    }
+}
+
+/// Attach the live report (`report::build_live`) to a live revision. Only an
+/// ended revision stores one; a live one is composed on read from the ledger,
+/// the fleet and git. A failed build is logged and the standup is returned
+/// without a report: the read never fails on it.
+fn with_live_report(db: &DbPool, user_db: &UserDbPool, mut s: Standup) -> Standup {
+    if s.report.is_some() {
+        return s;
+    }
+    let built = reported_revision(user_db, &s).and_then(|id| {
+        id.map(|id| report::build_live(user_db, db, &id))
+            .transpose()
+    });
+    match built {
+        Ok(report) => s.report = report,
+        Err(e) => {
+            tracing::warn!(standup_id = %s.id, error = %e, "standup: live report not built; read goes on without one")
+        }
+    }
+    s
+}
+
+/// The live standup with its live report: the read behind `current`.
+fn live_view(db: &DbPool, user_db: &UserDbPool) -> Result<Option<Standup>, AppError> {
+    Ok(plan::current(user_db)?.map(|s| with_live_report(db, user_db, s)))
+}
+
+/// The live standup (newest draft or armed revision), if any, carrying its
+/// live report (see [`with_live_report`]).
 pub async fn current(app: &AppHandle) -> Result<Option<Standup>, AppError> {
     let (imported, pruned, current) = blocking(app, "current", |db, user_db| {
         let imported = import_terminal_plan_once(&db, &user_db);
         let pruned = prune_live_draft(&db, &user_db)?;
-        Ok((imported, pruned, plan::current(&user_db)?))
+        Ok((imported, pruned, live_view(&db, &user_db)?))
     })
     .await?;
     if let Some(id) = imported.filter(|id| pruned.as_deref() != Some(id.as_str())) {
@@ -362,6 +406,118 @@ pub async fn discuss(app: &AppHandle, standup_id: &str, item_id: &str) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use super::super::model::{StandupEventKind, StandupItemState};
+
+    fn seeds() -> Vec<ProjectSeed> {
+        vec![ProjectSeed {
+            id: "p1".into(),
+            name: "alpha".into(),
+            root: "C:/w/alpha".into(),
+        }]
+    }
+
+    /// Open, accept the one card, arm, and park one ask on the armed revision.
+    fn armed_with_a_parked_ask(user_db: &UserDbPool) -> Result<Standup, AppError> {
+        let (s, _) = plan::open(user_db, "dev-1", 1_000, &seeds(), None)?;
+        let s = plan::mutate_draft(user_db, &s.id, |s| {
+            for i in s.plan.items.iter_mut() {
+                i.state = StandupItemState::Accepted;
+                i.chosen = Some("ship".into());
+            }
+            Ok(())
+        })?;
+        assert!(plan::claim_armed(user_db, &s.id, 2_000)?);
+        report::append_event(
+            user_db,
+            &StandupEvent {
+                id: report::new_event_id(),
+                standup_id: s.id.clone(),
+                at: 3_000,
+                kind: StandupEventKind::AskParked,
+                project_id: Some("p1".into()),
+                summary: "Parked for you: drop_table (schema)".into(),
+                detail: Some(serde_json::json!({
+                    "options": ["Approve", "Reject"],
+                    "resolve": { "kind": super::super::away_rules::RESOLVE_STANDUP },
+                })),
+            },
+        )?;
+        plan::require(user_db, &s.id)
+    }
+
+    fn parked_summaries(s: &Standup) -> Vec<String> {
+        s.report
+            .as_ref()
+            .map(|r| {
+                r.projects
+                    .iter()
+                    .flat_map(|p| p.parked.iter().map(|a| a.summary.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn the_live_read_of_an_armed_standup_carries_its_report() -> Result<(), AppError> {
+        let (db, user_db) = (crate::db::init_test_db()?, crate::db::init_test_user_db()?);
+        let armed = armed_with_a_parked_ask(&user_db)?;
+        assert!(armed.report.is_none(), "nothing is stored while armed");
+
+        let live = live_view(&db, &user_db)?.expect("armed standup is live");
+        assert_eq!(live.id, armed.id);
+        let report = live
+            .report
+            .as_ref()
+            .expect("the live read builds the report");
+        assert_eq!(report.since_ms, 2_000, "since the arm");
+        assert_eq!(
+            parked_summaries(&live),
+            vec!["Parked for you: drop_table (schema)"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_draft_amendment_shows_its_armed_parents_report() -> Result<(), AppError> {
+        let (db, user_db) = (crate::db::init_test_db()?, crate::db::init_test_user_db()?);
+        let armed = armed_with_a_parked_ask(&user_db)?;
+        let (draft, created) = plan::open(&user_db, "dev-1", 4_000, &seeds(), None)?;
+        assert!(created);
+
+        let live = live_view(&db, &user_db)?.expect("the draft is live");
+        assert_eq!(live.id, draft.id);
+        assert_eq!(live.parent_id.as_deref(), Some(armed.id.as_str()));
+        assert_eq!(live.report.as_ref().map(|r| r.since_ms), Some(2_000));
+        assert_eq!(
+            parked_summaries(&live).len(),
+            1,
+            "the parent's ask still waits"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_fresh_draft_has_no_report_and_a_failed_build_never_fails_the_read() -> Result<(), AppError>
+    {
+        let (db, user_db) = (crate::db::init_test_db()?, crate::db::init_test_user_db()?);
+        let (draft, _) = plan::open(&user_db, "dev-1", 1_000, &seeds(), None)?;
+        assert!(live_view(&db, &user_db)?.expect("live").report.is_none());
+
+        // An armed revision whose ledger holds an unreadable row: the build
+        // fails, the read still answers, without a report.
+        assert!(plan::claim_armed(&user_db, &draft.id, 2_000)?);
+        let changed = user_db.get()?.execute(
+            "INSERT INTO companion_standup_event (id, standup_id, at, kind, project_id, summary, detail_json)
+             VALUES ('sev_bad', ?1, 5, 'sweep', NULL, 's', 'not json')",
+            rusqlite::params![draft.id],
+        )?;
+        assert_eq!(changed, 1);
+        let live = live_view(&db, &user_db)?.expect("still live");
+        assert_eq!(live.id, draft.id);
+        assert!(live.report.is_none());
+        Ok(())
+    }
 
     #[test]
     fn discuss_title_is_stable_per_item() {
