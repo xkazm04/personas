@@ -86,15 +86,37 @@ function nowInZone(tz: string | undefined, now: Date): { weekday: number; minute
   }
 }
 
-/** True when `now` falls inside the window. Mirrors Rust `ActiveWindow::is_active_at`. */
+/**
+ * True when `now` falls inside the window. Mirrors Rust `ActiveWindow::is_active_at`
+ * (`src-tauri/core/src/models/trigger.rs`) branch for branch; the engine's rule is
+ * the truth and this copy only follows it.
+ *
+ * The overnight case is the one that drifted: an overnight window (start > end,
+ * e.g. 22:00 -> 06:00) belongs to the day it OPENED, so its after-midnight tail is
+ * tested against YESTERDAY's weekday, not today's. Testing today's weekday first
+ * (the old shape) painted "sleeping" while the engine fired, and "armed" while it
+ * refused. No Rust test pins this branch yet; the TS table test in
+ * `__tests__/triggerArmState.test.ts` ("overnight tail on the weekday boundary")
+ * restates the engine's verdicts.
+ */
 export function isWithinActiveWindow(aw: TriggerActiveWindow, now: Date): boolean {
   if (!aw.enabled || aw.days.length === 0) return true; // no constraint → always active
   const { weekday, minutes } = nowInZone(aw.timezone, now);
-  if (!aw.days.includes(weekday)) return false;
   const start = aw.start_hour * 60 + aw.start_minute;
   const end = aw.end_hour * 60 + aw.end_minute;
-  if (start <= end) return minutes >= start && minutes < end;
-  return minutes >= start || minutes < end; // overnight window (e.g. 22:00 → 06:00)
+
+  if (start <= end) {
+    if (!aw.days.includes(weekday)) return false;
+    return minutes >= start && minutes < end;
+  }
+  // Overnight window. After midnight (`minutes < end`) the span is still the
+  // previous day's window, so membership is tested against `weekday - 1`.
+  if (minutes < end) {
+    const prevWeekday = (weekday + 6) % 7;
+    return aw.days.includes(prevWeekday);
+  }
+  // Not yet past midnight: today's window, if it has opened.
+  return aw.days.includes(weekday) && minutes >= start;
 }
 
 /**
