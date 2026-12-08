@@ -7,42 +7,19 @@ import { DimensionRadial } from '../../shared/DimensionRadial';
 import { ThinkingLoader } from '../../shared/ThinkingLoader';
 import { BaseModal } from '../../shared/BaseModal';
 import type { PersonaDesignReview } from '@/lib/bindings/PersonaDesignReview';
-import type { AgentIR } from '@/lib/types/designTypes';
 import { getCachedDesignResult } from '../cards/reviewParseCache';
 import { isCliRunSettled, type CliRunPhase } from '@/hooks/execution/useCorrelatedCliStream';
 import { BORDER_SUBTLE, BORDER_DEFAULT } from '@/lib/utils/designTokens';
 
 /**
- * Build a minimal draft JSON from a AgentIR to pass to testN8nDraft.
- * The Rust side only requires `system_prompt` -- everything else is optional.
+ * The preview draft envelope `test_n8n_draft` flattens on the Rust side: the
+ * stored template payload goes over untouched and is read by the same
+ * hydrate + normalize mapping adoption uses. Shipped templates are v3 payloads
+ * with no `structured_prompt`, so reading the payload here threw on every one.
  */
-function buildDraftJson(designResult: AgentIR, name: string): string {
-  const sp = designResult.structured_prompt;
-  const sections = [
-    sp.identity,
-    sp.instructions,
-    sp.toolGuidance ? `Tool Guidance:\n${sp.toolGuidance}` : '',
-    sp.errorHandling ? `Error Handling:\n${sp.errorHandling}` : '',
-    sp.examples ? `Examples:\n${sp.examples}` : '',
-    ...(sp.customSections ?? []).map((s) => `${s.label}:\n${s.content}`),
-  ].filter(Boolean);
-
-  const systemPrompt = sections.join('\n\n');
-
-  const draft = {
-    name,
-    description: designResult.summary || null,
-    system_prompt: systemPrompt,
-    structured_prompt: designResult.structured_prompt,
-    icon: null,
-    color: null,
-    model_profile: null,
-    max_budget_usd: null,
-    max_turns: 1,
-    design_context: null,
-  };
-
-  return JSON.stringify(draft, null, 2);
+function previewDraftJson(review: PersonaDesignReview): string | null {
+  if (!review.design_result) return null;
+  return JSON.stringify({ name: review.test_case_name, design_result: review.design_result });
 }
 
 interface TemplatePreviewModalProps {
@@ -76,14 +53,14 @@ export function TemplatePreviewModal({
   );
 
   const handleRun = () => {
-    if (!review || !designResult) return;
-    const draftJson = buildDraftJson(designResult, review.test_case_name);
+    const draftJson = review ? previewDraftJson(review) : null;
+    if (!review || !draftJson) return;
     onStartPreview(review.id, review.test_case_name, draftJson);
   };
 
   const handleRetry = () => {
-    if (!review || !designResult) return;
-    const draftJson = buildDraftJson(designResult, review.test_case_name);
+    const draftJson = review ? previewDraftJson(review) : null;
+    if (!draftJson) return;
     onRetryPreview(draftJson);
   };
 
@@ -171,8 +148,12 @@ export function TemplatePreviewModal({
         {/* Footer */}
         <div className={`px-6 py-3 border-t ${BORDER_SUBTLE} flex items-center justify-between flex-shrink-0`}>
           <div className="flex items-center gap-2">
+            {/* A preview that could not start (the backend refused the draft)
+                never reaches `failed`: say why instead of a silent "ready". */}
             {phase === 'idle' && hasStarted && (
-              <span className="typo-body text-foreground">{t.templates.preview_modal.ready}</span>
+              error
+                ? <span role="alert" className="typo-body text-status-error/80">{error}</span>
+                : <span className="typo-body text-foreground">{t.templates.preview_modal.ready}</span>
             )}
             {isRunning && (
               <span className="typo-body text-status-info/80 flex items-center gap-1.5">
