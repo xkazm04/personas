@@ -20,8 +20,9 @@ export interface SiteEditDraft {
   credentialId: string | null;
   /**
    * tool name -> forced to ask first. Lists the tools the scan found PLUS every
-   * stored override: a running or failed scan has no report and a re-scan may
-   * drop a tool, and an override hidden from the editor could never be cleared.
+   * stored override: a site whose first scan is running or failed has no report
+   * and a re-scan may drop a tool, and an override hidden from the editor could
+   * never be cleared.
    */
   gated: Readonly<Record<string, boolean>>;
 }
@@ -45,30 +46,55 @@ export function parseBudget(raw: string): number | null {
   return Number(text);
 }
 
-/** Every write that turns `site` into `draft`, in a stable order. Empty when nothing changed. */
+/**
+ * Every write that turns `site` into `draft`, TIGHTEN FIRST, LOOSEN LAST. Empty when nothing changed.
+ *
+ * The writes are separate commands with no transaction across them, so a save can fail partway.
+ * The order is what bounds that: every write that narrows what an agent may do on the site goes
+ * first (a tool forced to ask first, a lower budget, an unbound credential), a name change next,
+ * and every write that widens it last (a higher budget, a newly bound or swapped credential, a
+ * cleared ask-first). A save cut off after the Nth write therefore leaves the row no wider than it
+ * was before the edit on any dimension already written.
+ */
 export function planSiteWrites(site: BrowserSite, draft: SiteEditDraft): SiteWrite[] {
-  const writes: SiteWrite[] = [];
+  const tighten: SiteWrite[] = [];
+  const neutral: SiteWrite[] = [];
+  const loosen: SiteWrite[] = [];
+  const clears: SiteWrite[] = [];
   const label = draft.label.trim();
   const budget = parseBudget(draft.budget);
   // A blank name is "keep what the row has", the same as the add form's
   // `label || null`: Rust shows the origin when a row has no name of its own.
   const labelChanged = label !== '' && label !== site.label;
   const budgetChanged = budget !== null && budget !== site.budget;
-  if (labelChanged || budgetChanged) {
-    writes.push({ kind: 'upsert', label: labelChanged ? label : null, budget: budgetChanged ? budget : null });
-  }
-  if (draft.credentialId !== site.credentialId) {
-    writes.push({ kind: 'credential', credentialId: draft.credentialId });
-  }
+
   for (const tool of Object.keys(draft.gated).sort()) {
     const now = site.overrides[tool] === 'gated';
     const want = draft.gated[tool] === true;
-    if (now !== want) writes.push({ kind: 'override', tool, gated: want });
+    if (now !== want) (want ? tighten : clears).push({ kind: 'override', tool, gated: want });
   }
-  return writes;
+
+  // One upsert carries the name and the budget together; the name never widens anything, so the
+  // write sits where the budget puts it (with the tightenings for a decrease, last for an increase).
+  if (labelChanged || budgetChanged) {
+    const write: SiteWrite = { kind: 'upsert', label: labelChanged ? label : null, budget: budgetChanged ? budget : null };
+    if (!budgetChanged) neutral.push(write);
+    else if (budget !== null && budget < site.budget) tighten.push(write);
+    else loosen.push(write);
+  }
+
+  // Unbinding takes a login away; binding one, or swapping to another, hands one out.
+  if (draft.credentialId !== site.credentialId) {
+    const write: SiteWrite = { kind: 'credential', credentialId: draft.credentialId };
+    if (draft.credentialId === null) tighten.push(write);
+    else loosen.push(write);
+  }
+
+  // A cleared ask-first is the widest of the three widenings, so it goes very last.
+  return [...tighten, ...neutral, ...loosen, ...clears];
 }
 
-/** Send the planned writes in order. Answers with the last stored row, or null when nothing was sent. */
+/** Send the planned writes in order (the plan's order is the safety property; never reorder or parallelise). Answers with the last stored row, or null when nothing was sent. */
 export async function applySiteWrites(origin: string, writes: readonly SiteWrite[]): Promise<BrowserSite | null> {
   let row: BrowserSite | null = null;
   for (const write of writes) {
