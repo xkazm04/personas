@@ -1599,5 +1599,6 @@
   "table_card_pace_set": "Pace: adjusted",
   "table_card_pending": "{item}: not yet",
   "table_card_fixed": "Fixed by her character:",
-  "table_card_fixed_text": "direct, warm, gives real opinions, and says so when she does not know."
+  "table_card_fixed_text": "direct, warm, gives real opinions, and says so when she does not know.",
+  "approval_interrupted": "This approval was interrupted while its action was running, so the action may already have taken effect. Approving again runs it again."
 }

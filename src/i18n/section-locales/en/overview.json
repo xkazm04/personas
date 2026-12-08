@@ -861,7 +861,8 @@
     "source_evaluator": "Evaluators",
     "source_design": "Design",
     "source_kpi": "KPI",
-    "source_recipe": "Recipes"
+    "source_recipe": "Recipes",
+    "unpriced_calls": "{count} calls without a reported cost are not in the total"
   },
   "athena": {
     "section_title": "Athena",

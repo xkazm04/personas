@@ -1611,6 +1611,7 @@ export type Translations = {
     live_event_channel: string;
     orphan_unassigned: string;
     orphan_unknown_persona: string;
+    dc_approval_interrupted: string;
   };
   common: {
     unknown_error: string;
@@ -10218,6 +10219,7 @@ export type Translations = {
       source_design: string;
       source_kpi: string;
       source_recipe: string;
+      unpriced_calls: string;
     };
     athena: {
       section_title: string;
@@ -22684,6 +22686,7 @@ export type Translations = {
     table_card_pending: string;
     table_card_fixed: string;
     table_card_fixed_text: string;
+    approval_interrupted: string;
   };
   media_studio: {
     title: string;

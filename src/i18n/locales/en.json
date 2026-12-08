@@ -1604,7 +1604,8 @@
     "live_step_paused": "paused",
     "live_event_channel": "channel",
     "orphan_unassigned": "Unassigned",
-    "orphan_unknown_persona": "Unknown persona"
+    "orphan_unknown_persona": "Unknown persona",
+    "dc_approval_interrupted": "Interrupted, may already have run"
   },
   "common": {
     "unknown_error": "Unknown error",
@@ -10211,7 +10212,8 @@
       "source_evaluator": "Evaluators",
       "source_design": "Design",
       "source_kpi": "KPI",
-      "source_recipe": "Recipes"
+      "source_recipe": "Recipes",
+      "unpriced_calls": "{count} calls without a reported cost are not in the total"
     },
     "athena": {
       "section_title": "Athena",
@@ -22677,7 +22679,8 @@
     "table_card_pace_set": "Pace: adjusted",
     "table_card_pending": "{item}: not yet",
     "table_card_fixed": "Fixed by her character:",
-    "table_card_fixed_text": "direct, warm, gives real opinions, and says so when she does not know."
+    "table_card_fixed_text": "direct, warm, gives real opinions, and says so when she does not know.",
+    "approval_interrupted": "This approval was interrupted while its action was running, so the action may already have taken effect. Approving again runs it again."
   },
   "media_studio": {
     "title": "Media Studio",
