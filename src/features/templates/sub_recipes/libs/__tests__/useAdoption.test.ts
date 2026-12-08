@@ -9,7 +9,19 @@ const mocks = vi.hoisted(() => ({
   syncCapabilityParameters: vi.fn(),
   addToast: vi.fn(),
   toastCatchError: vi.fn(),
+  mintRecipeCharter: vi.fn(),
+  retireRecipeCharters: vi.fn(),
   useCases: [] as DesignUseCase[],
+}));
+
+vi.mock('@/api/agents/responsibilities', () => ({
+  mintRecipeCharter: mocks.mintRecipeCharter,
+  retireRecipeCharters: mocks.retireRecipeCharters,
+}));
+
+vi.mock('../parameterCoverage', () => ({
+  getRecipeParameterCoverage: () => Promise.resolve(null),
+  coverageGap: () => null,
 }));
 
 vi.mock('@/stores/agentStore', () => {
@@ -31,7 +43,10 @@ vi.mock('@/stores/toastStore', () => ({
   useToastStore: { getState: () => ({ addToast: mocks.addToast }) },
 }));
 
-vi.mock('@/features/agents/sub_lab/use-cases/UseCasesList', () => ({
+// The mutator reads design_context through this module (it used to be
+// `sub_lab/use-cases/UseCasesList`; a mock of that path no longer applied).
+vi.mock('@/features/agents/shared/designContext', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/features/agents/shared/designContext')>()),
   parseDesignContext: () => ({ useCases: mocks.useCases }),
   serializeDesignContext: JSON.stringify,
 }));
@@ -46,6 +61,8 @@ vi.mock('@/i18n/useTranslation', () => ({
       adopted_toast: '{title} adopted',
       removed_toast: '{title} removed',
       already_adopted_toast: '{title} already adopted',
+      adopted_charter_failed_toast: '{title} adopted, charter failed',
+      removed_charter_failed_toast: '{title} removed, charter failed',
     } },
     tx: (template: string, values: { title: string }) => template.replace('{title}', values.title),
   }),
@@ -104,5 +121,69 @@ describe('useAdoption failed design_context writes', () => {
     expect(mocks.addToast).not.toHaveBeenCalledWith('Recipe removed', 'success');
     expect(mocks.syncCapabilityParameters).not.toHaveBeenCalled();
     expect(mocks.fetchDetail).not.toHaveBeenCalled();
+    expect(mocks.retireRecipeCharters).not.toHaveBeenCalled();
+  });
+
+  it('mints no charter after a failed write', async () => {
+    const { result } = renderHook(() => useAdoption());
+    await act(async () => { await result.current.adopt('p1', recipe, {}); });
+    expect(mocks.mintRecipeCharter).not.toHaveBeenCalled();
+  });
+});
+
+describe('useAdoption charter minting', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.applyPersonaOp.mockResolvedValue(undefined);
+    mocks.syncCapabilityParameters.mockResolvedValue(undefined);
+    mocks.fetchDetail.mockResolvedValue(undefined);
+    mocks.mintRecipeCharter.mockResolvedValue({ id: 'resp_1' });
+    mocks.retireRecipeCharters.mockResolvedValue(1);
+    mocks.useCases = [];
+  });
+
+  it('mints the charter for the appended use case before syncing parameters', async () => {
+    const { result } = renderHook(() => useAdoption());
+    let ucId: string | undefined;
+    await act(async () => { ucId = (await result.current.adopt('p1', recipe, {}))?.useCaseId; });
+
+    expect(ucId).toBeDefined();
+    expect(mocks.mintRecipeCharter).toHaveBeenCalledWith('p1', ucId);
+    expect(mocks.mintRecipeCharter.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.syncCapabilityParameters.mock.invocationCallOrder[0],
+    );
+    expect(mocks.addToast).toHaveBeenCalledWith('Recipe adopted', 'success');
+  });
+
+  it('re-adopt re-mints idempotently for the existing use case (heals a failed mint)', async () => {
+    const prior = recipeToUseCase(recipe, {});
+    mocks.useCases = [prior];
+    const { result } = renderHook(() => useAdoption());
+    await act(async () => { await result.current.adopt('p1', recipe, {}); });
+
+    expect(mocks.mintRecipeCharter).toHaveBeenCalledWith('p1', prior.id);
+    expect(mocks.addToast).toHaveBeenCalledWith('Recipe already adopted', 'warning');
+  });
+
+  it('reports a failed mint as a warning, not a success', async () => {
+    mocks.mintRecipeCharter.mockRejectedValue(new Error('mint failed'));
+    const { result } = renderHook(() => useAdoption());
+    await act(async () => { await result.current.adopt('p1', recipe, {}); });
+
+    expect(mocks.addToast).toHaveBeenCalledWith('Recipe adopted, charter failed', 'warning');
+    expect(mocks.addToast).not.toHaveBeenCalledWith('Recipe adopted', 'success');
+  });
+
+  it('remove retires the recipe charters and reports a failure as a warning', async () => {
+    mocks.useCases = [recipeToUseCase(recipe, {})];
+    const { result } = renderHook(() => useAdoption());
+    await act(async () => { await result.current.remove('p1', recipe); });
+    expect(mocks.retireRecipeCharters).toHaveBeenCalledWith('p1', 'r1');
+    expect(mocks.addToast).toHaveBeenCalledWith('Recipe removed', 'success');
+
+    vi.clearAllMocks();
+    mocks.retireRecipeCharters.mockRejectedValue(new Error('retire failed'));
+    await act(async () => { await result.current.remove('p1', recipe); });
+    expect(mocks.addToast).toHaveBeenCalledWith('Recipe removed, charter failed', 'warning');
   });
 });

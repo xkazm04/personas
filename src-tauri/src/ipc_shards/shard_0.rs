@@ -80,6 +80,8 @@ pub(super) fn shard(
         commands::core::responsibilities::set_persona_responsibility_status,
         commands::core::responsibilities::list_attention_ledger,
         commands::core::responsibilities::responsibility_measured,
+        commands::core::responsibilities::mint_recipe_charter,
+        commands::core::responsibilities::retire_recipe_charters,
         // Core -- Mandate envelope + act log (spark mandate-lanes, WP2)
         commands::core::mandates::mandate_list,
         commands::core::mandates::mandate_get,

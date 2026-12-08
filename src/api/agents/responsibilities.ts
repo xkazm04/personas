@@ -108,6 +108,25 @@ export const setPersonaResponsibilityStatus = (
   });
 
 /**
+ * Mint the charter for a capability just appended to the persona's
+ * `design_context.useCases` (the Recipes catalog adopt door). Since the
+ * manifest rebase the charter roster IS the prompt's capability surface, so a
+ * use case without a charter never reaches the agent. Idempotent: a live
+ * charter born from the same use case, or carrying the same
+ * `spec.sourceRecipeId`, is returned instead of minting a second one.
+ */
+export const mintRecipeCharter = (personaId: string, useCaseId: string) =>
+  invoke<PersonaResponsibility>("mint_recipe_charter", { personaId, useCaseId });
+
+/**
+ * The inverse of {@link mintRecipeCharter}: retire every live use-case-born
+ * charter of this persona whose `spec.sourceRecipeId` is `recipeId`. Returns
+ * how many were retired (0 when there was nothing to retire).
+ */
+export const retireRecipeCharters = (personaId: string, recipeId: string) =>
+  invoke<number>("retire_recipe_charters", { personaId, recipeId });
+
+/**
  * A persona's attention/consolidation passes, newest first (read-only — the
  * loop that writes them lands with the attention scheduler, WP5).
  */
