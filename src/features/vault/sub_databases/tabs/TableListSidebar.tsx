@@ -84,6 +84,51 @@ function TableListGhost() {
   );
 }
 
+/** Most pages a filter may pull in on its own (50 tables each, so 1,000 tables). */
+const MAX_FILTER_DRAIN_PAGES = 20;
+
+/**
+ * The list loads 50 tables a page, and a filter can only match rows in memory.
+ * While a filter is active and more pages exist, pull them in one at a time
+ * (each request waits for the previous page to land) so "no matching tables"
+ * is never said about a page that was never loaded. Bounded by
+ * MAX_FILTER_DRAIN_PAGES; clearing the filter or switching credential stops it.
+ */
+function useFilterDrain({ active, truncated, loadedCount, loading, error, onLoadMore, resetKey }: {
+  active: boolean;
+  truncated: boolean;
+  loadedCount: number;
+  loading: boolean;
+  error: boolean;
+  onLoadMore?: () => void;
+  resetKey?: string;
+}): { draining: boolean; capped: boolean } {
+  const pagesRef = useRef(0);
+  const requestedAtRef = useRef<number | null>(null);
+  const keyRef = useRef(resetKey);
+  if (keyRef.current !== resetKey) {
+    keyRef.current = resetKey;
+    pagesRef.current = 0;
+    requestedAtRef.current = null;
+  }
+  useEffect(() => {
+    if (!active) {
+      pagesRef.current = 0;
+      requestedAtRef.current = null;
+      return;
+    }
+    if (!truncated || !onLoadMore || loading || error) return;
+    if (pagesRef.current >= MAX_FILTER_DRAIN_PAGES) return;
+    // The page after `loadedCount` is already requested; wait for it to land.
+    if (requestedAtRef.current === loadedCount) return;
+    requestedAtRef.current = loadedCount;
+    pagesRef.current += 1;
+    onLoadMore();
+  }, [active, truncated, loadedCount, loading, error, onLoadMore]);
+  const capped = active && truncated && pagesRef.current >= MAX_FILTER_DRAIN_PAGES;
+  return { draining: active && truncated && !!onLoadMore && !error && !capped, capped };
+}
+
 export function TableListSidebar({
   tables,
   redisKeys,
@@ -127,17 +172,32 @@ export function TableListSidebar({
     ? redisKeys.filter((k) => k.key.toLowerCase().includes(q))
     : redisKeys;
 
+  // Redis keys have no load-more path, so only the table list drains.
+  const { draining, capped } = useFilterDrain({
+    active: !!q && !isRedis,
+    truncated,
+    loadedCount: tables.length,
+    loading,
+    error: !!error,
+    onLoadMore,
+    resetKey: credentialId,
+  });
+  const searchingMore = draining && filteredTables.length === 0;
+
   // The footer used to report `tables.length` / `redisKeys.length` — the
   // UNFILTERED totals — while the list right above it rendered the filtered
   // arrays, so narrowing 50 tables to 3 still read "50 tables". Only the
   // zero-match case was handled; every non-empty filter lied.
   const shownCount = isRedis ? filteredKeys.length : filteredTables.length;
   const totalCount = isRedis ? redisKeys.length : tables.length;
-  const totalLabel = isRedis
-    ? tx(totalCount !== 1 ? dbt.key_count_other : dbt.key_count_one, { count: totalCount })
-    : isApi
-      ? tx(totalCount !== 1 ? dbt.database_count_other : dbt.database_count_one, { count: totalCount })
-      : tx(totalCount !== 1 ? dbt.table_count_other : dbt.table_count_one, { count: totalCount });
+  // While more pages exist the loaded count is a floor, never the total.
+  const totalLabel = truncated
+    ? tx(isRedis ? dbt.key_count_more : isApi ? dbt.database_count_more : dbt.table_count_more, { count: totalCount })
+    : isRedis
+      ? tx(totalCount !== 1 ? dbt.key_count_other : dbt.key_count_one, { count: totalCount })
+      : isApi
+        ? tx(totalCount !== 1 ? dbt.database_count_other : dbt.database_count_one, { count: totalCount })
+        : tx(totalCount !== 1 ? dbt.table_count_other : dbt.table_count_one, { count: totalCount });
 
   return (
     // Was a flat `w-72`. In a split-screen or small-laptop window that fixed
@@ -156,7 +216,7 @@ export function TableListSidebar({
 
       {/* List */}
       <div ref={listRef} className="flex-1 overflow-y-auto p-2 space-y-0.5">
-        {isColdLoad && <TableListGhost />}
+        {(isColdLoad || searchingMore) && <TableListGhost />}
 
         {error && (
           // Was a hand-painted `bg-red-500/10` div — no icon, no role="alert",
@@ -178,7 +238,7 @@ export function TableListSidebar({
           </div>
         )}
 
-        {!isRedis && !loading && !error && filteredTables.length === 0 && tables.length > 0 && (
+        {!isRedis && !loading && !error && !draining && filteredTables.length === 0 && tables.length > 0 && (
           <ScenarioEmptyState art="search" size="sm" title={dbt.no_matching_tables} />
         )}
 
@@ -256,6 +316,11 @@ export function TableListSidebar({
           {shownCount === totalCount
             ? totalLabel
             : tx(dbt.filtered_count, { matched: shownCount, total: totalLabel })}
+          {capped && (
+            <p data-testid="db-table-list-drain-capped" className="typo-caption text-ink-2 mt-0.5">
+              {tx(dbt.filter_drain_capped, { count: totalCount })}
+            </p>
+          )}
         </div>
       )}
     </div>
