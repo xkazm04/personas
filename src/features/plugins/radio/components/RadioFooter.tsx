@@ -36,6 +36,15 @@ import { PressSurface } from '@/features/shared/components/buttons';
  * the station.
  */
 const PLAYBACK_WATCHDOG_MS = 8000;
+/**
+ * Once a source HAS played, how long a rebuffer (`waiting` / `stalled`, or a
+ * YouTube BUFFERING) may last before the source is treated as dead: toast once,
+ * report `stopped`. Without it a mid-stream network drop left the footer on
+ * "buffering" with a Pause button over silence, forever. Deliberately well
+ * above PLAYBACK_WATCHDOG_MS so a slow link's ordinary rebuffer is not killed.
+ * Not yet measured against a throttled stream.
+ */
+const MIDSTREAM_STALL_MS = 30000;
 
 /** Poll interval for YouTube `getCurrentTime` — drives the progress bar. */
 const PROGRESS_POLL_MS = 1000;
@@ -193,6 +202,36 @@ export default function RadioFooter() {
     [cancelWatchdog, showUnavailableToast],
   );
 
+  /** The station on air now, read by the stall deadline when it fires. */
+  const stationIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    stationIdRef.current = nowPlaying?.station.id ?? null;
+  }, [nowPlaying?.station.id]);
+
+  /**
+   * Arm the mid-stream stall deadline. Only a rebuffer AFTER the source played
+   * arms it (start-up is the playback watchdog's job), and it shares
+   * `watchdogRef`, so every existing cancel site - playing again, pause/stop,
+   * station or track change, unmount - clears it. When it fires it acts only
+   * if the same station is still on air and still buffering.
+   */
+  const armStallWatchdog = useCallback(
+    (onTimeout: () => void) => {
+      if (lastReportedRef.current !== 'playing' || !nowPlaying) return;
+      const stationId = nowPlaying.station.id;
+      const label = nowPlaying.station.name;
+      cancelWatchdog();
+      watchdogRef.current = window.setTimeout(() => {
+        watchdogRef.current = null;
+        if (lastReportedRef.current !== 'buffering') return;
+        if (stationIdRef.current !== stationId) return;
+        showUnavailableToast(label);
+        onTimeout();
+      }, MIDSTREAM_STALL_MS);
+    },
+    [cancelWatchdog, showUnavailableToast, nowPlaying],
+  );
+
   const onYtStateChange = useCallback(
     (code: number) => {
       if (code === YT_STATE.PLAYING) {
@@ -204,6 +243,9 @@ export default function RadioFooter() {
       } else if (code === YT_STATE.PAUSED) {
         if (lastReportedRef.current !== 'stopped') reportStatus('paused');
       } else if (code === YT_STATE.BUFFERING) {
+        // On the deadline, `stopped` round-trips through the backend's
+        // radio:state broadcast, and the engine-sync effect pauses the player.
+        armStallWatchdog(() => reportStatus('stopped'));
         reportStatus('buffering');
       } else if (code === YT_STATE.ENDED) {
         // Natural end-of-track — let backend advance the cursor.
@@ -211,7 +253,7 @@ export default function RadioFooter() {
       }
       // CUED / UNSTARTED → no-op
     },
-    [cancelWatchdog, reportStatus],
+    [cancelWatchdog, reportStatus, armStallWatchdog],
   );
 
   const onYtError = useCallback(
@@ -559,7 +601,13 @@ export default function RadioFooter() {
     if (lastReportedRef.current === 'stopped') return;
     reportStatus('paused');
   };
-  const onAudioWaiting = () => reportStatus('buffering');
+  const onAudioWaiting = () => {
+    armStallWatchdog(() => {
+      audioRef.current?.pause();
+      reportStatus('stopped');
+    });
+    reportStatus('buffering');
+  };
   const onAudioError = () => {
     cancelWatchdog();
     reportStatus('stopped');
