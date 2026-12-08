@@ -182,7 +182,6 @@ pub mod provider;
 pub mod provider_secrets;
 pub mod queue;
 pub mod rate_limiter;
-pub mod recipe_eligibility;
 pub mod recipe_matcher;
 pub mod recipe_parameters;
 pub mod responsibility;

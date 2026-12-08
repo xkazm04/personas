@@ -33,20 +33,6 @@ export const deleteRecipe = (id: string) =>
   invoke<boolean>("delete_recipe", { id });
 
 // ============================================================================
-// Persona <-> Recipe Links
-// ============================================================================
-
-// ============================================================================
-// Recipe Execution (Test Runner)
-// ============================================================================
-
-export const startRecipeExecution = (recipeId: string, inputData: Record<string, unknown>) =>
-  invoke<{ execution_id: string }>("start_recipe_execution", { recipeId, inputData });
-
-export const cancelRecipeExecution = () =>
-  invoke<CancelResult>("cancel_recipe_execution");
-
-// ============================================================================
 // Credential-Level Recipes
 // ============================================================================
 
@@ -59,35 +45,6 @@ export const startRecipeGeneration = (credentialId: string, description: string)
 export const cancelRecipeGeneration = () =>
   invoke<CancelResult>("cancel_recipe_generation");
 
-// ============================================================================
-// Use Case <-> Recipe Connection
-// ============================================================================
-
-// ============================================================================
-// Recipe Versioning
-// ============================================================================
-
-export const startRecipeVersioning = (recipeId: string, changeRequirements: string) =>
-  invoke<{ versioning_id: string }>("start_recipe_versioning", { recipeId, changeRequirements });
-
-export const cancelRecipeVersioning = () =>
-  invoke<CancelResult>("cancel_recipe_versioning");
-
-export interface AcceptRecipeVersionInput {
-  recipeId: string;
-  promptTemplate: string;
-  inputSchema: string | null;
-  sampleInputs: string | null;
-  description: string | null;
-  changesSummary: string | null;
-  /** Recipe updated_at captured when generation started — optimistic-lock token
-   *  so an edit during the generation window is rejected, not clobbered. */
-  expectedUpdatedAt: string | null;
-}
-
-// Options object (not positional args) — six same-typed `string | null` fields
-// invite a silent mis-mapping (e.g. transposed description/changesSummary) that
-// TypeScript can't catch across a flat positional signature.
 // ============================================================================
 // Intent matching + suggestion telemetry
 // ============================================================================
@@ -115,8 +72,3 @@ export const logRecipeSuggestionEvent = (
   eventType: RecipeSuggestionEventType,
   score: number,
 ) => invoke<void>("log_recipe_suggestion_event", { recipeId, eventType, score });
-
-// ============================================================================
-// Use Case <-> Recipe Connection
-// ============================================================================
-

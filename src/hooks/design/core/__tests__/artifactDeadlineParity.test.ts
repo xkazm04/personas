@@ -30,19 +30,9 @@ const TASKS = [
     konst: 'AUTOMATION_DESIGN_MESSAGES',
   },
   {
-    ts: 'src/hooks/design/template/useRecipeExecution.ts',
-    rs: 'src-tauri/src/commands/recipes/recipe_execution.rs',
-    konst: 'RECIPE_EXECUTION_MESSAGES',
-  },
-  {
     ts: 'src/hooks/design/template/useRecipeGenerator.ts',
     rs: 'src-tauri/src/commands/recipes/recipe_generation.rs',
     konst: 'RECIPE_GENERATION_MESSAGES',
-  },
-  {
-    ts: 'src/hooks/design/template/useRecipeVersioning.ts',
-    rs: 'src-tauri/src/commands/recipes/recipe_versioning.rs',
-    konst: 'RECIPE_VERSIONING_MESSAGES',
   },
 ] as const;
 

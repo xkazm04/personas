@@ -202,10 +202,8 @@ const LEGACY_SNAKE_CASE_BASELINE: Record<string, string[]> = {
     'ChannelSpecV2', 'CreatePersonaInput', 'Persona', 'PersonaParameter', 'UpdatePersonaInput',
   ],
   'src-tauri/core/src/models/recipe.rs': [
-    'CreatePersonaRecipeLinkInput', 'CreateRecipeInput', 'DeriveResult',
-    'GenerateRecipeDraftInput', 'PersonaRecipeLink', 'RecipeDefinition', 'RecipeDraft',
-    'RecipeExecutionInput', 'RecipeExecutionResult', 'RecipeVersion', 'RecipeVersionDraft',
-    'UpdateRecipeInput',
+    'CreateRecipeInput', 'DeriveResult', 'GenerateRecipeDraftInput', 'RecipeDefinition',
+    'RecipeDraft', 'UpdateRecipeInput',
   ],
   'src-tauri/core/src/models/recipe_suggestion.rs': [
     'RecipeSuggestionEvent', 'RecipeSuggestionStats',
@@ -320,9 +318,6 @@ const LEGACY_SNAKE_CASE_BASELINE: Record<string, string[]> = {
   ],
   'src-tauri/engine/src/pairing.rs': [
     'PendingPairingView',
-  ],
-  'src-tauri/engine/src/recipe_eligibility.rs': [
-    'RecipeEligibility',
   ],
   'src-tauri/engine/src/recipe_matcher.rs': [
     'RecipeMatch',

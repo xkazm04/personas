@@ -27,8 +27,6 @@ export * from "./design/credential/applyDesignResult";
 export * from "./design/template/useTemplateGallery";
 export * from "./design/template/useGalleryQuery";
 export * from "./design/template/useDesignReviews";
-export * from "./design/template/useRecipeExecution";
-export * from "./design/template/useRecipeVersioning";
 export * from "./design/template/useRecipeGenerator";
 export * from "./design/template/useAiArtifactFlow";
 
