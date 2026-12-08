@@ -198,15 +198,33 @@ export async function resolveReviewRow(
 }
 
 /**
+ * Suggested-action labels that ARE a "no". A review's `suggested_actions` is a
+ * bare list of strings with no typed verdict, and the design prompts offer
+ * `["Approve", "Reject", "Edit"]`, so the label is the only signal. Local rows
+ * are classified on the backend by the same list; the parity test
+ * `__tests__/rejectActionLabelsParity.test.ts` reads that list and fails on drift.
+ */
+export const REJECT_ACTION_LABELS: readonly string[] = ['reject', 'deny', 'decline'];
+
+/** Whole trimmed, case-folded label only: "Reject and escalate" is a branch to carry out. */
+export function isRejectActionLabel(action: string): boolean {
+  return REJECT_ACTION_LABELS.includes(action.trim().toLowerCase());
+}
+
+/**
  * Resolve a review by CHOOSING one of its suggested actions — records the branch
  * AND dispatches a follow-up persona run to carry it out.
  *
- * Cloud rows have no dispatch path, so the choice is recorded as an approval
- * carrying the action as its message. Same door, same rejection contract.
+ * Cloud rows have no dispatch path, so the choice is recorded as a verdict
+ * carrying the action as its message: a rejection when the whole label is a
+ * "no" word ({@link REJECT_ACTION_LABELS}), an approval otherwise. Same door,
+ * same rejection contract. Local rows are classified by the backend
+ * (`dispatch_review_action`) against the same list.
  */
 export async function dispatchReviewRowAction(row: ReviewRowRef, action: string): Promise<void> {
   if (row.source === 'cloud') {
-    await cloudRespondToReview(cloudExecutionId(row), row.id, 'approve', action);
+    const verdict = isRejectActionLabel(action) ? 'reject' : 'approve';
+    await cloudRespondToReview(cloudExecutionId(row), row.id, verdict, action);
     return;
   }
   await dispatchReviewActionApi(row.id, action);

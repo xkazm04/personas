@@ -129,6 +129,15 @@ describe('resolveReviewRow — local vs cloud in one place', () => {
     // Cloud rows have no dispatch path — the choice rides as the message.
     expect(mockCloudRespond).toHaveBeenCalledWith('exec-2', 'rev-2', 'approve', 'rotate the key');
   });
+
+  it('records a cloud branch labelled "Reject" as a rejection, matching the whole label only', async () => {
+    await dispatchReviewRowAction(cloud, ' Reject ');
+    expect(mockCloudRespond).toHaveBeenLastCalledWith('exec-2', 'rev-2', 'reject', ' Reject ');
+    await dispatchReviewRowAction(cloud, 'Decline');
+    expect(mockCloudRespond).toHaveBeenLastCalledWith('exec-2', 'rev-2', 'reject', 'Decline');
+    await dispatchReviewRowAction(cloud, 'Reject and escalate to legal');
+    expect(mockCloudRespond).toHaveBeenLastCalledWith('exec-2', 'rev-2', 'approve', 'Reject and escalate to legal');
+  });
 });
 
 describe('the idea door carries the status the caller SAW', () => {

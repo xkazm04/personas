@@ -1358,7 +1358,20 @@ pub(crate) fn resolve_manual_review(
     reviewer_notes: Option<String>,
 ) -> Result<PersonaManualReview, AppError> {
     let (review, learned) = record_review_decision(&state.db, id, status, reviewer_notes)?;
+    react_to_recorded_resolution(state, app, &review, learned);
+    Ok(review)
+}
 
+/// Every side effect of a recorded resolution (see [`resolve_manual_review`]),
+/// for a caller that has already made the status write itself.
+/// `dispatch_review_action` routes a chosen verdict-word branch ("Reject",
+/// "Approve") here so it reacts exactly like the plain Approve / Reject pair.
+fn react_to_recorded_resolution(
+    state: &State<'_, Arc<AppState>>,
+    app: &tauri::AppHandle,
+    review: &PersonaManualReview,
+    learned: Option<LearnedMemoryRef>,
+) {
     if matches!(
         review.status,
         crate::db::models::ManualReviewStatus::Approved
@@ -1388,17 +1401,17 @@ pub(crate) fn resolve_manual_review(
         // (companion/approvals.rs) so the signal is SYMMETRIC regardless of who
         // resolved the review — P1b fixed the asymmetry where the Athena path
         // never published this.
-        publish_review_decision(&state.db, app, &review);
+        publish_review_decision(&state.db, app, review);
 
         // GAP 3: surface the decision in the source persona's team channel.
-        bridge_review_decision_to_channel(state, &review);
+        bridge_review_decision_to_channel(state, review);
         // GAP 5: mark the human decision on the linked goal timeline.
-        record_review_goal_signal(state, &review);
+        record_review_goal_signal(state, review);
 
         // App master probation (P4): approve ⇒ activate (suggest → full),
         // reject ⇒ retire. Runs before the resume-loop because a probation
         // packet never links a team assignment, so the two are disjoint.
-        react_to_app_master_probation(state, &review, None, None);
+        react_to_app_master_probation(state, review, None, None);
 
         // App Master operator ask: the plain Approve / Reject controls are the
         // other way an operator answers one, and they must mean the same thing
@@ -1406,7 +1419,7 @@ pub(crate) fn resolve_manual_review(
         // the backlog or not depending on which button was nearer.
         react_to_app_master_ask(
             state,
-            &review,
+            review,
             match review.status {
                 crate::db::models::ManualReviewStatus::Approved => {
                     Some(crate::engine::subscription::ASK_ACCEPT_ACTION)
@@ -1422,10 +1435,8 @@ pub(crate) fn resolve_manual_review(
         // Resume-loop (Phase 1): if this review gated a team step that is still
         // held, an APPROVAL resumes the blocked assignment. Shared with the
         // Athena path so resolution reacts identically regardless of who acted.
-        react_to_review_decision(state, app, &review);
+        react_to_review_decision(state, app, review);
     }
-
-    Ok(review)
 }
 
 /// Carry an **App master probation** decision to the autopilot mode and to kp
@@ -2057,6 +2068,63 @@ pub(crate) fn react_to_review_decision(
     true // took the held-resume path → caller skips the detached carry-out run
 }
 
+/// Suggested-action labels that ARE a "no". A review's `suggested_actions` is
+/// a bare list of label strings with no typed verdict beside them, and the
+/// app's own design prompts tell personas to offer `["Approve", "Reject",
+/// "Edit"]` — so the label is the only signal. Matched against the WHOLE
+/// trimmed, case-folded label, never a substring: "Reject and escalate to
+/// legal" is a branch to carry out, not a verdict.
+const REJECT_ACTION_LABELS: &[&str] = &["reject", "deny", "decline"];
+/// Suggested-action labels that are a bare "yes" with nothing to carry out.
+const APPROVE_ACTION_LABELS: &[&str] = &["approve"];
+
+/// What choosing one suggested action means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChosenAction {
+    /// A verdict word for "no": recorded as a rejection, nothing is run or resumed.
+    Reject,
+    /// A verdict word for "yes": recorded as a plain approval (the Approve
+    /// button's path), with no follow-up run told to "carry out: Approve".
+    Approve,
+    /// Any other branch: an approval whose action a follow-up run carries out.
+    CarryOut,
+}
+
+fn classify_chosen_action(action: &str) -> ChosenAction {
+    let label = action.trim().to_lowercase();
+    if REJECT_ACTION_LABELS.contains(&label.as_str()) {
+        ChosenAction::Reject
+    } else if APPROVE_ACTION_LABELS.contains(&label.as_str()) {
+        ChosenAction::Approve
+    } else {
+        ChosenAction::CarryOut
+    }
+}
+
+/// The database half of [`dispatch_review_action`]: the status the chosen
+/// action means, written through the chokepoint (which also writes the one
+/// learned memory), with the chosen label kept as the reviewer note.
+fn record_chosen_action(
+    pool: &crate::db::DbPool,
+    review_id: &str,
+    action: &str,
+) -> Result<(PersonaManualReview, Option<LearnedMemoryRef>, ChosenAction), AppError> {
+    let chosen = classify_chosen_action(action);
+    let status = match chosen {
+        ChosenAction::Reject => crate::db::models::ManualReviewStatus::Rejected,
+        ChosenAction::Approve | ChosenAction::CarryOut => {
+            crate::db::models::ManualReviewStatus::Approved
+        }
+    };
+    let (review, learned) = manual_repo::update_status_returning(
+        pool,
+        review_id,
+        status,
+        Some(format!("Chose action: {action}")),
+    )?;
+    Ok((review, learned, chosen))
+}
+
 /// Phase 4 — resolve a review by CHOOSING a suggested action, then DISPATCH a
 /// follow-up persona run to carry it out. This is what makes an advisory
 /// approval *do something*: the chosen branch is recorded (reviewer_notes →
@@ -2064,6 +2132,10 @@ pub(crate) fn react_to_review_decision(
 /// gated a held team step that was just resumed instead — the persona is re-run
 /// with the chosen action as its task. Best-effort dispatch: a spawn failure is
 /// logged, never propagated (the resolution itself already succeeded).
+///
+/// A chosen label that is itself a verdict word ([`REJECT_ACTION_LABELS`],
+/// [`APPROVE_ACTION_LABELS`]) is recorded as that verdict and reacts like the
+/// plain Approve / Reject pair, with no follow-up run.
 #[tauri::command]
 pub async fn dispatch_review_action(
     state: State<'_, Arc<AppState>>,
@@ -2074,12 +2146,15 @@ pub async fn dispatch_review_action(
     require_auth_sync(&state)?;
     // The review comes back from the decision's own UPDATE ... RETURNING, so a
     // failed re-read can no longer skip the side effects of a committed decision.
-    let (review, learned) = manual_repo::update_status_returning(
-        &state.db,
-        &review_id,
-        crate::db::models::ManualReviewStatus::Approved,
-        Some(format!("Chose action: {action}")),
-    )?;
+    let (review, learned, chosen) = record_chosen_action(&state.db, &review_id, &action)?;
+
+    // A branch labelled "Reject" (or "Approve") is the verdict itself, not work
+    // to carry out: it reacts exactly like the plain Reject / Approve pair, so
+    // a "no" never resumes a held team step or starts a follow-up run.
+    if chosen != ChosenAction::CarryOut {
+        react_to_recorded_resolution(&state, &app, &review, learned);
+        return Ok(review);
+    }
 
     // Surface the resolution exactly like the plain path (Phase 2 toast + bus).
     let _ = app.emit(
@@ -3740,6 +3815,85 @@ mod ask_tests {
             review_repo::get_by_id(&pool, &review.id).unwrap().status,
             crate::db::models::ManualReviewStatus::Approved
         );
+    }
+
+    /// Choosing the branch labelled "Reject" records a rejection, not an
+    /// approval: the stored status, the learned memory and the reaction path
+    /// all read "no". A free-text branch is still an approval to carry out.
+    #[test]
+    fn a_reject_branch_records_a_rejection() -> Result<(), AppError> {
+        use crate::db::models::ManualReviewStatus;
+        let pool = init_test_db()?;
+        let (persona, exec, _) = fixture(&pool, 0);
+        let mk = |title: &str| {
+            review_repo::create(
+                &pool,
+                CreateManualReviewInput {
+                    execution_id: exec.clone(),
+                    persona_id: persona.clone(),
+                    title: title.into(),
+                    description: None,
+                    severity: Some("info".into()),
+                    context_data: None,
+                    suggested_actions: Some(r#"["Approve","Reject","Edit"]"#.into()),
+                    use_case_id: None,
+                    assignment_id: None,
+                    step_id: None,
+                },
+            )
+        };
+
+        let rejected = mk("Send the outreach email")?;
+        let (decided, learned, chosen) = record_chosen_action(&pool, &rejected.id, "  Reject ")?;
+        assert_eq!(chosen, ChosenAction::Reject);
+        assert_eq!(decided.status, ManualReviewStatus::Rejected);
+        assert_eq!(
+            review_repo::get_by_id(&pool, &rejected.id)?.status,
+            ManualReviewStatus::Rejected
+        );
+        assert_eq!(
+            decided.reviewer_notes.as_deref(),
+            Some("Chose action:   Reject ")
+        );
+        let learned = learned.expect("a rejection teaches the persona once");
+        assert!(
+            learned.title.contains("rejected"),
+            "the persona must learn 'no', got: {}",
+            learned.title
+        );
+
+        let carried = mk("Pick a draft")?;
+        let (decided, _, chosen) =
+            record_chosen_action(&pool, &carried.id, "Reject and escalate to legal")?;
+        assert_eq!(chosen, ChosenAction::CarryOut, "whole-label match only");
+        assert_eq!(decided.status, ManualReviewStatus::Approved);
+
+        let approved = mk("Ship it")?;
+        let (decided, _, chosen) = record_chosen_action(&pool, &approved.id, "approve")?;
+        assert_eq!(chosen, ChosenAction::Approve);
+        assert_eq!(decided.status, ManualReviewStatus::Approved);
+        Ok(())
+    }
+
+    #[test]
+    fn chosen_action_classification_is_exact_and_case_folded() {
+        for word in ["Reject", "DENY", " decline "] {
+            assert_eq!(classify_chosen_action(word), ChosenAction::Reject, "{word}");
+        }
+        assert_eq!(classify_chosen_action("Approve"), ChosenAction::Approve);
+        for free in [
+            "Send the shorter draft",
+            "Edit",
+            "Reject them",
+            "Rejected noise",
+            "",
+        ] {
+            assert_eq!(
+                classify_chosen_action(free),
+                ChosenAction::CarryOut,
+                "{free}"
+            );
+        }
     }
 
     /// `medium` is a warning, not a critical: the per-persona badge map must
