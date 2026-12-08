@@ -165,28 +165,3 @@ function rotationReason(status: RotationStatus | null): string {
   const days = Math.round(hours / 24);
   return `Key expires in ${days}d`;
 }
-
-// -- Tier styling -----------------------------------------------------
-
-export interface TierStyle {
-  dotColor: string;
-  badgeBg: string;
-  badgeBorder: string;
-  badgeText: string;
-  label: string;
-}
-
-export function getTierStyle(tier: HealthTier): TierStyle {
-  switch (tier) {
-    case 'critical':
-      return { dotColor: 'bg-status-error', badgeBg: 'bg-status-error/10', badgeBorder: 'border-status-error/20', badgeText: 'text-status-error', label: 'Critical' };
-    case 'degraded':
-      return { dotColor: 'bg-status-warning', badgeBg: 'bg-status-warning/10', badgeBorder: 'border-status-warning/20', badgeText: 'text-status-warning', label: 'Degraded' };
-    case 'warning':
-      return { dotColor: 'bg-status-warning', badgeBg: 'bg-status-warning/10', badgeBorder: 'border-status-warning/20', badgeText: 'text-status-warning', label: 'Warning' };
-    case 'healthy':
-      return { dotColor: 'bg-status-success', badgeBg: 'bg-status-success/10', badgeBorder: 'border-status-success/20', badgeText: 'text-status-success', label: 'Healthy' };
-    case 'unknown':
-      return { dotColor: 'bg-muted-foreground/40', badgeBg: 'bg-secondary/40', badgeBorder: 'border-primary/10', badgeText: 'text-foreground', label: 'Untested' };
-  }
-}
