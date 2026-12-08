@@ -30,6 +30,43 @@ pub fn resolve_credentials_for_gitlab(
     persona_id: &str,
     persona_name: &str,
 ) -> ResolvedCredentials {
+    resolve_gitlab_variables(
+        pool,
+        tools,
+        VariablePurpose::Provision {
+            persona_id,
+            persona_name,
+        },
+    )
+}
+
+/// Why the persona's CI/CD variables are being derived.
+#[derive(Clone, Copy)]
+pub enum VariablePurpose<'a> {
+    /// A deploy is about to push them: record usage and a `gitlab_provision`
+    /// audit row per credential.
+    Provision {
+        persona_id: &'a str,
+        persona_name: &'a str,
+    },
+    /// An undeploy is deciding which variables it may remove: the values are
+    /// compared against what GitLab holds, nothing is pushed, so no usage or
+    /// provisioning is recorded (the decrypt itself is still audited).
+    VerifyForRevoke,
+}
+
+/// The same derivation the deploy uses (key = `<CONNECTOR>_<FIELD>`, value =
+/// the vault field), so an undeploy computes exactly the keys and values a
+/// deploy of the persona's CURRENT tools would push.
+pub fn resolve_gitlab_variables(
+    pool: &DbPool,
+    tools: &[PersonaToolDefinition],
+    purpose: VariablePurpose<'_>,
+) -> ResolvedCredentials {
+    let decrypt_label = match purpose {
+        VariablePurpose::Provision { .. } => "gitlab:provision_variables",
+        VariablePurpose::VerifyForRevoke => "gitlab:verify_before_revoke",
+    };
     let mut variables: Vec<GitLabVariable> = Vec::new();
     let mut hints: Vec<String> = Vec::new();
     let mut entries: Vec<CredentialProvisionEntry> = Vec::new();
@@ -82,14 +119,9 @@ pub fn resolve_credentials_for_gitlab(
                         continue;
                     }
                 };
-                if let Err(e) = audit_log::log_decrypt(
-                    pool,
-                    &cred.id,
-                    &cred.name,
-                    "gitlab:provision_variables",
-                    None,
-                    None,
-                ) {
+                if let Err(e) =
+                    audit_log::log_decrypt(pool, &cred.id, &cred.name, decrypt_label, None, None)
+                {
                     tracing::warn!(credential_id = %cred.id, error = %e, "Failed to write audit log for credential decrypt");
                 }
                 let prefix = connector.name.to_uppercase().replace('-', "_");
@@ -133,19 +165,25 @@ pub fn resolve_credentials_for_gitlab(
                 }
 
                 // Audit log the provisioning
-                let _ = cred_repo::record_usage(pool, &cred.id);
-                let _ = audit_log::insert(
-                    pool,
-                    &cred.id,
-                    &cred.name,
-                    "gitlab_provision",
-                    Some(persona_id),
-                    Some(persona_name),
-                    Some(&format!(
-                        "provisioned as CI/CD variable(s) via connector '{}'",
-                        connector.label
-                    )),
-                );
+                if let VariablePurpose::Provision {
+                    persona_id,
+                    persona_name,
+                } = purpose
+                {
+                    let _ = cred_repo::record_usage(pool, &cred.id);
+                    let _ = audit_log::insert(
+                        pool,
+                        &cred.id,
+                        &cred.name,
+                        "gitlab_provision",
+                        Some(persona_id),
+                        Some(persona_name),
+                        Some(&format!(
+                            "provisioned as CI/CD variable(s) via connector '{}'",
+                            connector.label
+                        )),
+                    );
+                }
             }
         }
     }
