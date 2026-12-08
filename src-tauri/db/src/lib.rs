@@ -882,31 +882,66 @@ pub fn init_user_db(app_data_dir: &Path) -> Result<UserDbPool, AppError> {
         );
     }
 
-    // One-time backfill of kb_chunks_fts for installs that already have chunks
-    // from before the FTS5 index existed. The triggers keep them in sync after
-    // this. Skipped on fresh installs (chunk_count == 0) and idempotent (only
-    // rebuilds when the FTS row count is short of kb_chunks).
+    // Backfill of kb_chunks_fts for chunks the sync triggers never saw (stored
+    // before the FTS5 index existed, or while a trigger was missing).
     {
         let conn = pool.get()?;
-        let chunk_count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM kb_chunks", [], |r| r.get(0))
-            .unwrap_or(0);
-        let fts_count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM kb_chunks_fts", [], |r| r.get(0))
-            .unwrap_or(0);
-        if chunk_count > 0 && fts_count < chunk_count {
-            tracing::info!(
-                chunks = chunk_count,
-                fts_rows = fts_count,
-                "Backfilling kb_chunks_fts (one-time)"
-            );
-            conn.execute_batch("INSERT INTO kb_chunks_fts(kb_chunks_fts) VALUES('rebuild');")?;
-            tracing::info!("kb_chunks_fts backfill complete");
-        }
+        ensure_kb_chunks_fts(&conn)?;
     }
 
     tracing::info!("User data database initialized successfully");
     Ok(pool)
+}
+
+/// `(chunks, indexed)` when `kb_chunks_fts` and `kb_chunks` disagree and the
+/// index needs rebuilding; `None` when they agree, or when the index size
+/// cannot be read (logged, the index left alone rather than rebuilt blindly on
+/// every launch).
+///
+/// The twin of [`executions_fts_drift`], with the same cause: `kb_chunks_fts`
+/// is an **external-content** FTS5 table (`content='kb_chunks'`), so
+/// `SELECT COUNT(*) FROM kb_chunks_fts` is answered from `kb_chunks` itself and
+/// always equals the chunk count. The original guard compared those two numbers,
+/// so the backfill could never run and a chunk the triggers missed stayed
+/// invisible to the BM25 leg of knowledge search forever. The document count
+/// comes from the `%_docsize` shadow table instead, compared with `!=` so stale
+/// entries for deleted chunks are repaired too.
+fn kb_chunks_fts_drift(conn: &rusqlite::Connection) -> Option<(i64, i64)> {
+    let chunk_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM kb_chunks", [], |r| r.get(0))
+        .unwrap_or(0);
+    let indexed_count: i64 =
+        match conn.query_row("SELECT COUNT(*) FROM kb_chunks_fts_docsize", [], |r| {
+            r.get(0)
+        }) {
+            Ok(count) => count,
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    "kb_chunks_fts index size is unreadable — skipping the FTS drift check",
+                );
+                return None;
+            }
+        };
+    (indexed_count != chunk_count).then_some((chunk_count, indexed_count))
+}
+
+/// Boot-time reconciliation of `kb_chunks_fts`. A no-op on a fresh or in-sync
+/// database; rebuilds only on real drift (a rebuild is unbounded in corpus
+/// size). Unlike [`ensure_executions_fts`] it has no damage/detach path: a
+/// failed rebuild fails boot exactly as the earlier guard's rebuild did.
+fn ensure_kb_chunks_fts(conn: &rusqlite::Connection) -> Result<(), AppError> {
+    let Some((chunk_count, indexed_count)) = kb_chunks_fts_drift(conn) else {
+        return Ok(());
+    };
+    tracing::info!(
+        chunks = chunk_count,
+        indexed = indexed_count,
+        "Rebuilding kb_chunks_fts — the keyword index and kb_chunks disagree",
+    );
+    conn.execute_batch("INSERT INTO kb_chunks_fts(kb_chunks_fts) VALUES('rebuild');")?;
+    tracing::info!("kb_chunks_fts rebuild complete");
+    Ok(())
 }
 
 /// Schema for vector knowledge base tables (lives in the user database).
@@ -3229,6 +3264,106 @@ mod executions_fts_tests {
             1,
             "search must stop returning executions that no longer exist",
         );
+    }
+}
+
+/// [`ensure_kb_chunks_fts`] — the knowledge-base twin of the executions FTS
+/// backfill, which had the same unreachable `COUNT(*)` guard.
+#[cfg(test)]
+mod kb_chunks_fts_tests {
+    use super::*;
+
+    fn seed_kb(conn: &rusqlite::Connection) -> Result<(), AppError> {
+        conn.execute_batch(
+            "INSERT INTO knowledge_bases (id, credential_id, name) VALUES ('kb1', 'c1', 'kb');
+             INSERT INTO kb_documents (id, kb_id, source_type, title, content_hash) \
+             VALUES ('d1', 'kb1', 'text', 'doc', 'h1');",
+        )?;
+        Ok(())
+    }
+
+    fn insert_chunk(
+        conn: &rusqlite::Connection,
+        id: &str,
+        idx: i64,
+        content: &str,
+    ) -> Result<(), AppError> {
+        conn.execute(
+            "INSERT INTO kb_chunks (id, kb_id, document_id, chunk_index, content) \
+             VALUES (?1, 'kb1', 'd1', ?2, ?3)",
+            params![id, idx, content],
+        )?;
+        Ok(())
+    }
+
+    fn matches(conn: &rusqlite::Connection, term: &str) -> Result<i64, AppError> {
+        Ok(conn.query_row(
+            "SELECT COUNT(*) FROM kb_chunks_fts WHERE kb_chunks_fts MATCH ?1",
+            params![term],
+            |r| r.get(0),
+        )?)
+    }
+
+    #[test]
+    fn ensure_kb_chunks_fts_is_a_noop_on_a_fresh_database() -> Result<(), AppError> {
+        let pool = init_test_user_db()?;
+        let conn = pool.get()?;
+        assert!(kb_chunks_fts_drift(&conn).is_none());
+        ensure_kb_chunks_fts(&conn)?;
+        ensure_kb_chunks_fts(&conn)?;
+        assert_eq!(matches(&conn, "anything")?, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn ensure_kb_chunks_fts_backfills_chunks_the_index_never_saw() -> Result<(), AppError> {
+        let pool = init_test_user_db()?;
+        let conn = pool.get()?;
+        seed_kb(&conn)?;
+        // A chunk stored while the insert trigger was absent.
+        conn.execute_batch("DROP TRIGGER IF EXISTS kb_chunks_fts_ai;")?;
+        insert_chunk(&conn, "k1", 0, "quarterly widget forecast")?;
+        insert_chunk(&conn, "k2", 1, "widget supplier list")?;
+        assert_eq!(
+            matches(&conn, "widget")?,
+            0,
+            "precondition: index starts empty"
+        );
+        // The premise of the bug: the old guard's COUNT(*) on the external-
+        // content table is answered from kb_chunks, so it already read 2 here
+        // and `fts_count < chunk_count` could never be true.
+        let old_guard_count: i64 =
+            conn.query_row("SELECT COUNT(*) FROM kb_chunks_fts", [], |r| r.get(0))?;
+        assert_eq!(old_guard_count, 2);
+        assert_eq!(kb_chunks_fts_drift(&conn), Some((2, 0)));
+
+        ensure_kb_chunks_fts(&conn)?;
+
+        assert_eq!(
+            matches(&conn, "widget")?,
+            2,
+            "every chunk must be keyword-searchable after the boot reconciliation",
+        );
+        assert!(
+            kb_chunks_fts_drift(&conn).is_none(),
+            "a rebuilt index must read as in-sync, or every launch rebuilds it again",
+        );
+        // Idempotent: re-running neither duplicates nor drops entries.
+        ensure_kb_chunks_fts(&conn)?;
+        assert_eq!(matches(&conn, "widget")?, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn a_trigger_synced_kb_does_not_read_as_drifted() -> Result<(), AppError> {
+        let pool = init_test_user_db()?;
+        let conn = pool.get()?;
+        seed_kb(&conn)?;
+        insert_chunk(&conn, "k1", 0, "quarterly widget forecast")?;
+        assert!(kb_chunks_fts_drift(&conn).is_none());
+        ensure_kb_chunks_fts(&conn)?;
+        assert_eq!(matches(&conn, "widget")?, 1);
+        Ok(())
     }
 }
 
