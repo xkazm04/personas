@@ -15,7 +15,9 @@
 //!
 //! Ownership (one builder per file; the wire contract is [`model`], frozen in
 //! WP0):
-//! - WP1 core: [`plan`], [`arm`], [`propose`], `commands/companion/standup.rs`
+//! - WP1 core: [`plan`], [`arm`], `commands/companion/standup.rs` (the WP1
+//!   proposal job, `propose`, was retired 2026-12-08: proposals arrive through
+//!   "Plan with Athena" in chat and `standup_decide`)
 //! - WP2 resources: [`forecast`], `engine::resources::{host_sampler, dead_spot}`,
 //!   `commands/fleet/host_utilization.rs`
 //! - WP3 supervisor: [`supervisor`], [`away_rules`], [`report`]
@@ -27,7 +29,6 @@ pub mod arm;
 pub mod decide;
 pub mod plan;
 mod plan_import;
-pub mod propose;
 pub mod service;
 
 pub mod forecast;

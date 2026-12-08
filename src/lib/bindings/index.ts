@@ -1124,7 +1124,6 @@ export type { StandupPlan } from "./StandupPlan";
 export type { StandupProjectReport } from "./StandupProjectReport";
 export type { StandupReport } from "./StandupReport";
 export type { StandupStatus } from "./StandupStatus";
-export type { StandupSummary } from "./StandupSummary";
 export type { StandupUpdatedPayload } from "./StandupUpdatedPayload";
 export type { StandupWindow } from "./StandupWindow";
 export type { StartOAuthParams } from "./StartOAuthParams";

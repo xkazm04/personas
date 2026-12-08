@@ -15,9 +15,9 @@ use crate::db::{DbPool, UserDbPool};
 use crate::error::AppError;
 use crate::AppState;
 
-use super::model::{AwayRules, Standup, StandupEvent, StandupItemPatch, StandupSummary};
+use super::model::{AwayRules, Standup, StandupEvent, StandupItemPatch};
 use super::plan::{self, ProjectSeed};
-use super::{arm, plan_import, propose, report};
+use super::{arm, plan_import, report};
 
 /// Tell every listener a revision moved. They re-read it with
 /// `standup_current`; the standup never rides on the event.
@@ -185,23 +185,6 @@ pub async fn open(app: &AppHandle) -> Result<Standup, AppError> {
     Ok(s)
 }
 
-/// Start the proposal job (returns at once with the revision as it is).
-pub async fn propose(app: &AppHandle, standup_id: &str) -> Result<Standup, AppError> {
-    let id = standup_id.to_string();
-    let s = blocking(app, "propose", move |_db, user_db| {
-        plan::require(&user_db, &id)
-    })
-    .await?;
-    if s.status != super::model::StandupStatus::Draft {
-        return Err(AppError::Validation(format!(
-            "standup {} is not a draft; proposals are asked for while it is being decided",
-            s.id
-        )));
-    }
-    propose::spawn(app.clone(), s.id.clone());
-    Ok(s)
-}
-
 /// Apply one item patch to a draft.
 pub async fn update_item(
     app: &AppHandle,
@@ -302,14 +285,6 @@ pub async fn events(
     let id = standup_id.to_string();
     blocking(app, "events", move |_db, user_db| {
         plan::list_events(&user_db, &id, limit)
-    })
-    .await
-}
-
-/// Past revisions, newest first.
-pub async fn history(app: &AppHandle, limit: i32) -> Result<Vec<StandupSummary>, AppError> {
-    blocking(app, "history", move |_db, user_db| {
-        plan::history(&user_db, limit)
     })
     .await
 }

@@ -233,13 +233,11 @@ pub(super) fn shard(
         // forecast sits in WP2's file beside the host series.
         commands::companion::standup::standup_current,
         commands::companion::standup::standup_open,
-        commands::companion::standup::standup_propose,
         commands::companion::standup::standup_update_item,
         commands::companion::standup::standup_set_away_rules,
         commands::companion::standup::standup_arm,
         commands::companion::standup::standup_end,
         commands::companion::standup::standup_events,
-        commands::companion::standup::standup_history,
         commands::companion::standup::standup_discuss,
         commands::fleet::host_utilization::standup_forecast,
     ])

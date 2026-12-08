@@ -358,20 +358,3 @@ pub struct StandupItemPatch {
     #[ts(optional, type = "number")]
     pub not_before_ms: Option<i64>,
 }
-
-/// One row of the standup history list.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
-#[serde(rename_all = "camelCase")]
-pub struct StandupSummary {
-    pub id: String,
-    pub revision: i32,
-    pub status: StandupStatus,
-    #[ts(type = "number")]
-    pub opened_at: i64,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    #[ts(optional, type = "number")]
-    pub armed_at: Option<i64>,
-    /// Number of plan items in the revision.
-    pub item_count: i32,
-}
