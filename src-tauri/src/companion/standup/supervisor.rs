@@ -1095,16 +1095,80 @@ impl StandupSupervisor {
             };
             (s.due(&head.id, armed_at, sweep_hint, now), prev_sweep)
         };
-        if due.sweep {
-            let (user, sys, h) = (state.user_db.clone(), state.db.clone(), head.clone());
-            if let Err(e) = blocking(move || run_sweep(&user, &sys, &h, sweep_since, now)).await {
-                tracing::warn!(standup_id = %head.id, error = %e, "standup supervisor: sweep failed");
+        if !due.sweep && due.drift_since.is_none() {
+            return Ok(());
+        }
+        let work = async {
+            if due.sweep {
+                let (user, sys, h) = (state.user_db.clone(), state.db.clone(), head.clone());
+                if let Err(e) = blocking(move || run_sweep(&user, &sys, &h, sweep_since, now)).await
+                {
+                    tracing::warn!(standup_id = %head.id, error = %e, "standup supervisor: sweep failed");
+                }
             }
-        }
-        if let Some(since) = due.drift_since {
-            run_drift(&self.app, &state, &head, since, now).await;
-        }
+            if let Some(since) = due.drift_since {
+                run_drift(&self.app, &state, &head, since, now).await;
+            }
+        };
+        notify_if_ledger_moved(&state.user_db, &head.id, work, |id| {
+            super::service::emit_updated(&self.app, id)
+        })
+        .await;
         Ok(())
+    }
+}
+
+/// How many events a revision's ledger holds. The ledger is append-only, so
+/// any write between two reads changes this number.
+fn ledger_len(user_db: &UserDbPool, standup_id: &str) -> Result<i64, AppError> {
+    let conn = user_db.get()?;
+    Ok(conn.query_row(
+        "SELECT COUNT(*) AS n FROM companion_standup_event WHERE standup_id = ?1",
+        rusqlite::params![standup_id],
+        |r| r.get("n"),
+    )?)
+}
+
+/// Run one tick's work, then tell an open Standup page ONCE when it wrote to
+/// the revision's ledger (a sweep, a drift note, an away create / retune / a
+/// parked ask). The page re-reads three regions per `standup://updated`, so
+/// the emit is per tick, never per event. A tick that wrote nothing emits
+/// nothing; if the ledger cannot be counted the page is told anyway (a stale
+/// page is the defect this exists to prevent).
+async fn notify_if_ledger_moved(
+    user_db: &UserDbPool,
+    standup_id: &str,
+    work: impl std::future::Future<Output = ()>,
+    notify: impl FnOnce(&str),
+) {
+    let count = || {
+        let (user, id) = (user_db.clone(), standup_id.to_string());
+        blocking(move || ledger_len(&user, &id))
+    };
+    let before = count().await;
+    work.await;
+    let after = count().await;
+    match (before, after) {
+        (Ok(a), Ok(b)) if a == b => {}
+        (Ok(_), Ok(_)) => notify(standup_id),
+        (Err(e), _) | (_, Err(e)) => {
+            tracing::warn!(standup_id, error = %e, "standup supervisor: ledger not counted; telling the page anyway");
+            notify(standup_id);
+        }
+    }
+}
+
+/// Tell an open Standup page that the ARMED revision's ledger moved, for a
+/// writer that knows an away act landed but not on which revision (the
+/// autopilot's approval gate, the unattended worker watchdogs). One indexed
+/// read; with nothing armed it emits nothing.
+pub fn notify_armed(app: &AppHandle, user_db: &UserDbPool) {
+    match report::armed(user_db) {
+        Ok(Some(head)) => super::service::emit_updated(app, &head.id),
+        Ok(None) => {}
+        Err(e) => {
+            tracing::warn!(error = %e, "standup: armed revision unreadable; page not told of an away act")
+        }
     }
 }
 
@@ -1293,6 +1357,42 @@ mod tests {
             sweeps[0].detail.as_ref().unwrap()["projects"]["kp"]["refused"],
             1
         );
+    }
+
+    #[tokio::test]
+    async fn a_tick_that_writes_a_sweep_tells_the_page_once() -> Result<(), AppError> {
+        let pool = crate::db::init_test_user_db()?;
+        let sys = crate::db::init_test_db()?;
+        let head = head_with(default_rules());
+        let told: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        let note = |id: &str| told.lock().unwrap().push(id.to_string());
+
+        // The tick's due work: one sweep (an event), then a second one, as a
+        // sweep and a drift note landing in the same tick would.
+        let (user, sys_c, h) = (pool.clone(), sys.clone(), head.clone());
+        let work = async move {
+            let (u2, s2, h2) = (user.clone(), sys_c.clone(), h.clone());
+            blocking(move || run_sweep(&user, &sys_c, &h, 0, 100))
+                .await
+                .unwrap();
+            blocking(move || run_sweep(&u2, &s2, &h2, 0, 200))
+                .await
+                .unwrap();
+        };
+        notify_if_ledger_moved(&pool, &head.id, work, note).await;
+        assert_eq!(
+            *told.lock().unwrap(),
+            vec!["su-1".to_string()],
+            "once per tick"
+        );
+
+        // A tick that writes nothing emits nothing.
+        notify_if_ledger_moved(&pool, &head.id, async {}, |id: &str| {
+            told.lock().unwrap().push(id.to_string())
+        })
+        .await;
+        assert_eq!(told.lock().unwrap().len(), 1);
+        Ok(())
     }
 
     #[test]

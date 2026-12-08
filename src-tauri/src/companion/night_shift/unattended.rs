@@ -83,7 +83,7 @@ pub fn spawn_guidance_watchdog(
             };
             match supervisor::judge_worker_ask(&state.user_db, &state.db, &fleet_session_id, act) {
                 Ok(Some(judgment)) => {
-                    standup_guidance(
+                    let recorded = standup_guidance(
                         &state,
                         &judgment,
                         &request_id,
@@ -92,6 +92,12 @@ pub fn spawn_guidance_watchdog(
                         context.as_deref(),
                     )
                     .await;
+                    if recorded {
+                        crate::companion::standup::service::emit_updated(
+                            &app,
+                            &judgment.standup_id,
+                        );
+                    }
                     return;
                 }
                 Ok(None) => {}
@@ -157,7 +163,11 @@ pub fn spawn_approval_watchdog(
                 &rationale,
                 chrono::Utc::now().timestamp_millis(),
             ) {
-                Ok(true) => return,
+                Ok(true) => {
+                    // The ask is in the armed standup's ledger: an open page re-reads.
+                    supervisor::notify_armed(&app, &state.user_db);
+                    return;
+                }
                 Ok(false) => {}
                 Err(e) => {
                     // Fail closed: leave it to the human / the TTL.
@@ -199,7 +209,7 @@ fn standup_armed(state: &Arc<AppState>) -> bool {
 
 /// A worker question under an armed standup: parked -> the worker gets the
 /// park note; delegated -> Athena answers it as the night path does. Either
-/// way ONE standup event records it.
+/// way ONE standup event records it. Returns whether that event was written.
 async fn standup_guidance(
     state: &Arc<AppState>,
     judgment: &supervisor::WorkerJudgment,
@@ -207,7 +217,7 @@ async fn standup_guidance(
     fleet_session_id: &str,
     question: &str,
     context: Option<&str>,
-) {
+) -> bool {
     let now = chrono::Utc::now().timestamp_millis();
     let answer = match judgment.decision {
         AwayDecision::Park => {
@@ -230,16 +240,21 @@ async fn standup_guidance(
         }
     };
     // `None`: a human or the TTL got there first, so nothing was decided.
-    if let Some(answer) = answer {
-        if let Err(e) = supervisor::record_worker_ask(
-            &state.user_db,
-            judgment,
-            request_id,
-            question,
-            &answer,
-            now,
-        ) {
+    let Some(answer) = answer else {
+        return false;
+    };
+    match supervisor::record_worker_ask(
+        &state.user_db,
+        judgment,
+        request_id,
+        question,
+        &answer,
+        now,
+    ) {
+        Ok(()) => true,
+        Err(e) => {
             tracing::warn!(error = %e, request_id = %request_id, "standup: worker-ask event write failed");
+            false
         }
     }
 }

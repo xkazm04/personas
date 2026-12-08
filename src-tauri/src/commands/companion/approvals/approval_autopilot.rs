@@ -91,6 +91,15 @@ pub async fn auto_resolve_if_allowed(
             &approval.rationale,
             chrono::Utc::now().timestamp_millis(),
         );
+        // A parked or delegated gate wrote an event to the armed standup's
+        // ledger: tell an open Standup page so the ask shows without a reload.
+        if matches!(
+            gate,
+            Ok(crate::companion::standup::away_rules::ApprovalGate::Parked
+                | crate::companion::standup::away_rules::ApprovalGate::Delegated)
+        ) {
+            crate::companion::standup::supervisor::notify_armed(app, &gate_state.user_db);
+        }
         match gate {
             Ok(crate::companion::standup::away_rules::ApprovalGate::Parked) => return Ok(false),
             Ok(_) => {}
