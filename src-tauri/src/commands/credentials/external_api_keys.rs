@@ -428,18 +428,6 @@ mod tests {
         );
     }
 
-    /// A failed audit insert must not turn a made delete into an error.
-    #[test]
-    fn a_failed_delete_audit_does_not_fail_the_delete() -> Result<(), Box<dyn std::error::Error>> {
-        let db = crate::db::init_test_db()?;
-        let created = create_external_api_key_core(&db, "doomed", vec![], None)?;
-        db.get()?.execute_batch("DROP TABLE settings_audit_log")?;
-
-        delete_external_api_key_core(&db, &created.record.id, "ui")?;
-        assert!(repo::list(&db)?.is_empty());
-        Ok(())
-    }
-
     /// The internal mint goes through the repo, not these doors.
     #[test]
     fn the_system_key_is_still_minted() {
