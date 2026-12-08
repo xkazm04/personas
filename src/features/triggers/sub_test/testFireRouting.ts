@@ -124,3 +124,37 @@ export function sourceFilterMatches(filter: string, sourceId: string | null | un
   if (!sourceId) return false;
   return filter.endsWith('*') ? sourceId.startsWith(filter.slice(0, -1)) : sourceId === filter;
 }
+
+/**
+ * What the bus finally decided about a fired event, as the Test tab reports it.
+ *
+ * `test_event_flow` returns the row the instant it was inserted (`pending`).
+ * The bus later writes one outcome and CDC re-emits the FULL row (status and
+ * the `error_message` reason tokens) on the event-bus channel:
+ * - `skipped` with `no_subscriber` when no listener matched
+ *   (engine/background/event_bus.rs, "No consumers -> Skipped");
+ * - `delivered` (or `completed`) once listeners were dispatched;
+ * - `failed` / `dead_letter` when a dispatch failed or a handoff stalled;
+ * - `discarded` after a manual discard.
+ * Two bus paths only log a failed status write, so an outcome can be missed:
+ * the tab waits a bounded time, re-reads once, and then says "no outcome
+ * reported" instead of waiting forever.
+ */
+export type TestFireOutcome = 'waiting' | 'ran' | 'not-ran' | 'no-outcome';
+
+const RAN_STATUSES: ReadonlySet<string> = new Set(['delivered', 'completed']);
+const NOT_RAN_STATUSES: ReadonlySet<string> = new Set(['skipped', 'failed', 'dead_letter', 'discarded']);
+
+/** How long the tab waits for the bus before re-reading and giving up. */
+export const TEST_FIRE_OUTCOME_WAIT_MS = 20_000;
+
+/** True once the event carries an outcome the bus decided. */
+export function isDecidedEventStatus(status: string): boolean {
+  return RAN_STATUSES.has(status) || NOT_RAN_STATUSES.has(status);
+}
+
+export function testFireOutcome(status: string, waitExpired: boolean): TestFireOutcome {
+  if (RAN_STATUSES.has(status)) return 'ran';
+  if (NOT_RAN_STATUSES.has(status)) return 'not-ran';
+  return waitExpired ? 'no-outcome' : 'waiting';
+}

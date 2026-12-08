@@ -13,7 +13,7 @@ import { findTemplateByEventType } from '@/features/triggers/lib/eventSourceTemp
 import { formatRelativeTime } from '@/lib/utils/formatters';
 import { silentCatch, toastCatch } from '@/lib/silentCatch';
 import { ContentBody } from '@/features/shared/components/layout/ContentLayout';
-import { TestFireListeners } from './TestFireListeners';
+import { TestFireListeners, TestFireOutcomeCard } from './TestFireListeners';
 import { listenersForEventType } from './testFireRouting';
 import Button from '@/features/shared/components/buttons/Button';
 
@@ -359,17 +359,15 @@ export function TestTab() {
         />
 
         {testResult && (
-          <section className="rounded-modal border border-status-success/20 bg-surface-1 p-5 space-y-2">
-            <p className="typo-body text-status-success">{t.triggers.event_published}</p>
-            <div className="typo-code text-ink-1 space-y-1">
-              <p>{t.triggers.result_id_prefix} {testResult.id}</p>
-              <p>{t.triggers.result_type_prefix} {testResult.event_type}</p>
-              <p>{t.triggers.result_status_prefix} {testResult.status}</p>
-              {testResult.target_persona_id && (
-                <p>{t.triggers.result_target_prefix} {getPersona(testResult.target_persona_id)?.name ?? testResult.target_persona_id}</p>
-              )}
-            </div>
-          </section>
+          // Keyed by the fired event, so each fire follows its own event to
+          // the bus's decision (the returned row is only `pending`).
+          <TestFireOutcomeCard
+            key={testResult.id}
+            fired={testResult}
+            targetName={testResult.target_persona_id
+              ? getPersona(testResult.target_persona_id)?.name ?? testResult.target_persona_id
+              : null}
+          />
         )}
       </div>
     </ContentBody>
