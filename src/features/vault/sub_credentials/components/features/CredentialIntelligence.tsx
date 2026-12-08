@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { Activity, Users, Clock, Shield, AlertTriangle, Link2 } from 'lucide-react';
 import { silentCatch } from '@/lib/silentCatch';
 import { EmptyIllustration } from '@/features/shared/components/display/EmptyIllustration';
+import { InlineErrorBanner } from '@/features/shared/components/feedback/InlineErrorBanner';
+import { inlineErrorCopy } from '@/features/triggers/lib/inlineErrorCopy';
 import { formatTimestamp } from '@/lib/utils/formatters';
 import {
   getCredentialAuditLog,
@@ -50,60 +52,54 @@ function DependentsGhost() {
   );
 }
 
+const loadAudit = (id: string) => getCredentialAuditLog(id, AUDIT_FETCH_LIMIT);
+const NO_DEPENDENTS: CredentialDependent[] = [];
+const NO_AUDIT: CredentialAuditEntry[] = [];
+
+/**
+ * One read behind this panel. A failed read is NOT an empty one: it used to
+ * reach Sentry only while the tab said "No dependents", a safety-relevant
+ * fact nobody checked (the same defect ExecutionsTab fixed). `error` carries
+ * the raw failure for `inlineErrorCopy`; `retry` re-issues the read.
+ */
+function useIntelRead<T>(enabled: boolean, credentialId: string, load: (id: string) => Promise<T>, empty: T, tag: string) {
+  const [data, setData] = useState<T>(empty);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<{ raw: unknown } | null>(null);
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => { setData(empty); setError(null); }, [credentialId, empty]);
+
+  useEffect(() => {
+    if (!enabled) return;
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    load(credentialId)
+      .then((d) => { if (!cancelled) setData(d); })
+      .catch((err: unknown) => {
+        silentCatch(tag)(err);
+        if (!cancelled) setError({ raw: err });
+      })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [enabled, credentialId, load, tag, attempt]);
+
+  return { data, loading, error, retry: () => setAttempt((n) => n + 1) };
+}
+
 export function CredentialIntelligence({ credentialId }: CredentialIntelligenceProps) {
   const { t, tx } = useTranslation();
   const it = t.vault.intelligence_tab;
   const [tab, setTab] = useState<IntelTab>('overview');
-  const [stats, setStats] = useState<CredentialUsageStats | null>(null);
-  const [dependents, setDependents] = useState<CredentialDependent[]>([]);
-  const [auditLog, setAuditLog] = useState<CredentialAuditEntry[]>([]);
-  const [dependentsLoading, setDependentsLoading] = useState(false);
-  const [auditLoading, setAuditLoading] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    setStats(null);
-    setDependents([]);
-    setAuditLog([]);
-
-    getCredentialUsageStats(credentialId)
-      .then((s) => {
-        if (!cancelled) setStats(s);
-      })
-      .catch(silentCatch('CredentialIntelligence:loadStats'));
-
-    return () => { cancelled = true; };
-  }, [credentialId]);
-
-  useEffect(() => {
-    if (tab !== 'dependents') return;
-    let cancelled = false;
-    setDependentsLoading(true);
-    getCredentialDependents(credentialId)
-      .then((d) => {
-        if (!cancelled) setDependents(d);
-      })
-      .catch(silentCatch('CredentialIntelligence:loadDependents'))
-      .finally(() => {
-        if (!cancelled) setDependentsLoading(false);
-      });
-    return () => { cancelled = true; };
-  }, [tab, credentialId]);
-
-  useEffect(() => {
-    if (tab !== 'audit') return;
-    let cancelled = false;
-    setAuditLoading(true);
-    getCredentialAuditLog(credentialId, AUDIT_FETCH_LIMIT)
-      .then((a) => {
-        if (!cancelled) setAuditLog(a);
-      })
-      .catch(silentCatch('CredentialIntelligence:loadAudit'))
-      .finally(() => {
-        if (!cancelled) setAuditLoading(false);
-      });
-    return () => { cancelled = true; };
-  }, [tab, credentialId]);
+  const statsRead = useIntelRead<CredentialUsageStats | null>(true, credentialId, getCredentialUsageStats, null, 'CredentialIntelligence:loadStats');
+  const depsRead = useIntelRead(tab === 'dependents', credentialId, getCredentialDependents, NO_DEPENDENTS, 'CredentialIntelligence:loadDependents');
+  const auditRead = useIntelRead(tab === 'audit', credentialId, loadAudit, NO_AUDIT, 'CredentialIntelligence:loadAudit');
+  const stats = statsRead.data;
+  const dependents = depsRead.data;
+  const auditLog = auditRead.data;
+  const readError = (read: { error: { raw: unknown } | null; retry: () => void }) =>
+    read.error ? <InlineErrorBanner message={inlineErrorCopy(t, read.error.raw)} onRetry={read.retry} /> : null;
 
   const hasActivity = stats && stats.totalAccesses > 0;
   const unusedDays = stats?.lastAccessedAt
@@ -135,6 +131,7 @@ export function CredentialIntelligence({ credentialId }: CredentialIntelligenceP
       {/* Overview tab — stat frames paint immediately; values fill when ready. */}
       {tab === 'overview' && (
         <div className="space-y-3">
+          {readError(statsRead)}
           <div className="grid grid-cols-4 3xl:grid-cols-6 4xl:grid-cols-8 gap-2">
             <StatCard
               icon={<Activity className={`w-3.5 h-3.5 ${INFO_STATUS.text}`} />}
@@ -183,7 +180,9 @@ export function CredentialIntelligence({ credentialId }: CredentialIntelligenceP
       {/* Dependents tab */}
       {tab === 'dependents' && (
         <div className="space-y-1.5">
-          {dependentsLoading && dependents.length === 0 ? (
+          {depsRead.error ? (
+            readError(depsRead)
+          ) : depsRead.loading && dependents.length === 0 ? (
             <DependentsGhost />
           ) : dependents.length === 0 ? (
             <EmptyIllustration
@@ -226,7 +225,7 @@ export function CredentialIntelligence({ credentialId }: CredentialIntelligenceP
 
       {/* Audit log tab */}
       {tab === 'audit' && (
-        <AuditLogTable auditLog={auditLog} isLoading={auditLoading} />
+        readError(auditRead) ?? <AuditLogTable auditLog={auditLog} isLoading={auditRead.loading} />
       )}
     </div>
   );
