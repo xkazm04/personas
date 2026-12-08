@@ -840,6 +840,8 @@ export interface BuildOneShotTerminalPayload {
   phase: string;
   success: boolean;
   errorMessage: string | null;
+  /** Promoted builds only: which tools/capabilities the auto-fix removed to pass. Absent when none. */
+  fixNote?: string;
 }
 
 // ---------------------------------------------------------------------------

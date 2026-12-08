@@ -1196,8 +1196,10 @@ const registry: EventRegistration[] = [
           const title = payload.success
             ? `'${personaName}' is ready`
             : `'${personaName}' didn't land`;
+          // A promoted build whose auto-fix removed capabilities carries the
+          // Rust-composed `fixNote` naming them; it replaces the plain line.
           const message = payload.success
-            ? 'One-shot build promoted. Open the persona to test or run it.'
+            ? (payload.fixNote ?? 'One-shot build promoted. Open the persona to test or run it.')
             : payload.errorMessage
               ? `One-shot build failed: ${payload.errorMessage}`
               : 'One-shot build failed. Open the persona to inspect the draft.';
