@@ -536,6 +536,29 @@ pub fn connector_readiness_with_probe<P>(
 where
     P: Fn(&CliProbeSpec) -> CliProbeResult,
 {
+    connector_readiness_linked_with_probe(conn, connector_name, None, probe)
+}
+
+/// `connector_readiness_with_probe` for a connector that may carry a
+/// persona-specific credential link (`design_context.credentialLinks[name]`).
+///
+/// For a `Credential`-class connector, a link whose credential row still
+/// exists IS the bind: readiness judges exactly that credential (the one the
+/// runner injects, `engine::runner::credentials`), so a user who picked one of
+/// two same-service accounts is not blocked by the ambiguity, and a linked
+/// credential whose last healthcheck failed blocks even when a sibling of the
+/// same type is healthy. A link to a deleted credential, or no link, falls
+/// back to the persona-less unique-bind rule. Every other connector class
+/// ignores the link.
+fn connector_readiness_linked_with_probe<P>(
+    conn: &Connection,
+    connector_name: &str,
+    linked_credential_id: Option<&str>,
+    probe: P,
+) -> Readiness
+where
+    P: Fn(&CliProbeSpec) -> CliProbeResult,
+{
     let name = connector_name.trim();
     if name.is_empty() {
         // A blank/whitespace connector name is a corrupted template
@@ -567,7 +590,14 @@ where
             // must surface, and a persona promoted with an unbindable
             // connector executes blind. `resolve_one_credential` returns
             // Some only for an unambiguous bind.
-            if resolve_ready_credential(conn, name).is_some() {
+            // A persona's explicit link to an existing credential replaces
+            // that resolution (see the doc comment above): the linked
+            // credential is the one judged.
+            let bound_ready = match linked_credential_id.filter(|id| credential_exists(conn, id)) {
+                Some(linked) => credential_is_usable(conn, linked),
+                None => resolve_ready_credential(conn, name).is_some(),
+            };
+            if bound_ready {
                 return Readiness::Ready;
             }
             // No credential resolved. For a hosting / VCS provider whose CLI
@@ -631,6 +661,70 @@ where
             other => Some(other),
         })
         .collect()
+}
+
+/// `missing_connectors` for one persona: each connector is judged against the
+/// persona's `credentialLinks` (see `connector_readiness_linked_with_probe`).
+/// The run gate and the `setup_status` recompute call this; the persona-less
+/// callers (gallery batch, build promote) keep `missing_connectors`.
+fn missing_connectors_linked<I, S>(
+    conn: &Connection,
+    connector_names: I,
+    credential_links: &HashMap<String, String>,
+) -> Vec<Readiness>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    connector_names
+        .into_iter()
+        .filter_map(|name| {
+            let name = name.as_ref();
+            let linked = credential_links
+                .get(&name.trim().to_lowercase())
+                .map(String::as_str);
+            match connector_readiness_linked_with_probe(conn, name, linked, cached_cli_probe) {
+                Readiness::Ready => None,
+                other => Some(other),
+            }
+        })
+        .collect()
+}
+
+/// A persona's `design_context.credentialLinks` map, keyed by lowercased
+/// connector name - the same normalisation the runner applies when it honours
+/// the link (`engine::runner::credentials::inject_design_context_credentials`).
+/// Non-string values and blank ids are dropped; a missing or unparseable
+/// design_context yields an empty map (today's link-blind behaviour).
+fn persona_credential_links(persona: &crate::db::models::Persona) -> HashMap<String, String> {
+    persona
+        .design_context
+        .as_deref()
+        .and_then(|dc| serde_json::from_str::<serde_json::Value>(dc).ok())
+        .and_then(|v| {
+            v.get("credentialLinks")
+                .and_then(|l| l.as_object())
+                .map(|obj| {
+                    obj.iter()
+                        .filter_map(|(k, v)| {
+                            let id = v.as_str()?.trim();
+                            (!id.is_empty()).then(|| (k.trim().to_lowercase(), id.to_string()))
+                        })
+                        .collect()
+                })
+        })
+        .unwrap_or_default()
+}
+
+/// Whether a vault credential row with this id exists. A link naming a
+/// deleted credential must never count as a bind.
+fn credential_exists(conn: &Connection, credential_id: &str) -> bool {
+    conn.query_row(
+        "SELECT 1 FROM persona_credentials WHERE id = ?1 LIMIT 1",
+        [credential_id],
+        |_| Ok(()),
+    )
+    .is_ok()
 }
 
 /// Assemble the human-readable `preview` line for a `PersonaSetup`.
@@ -765,7 +859,8 @@ pub fn persona_live_blockers(
     persona: &crate::db::models::Persona,
 ) -> Vec<Readiness> {
     let connectors = persona_declared_connectors(persona);
-    missing_connectors(conn, connectors.iter())
+    let links = persona_credential_links(persona);
+    missing_connectors_linked(conn, connectors.iter(), &links)
 }
 
 /// Recompute `setup_status` + `setup_detail` for ONE persona from CURRENT
@@ -784,8 +879,10 @@ pub fn recompute_persona_setup(pool: &DbPool, persona_id: &str) -> Result<(), Ap
     let persona = crate::db::repos::core::personas::get_by_id(pool, persona_id)?;
     let connectors = persona_declared_connectors(&persona);
 
+    let links = persona_credential_links(&persona);
+
     let conn = pool.get()?;
-    let missing = missing_connectors(&conn, connectors.iter());
+    let missing = missing_connectors_linked(&conn, connectors.iter(), &links);
     let blockers: Vec<SetupBlocker> = missing
         .iter()
         .filter_map(SetupBlocker::from_readiness)
@@ -1739,6 +1836,111 @@ mod tests {
         let conn = test_db();
         let persona = crate::db::models::Persona::default();
         assert!(persona_live_blockers(&conn, &persona).is_empty());
+    }
+
+    // --- run-gate-honours-credential-links ---
+
+    /// A persona declaring `gcal`, optionally linking it to `linked_id`.
+    fn gcal_persona(linked_id: Option<&str>) -> crate::db::models::Persona {
+        let links = match linked_id {
+            Some(id) => format!(r#","credentialLinks":{{"GCal":"{id}"}}"#),
+            None => String::new(),
+        };
+        crate::db::models::Persona {
+            design_context: Some(format!(
+                r#"{{"useCases":[{{"connectors":[{{"name":"gcal"}}]}}]{links}}}"#
+            )),
+            ..Default::default()
+        }
+    }
+
+    /// Two usable `gcal` credentials: an ambiguous unique-bind.
+    fn two_gcal_accounts(conn: &Connection) {
+        def(conn, "gcal", r#"{"auth_type":"oauth"}"#);
+        for id in ["gcal-work", "gcal-home"] {
+            cred(conn, id, "gcal");
+            field(conn, id, "token");
+        }
+    }
+
+    fn mark_failed(conn: &Connection, id: &str) {
+        conn.execute(
+            "UPDATE persona_credentials SET metadata = ?1 WHERE id = ?2",
+            rusqlite::params![r#"{"healthcheck_last_success":false}"#, id],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn linked_credential_resolves_same_service_ambiguity_for_the_gate() {
+        let conn = test_db();
+        two_gcal_accounts(&conn);
+        // The link key is matched case-insensitively, as the runner does.
+        assert!(persona_live_blockers(&conn, &gcal_persona(Some("gcal-home"))).is_empty());
+    }
+
+    #[test]
+    fn unlinked_same_service_ambiguity_still_needs_setup() {
+        let conn = test_db();
+        two_gcal_accounts(&conn);
+        let blockers = persona_live_blockers(&conn, &gcal_persona(None));
+        assert_eq!(blockers.len(), 1);
+        assert!(matches!(
+            blockers[0],
+            Readiness::NeedsSetup {
+                kind: SetupKind::VaultCredential,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn link_to_a_deleted_credential_falls_back_to_the_unique_bind_rule() {
+        let conn = test_db();
+        two_gcal_accounts(&conn);
+        // Ambiguous vault + dead link -> today's rule -> blocked, never Ready.
+        assert_eq!(
+            persona_live_blockers(&conn, &gcal_persona(Some("gone"))).len(),
+            1
+        );
+
+        // Single usable credential + dead link -> today's rule -> Ready.
+        let conn = test_db();
+        def(&conn, "gcal", r#"{"auth_type":"oauth"}"#);
+        cred(&conn, "gcal-only", "gcal");
+        field(&conn, "gcal-only", "token");
+        assert!(persona_live_blockers(&conn, &gcal_persona(Some("gone"))).is_empty());
+    }
+
+    #[test]
+    fn linked_failed_credential_blocks_even_with_a_healthy_sibling() {
+        let conn = test_db();
+        two_gcal_accounts(&conn);
+        mark_failed(&conn, "gcal-home");
+        assert_eq!(
+            persona_live_blockers(&conn, &gcal_persona(Some("gcal-home"))).len(),
+            1
+        );
+        // And the mirror: the only unique-bind candidate failed, but the
+        // persona links a healthy credential of another service row.
+        let conn = test_db();
+        def(&conn, "gcal", r#"{"auth_type":"oauth"}"#);
+        cred(&conn, "gcal-broken", "gcal");
+        field(&conn, "gcal-broken", "token");
+        mark_failed(&conn, "gcal-broken");
+        cred(&conn, "gcal-imported", "google_calendar");
+        field(&conn, "gcal-imported", "token");
+        assert_eq!(persona_live_blockers(&conn, &gcal_persona(None)).len(), 1);
+        assert!(persona_live_blockers(&conn, &gcal_persona(Some("gcal-imported"))).is_empty());
+    }
+
+    #[test]
+    fn persona_less_batch_ignores_links() {
+        // The gallery batch has no persona: two same-service credentials stay
+        // ambiguous there (behaviour unchanged).
+        let conn = test_db();
+        two_gcal_accounts(&conn);
+        assert_eq!(missing_connectors(&conn, ["gcal"]).len(), 1);
     }
 
     // --- CLI-auth readiness fallback (Credential class) ---
