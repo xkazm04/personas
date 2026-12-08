@@ -69,7 +69,9 @@
     "retrying": "Retrying",
     "skipped": "Skipped",
     "dead_letter": "Dead letter",
-    "discarded": "Discarded"
+    "discarded": "Discarded",
+    "delivered": "Delivered",
+    "completed": "Completed"
   },
   "automation": {
     "pending": "Pending",

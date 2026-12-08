@@ -14024,6 +14024,10 @@ export type Translations = {
       save: string;
       not_run: string;
     };
+    test_outcome_waiting: string;
+    test_outcome_ran: string;
+    test_outcome_not_ran: string;
+    test_outcome_none: string;
   };
   remote_approval: {
     title: string;
@@ -16623,6 +16627,8 @@ export type Translations = {
       skipped: string;
       dead_letter: string;
       discarded: string;
+      delivered: string;
+      completed: string;
     };
     automation: {
       pending: string;
@@ -27541,6 +27547,30 @@ export type Translations = {
       save_failed: string;
       pattern_chip: string;
       remove_body: string;
+      action_report: string;
+      report_title: string;
+      report_close: string;
+      report_failed_reason: string;
+      report_kept_previous: string;
+      report_probe_only: string;
+      report_transport: string;
+      report_transport_native: string;
+      report_transport_polyfill: string;
+      report_transport_none: string;
+      report_operable: string;
+      report_login_form: string;
+      report_login_found: string;
+      report_login_none: string;
+      report_blockers: string;
+      report_blocker_captcha: string;
+      report_blocker_login_wall: string;
+      report_blocker_csp: string;
+      report_notes: string;
+      report_none: string;
+      report_page_tools: string;
+      report_class_read: string;
+      report_class_auto: string;
+      report_class_gated: string;
     };
     servers: {
       title: string;

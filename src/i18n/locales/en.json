@@ -14017,7 +14017,11 @@
       "listed_empty": "Nobody can wake it: add at least one login, or choose Owner only.",
       "save": "Save",
       "not_run": "not run"
-    }
+    },
+    "test_outcome_waiting": "Published. Waiting for the event bus to decide.",
+    "test_outcome_ran": "A listener was started for this event.",
+    "test_outcome_not_ran": "Nothing ran for this event.",
+    "test_outcome_none": "No outcome reported yet. It may still be processing; check Live Stream."
   },
   "remote_approval": {
     "title": "Remote run request",
@@ -16616,7 +16620,9 @@
       "retrying": "Retrying",
       "skipped": "Skipped",
       "dead_letter": "Dead letter",
-      "discarded": "Discarded"
+      "discarded": "Discarded",
+      "delivered": "Delivered",
+      "completed": "Completed"
     },
     "automation": {
       "pending": "Pending",
@@ -27534,7 +27540,31 @@
       "open_failed": "Could not open this site",
       "save_failed": "Could not save this site",
       "pattern_chip": "pattern",
-      "remove_body": "{origin} will be removed, along with this site's overrides and its credential binding."
+      "remove_body": "{origin} will be removed, along with this site's overrides and its credential binding.",
+      "action_report": "Report",
+      "report_title": "Scan report",
+      "report_close": "Close the report",
+      "report_failed_reason": "Why the scan failed",
+      "report_kept_previous": "The rescan failed. These findings are kept from the previous scan.",
+      "report_probe_only": "Probe only, not a model scan",
+      "report_transport": "Page tools",
+      "report_transport_native": "Native WebMCP",
+      "report_transport_polyfill": "WebMCP polyfill",
+      "report_transport_none": "None declared",
+      "report_operable": "Operable elements",
+      "report_login_form": "Sign-in form",
+      "report_login_found": "Found",
+      "report_login_none": "Not found",
+      "report_blockers": "Blockers",
+      "report_blocker_captcha": "Captcha",
+      "report_blocker_login_wall": "Login wall",
+      "report_blocker_csp": "Page security blocks the tool bridge",
+      "report_notes": "Notes",
+      "report_none": "None",
+      "report_page_tools": "Declared page tools",
+      "report_class_read": "Read",
+      "report_class_auto": "Runs without asking",
+      "report_class_gated": "Asks first"
     },
     "servers": {
       "title": "Server control",

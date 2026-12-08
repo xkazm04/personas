@@ -967,5 +967,9 @@
     "listed_empty": "Nobody can wake it: add at least one login, or choose Owner only.",
     "save": "Save",
     "not_run": "not run"
-  }
+  },
+  "test_outcome_waiting": "Published. Waiting for the event bus to decide.",
+  "test_outcome_ran": "A listener was started for this event.",
+  "test_outcome_not_ran": "Nothing ran for this event.",
+  "test_outcome_none": "No outcome reported yet. It may still be processing; check Live Stream."
 }
