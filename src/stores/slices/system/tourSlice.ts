@@ -1353,6 +1353,14 @@ export interface TourSlice {
    * "not on screen yet" note off this — the tour stays alive either way.
    */
   tourHighlightMissing: boolean;
+  /**
+   * The tour panel is collapsed to its side tab (Escape or the minimize
+   * button). Session-only: never written to `guided-tour-state`. Lives here,
+   * not in `GuidedTour`'s local state, because `TourSpotlight` is mounted
+   * independently and must stop dimming the app while the tour is put away.
+   * Cleared by start / dismiss / finish / reset, so a tour never opens minimized.
+   */
+  tourMinimized: boolean;
   tourAppearanceBaseline: { themeId: string; textScale: string; brightness: string } | null;
   tourCredentialInteractions: { categoriesBrowsed: string[]; connectorsViewed: number };
   /** Per-tour completion tracking for Learning center */
@@ -1383,6 +1391,7 @@ export interface TourSlice {
   goToSubStep: (index: number) => void;
   setHighlightTestId: (testId: string | null) => void;
   setHighlightMissing: (missing: boolean) => void;
+  setTourMinimized: (minimized: boolean) => void;
   captureAppearanceBaseline: (baseline: { themeId: string; textScale: string; brightness: string }) => void;
   recordCredentialInteraction: (type: 'category' | 'connector', id: string) => void;
   isTourCompleted: (tourId: TourId) => boolean;
@@ -1466,6 +1475,7 @@ export const createTourSlice: StateCreator<
     tourSubStepIndex: ps?.subStepIndex ?? 0,
     tourHighlightTestId: null,
     tourHighlightMissing: false,
+    tourMinimized: false,
     tourAppearanceBaseline: null,
     tourCredentialInteractions: { categoriesBrowsed: [], connectorsViewed: 0 },
     tourCompletionMap: completionMap,
@@ -1549,6 +1559,7 @@ export const createTourSlice: StateCreator<
         // Cleared by default; the footer Resume path re-sets it to true right
         // after calling startTour so the interstitial shows for that path only.
         tourResumePending: false,
+        tourMinimized: false,
         tourActiveTourId: id,
         tourCompleted: false,
         tourDismissed: false,
@@ -1574,7 +1585,7 @@ export const createTourSlice: StateCreator<
         if (allDone) {
           get().finishTour();
         } else {
-          set({ tourActive: false, tourResumePending: false, tourHighlightTestId: null });
+          set({ tourActive: false, tourResumePending: false, tourMinimized: false, tourHighlightTestId: null });
           persistCurrentTour();
         }
         return;
@@ -1620,7 +1631,7 @@ export const createTourSlice: StateCreator<
     setTourCreatedPersona: (personaId) => set({ tourCreatedPersonaId: personaId }),
 
     dismissTour: () => {
-      set({ tourActive: false, tourResumePending: false, tourDismissed: true, tourHighlightTestId: null });
+      set({ tourActive: false, tourResumePending: false, tourMinimized: false, tourDismissed: true, tourHighlightTestId: null });
       persistCurrentTour();
     },
 
@@ -1631,6 +1642,7 @@ export const createTourSlice: StateCreator<
       set({
         tourActive: false,
         tourResumePending: false,
+        tourMinimized: false,
         tourCompleted: true,
         tourStepCompleted: allComplete,
         tourHighlightTestId: null,
@@ -1654,6 +1666,7 @@ export const createTourSlice: StateCreator<
         set({
           tourActive: false,
           tourResumePending: false,
+          tourMinimized: false,
           tourCompleted: false,
           tourDismissed: false,
           tourCurrentStepIndex: 0,
@@ -1717,6 +1730,8 @@ export const createTourSlice: StateCreator<
     },
 
     setHighlightMissing: (missing) => set({ tourHighlightMissing: missing }),
+
+    setTourMinimized: (minimized) => set({ tourMinimized: minimized }),
 
     captureAppearanceBaseline: (baseline) => set({ tourAppearanceBaseline: baseline }),
 

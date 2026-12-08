@@ -51,7 +51,10 @@ export default function GuidedTour() {
   const completionMap = useTourStore((s) => s.tourCompletionMap);
 
   const { t, tx } = useTranslation();
-  const [isMinimized, setIsMinimized] = useState(false);
+  // In the store, not local state: TourSpotlight (mounted on its own) reads it
+  // to stop dimming the app while the panel is put away.
+  const isMinimized = useTourStore((s) => s.tourMinimized);
+  const setIsMinimized = useTourStore((s) => s.setTourMinimized);
   // Celebration screen shown after the last step, before the panel closes.
   const [showCompletion, setShowCompletion] = useState(false);
   // Track pending setTimeouts so they can be cleared on dismissal/unmount.
