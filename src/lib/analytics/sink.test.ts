@@ -6,14 +6,26 @@ import {
   applyTelemetrySink,
   sentrySink,
   noopSink,
+  isSinkDelivering,
+  armAnalyticsDestination,
+  __resetAnalyticsDestinationForTests,
 } from './sink';
 
-// Always restore the default so test order can't leak the active sink.
-afterEach(() => setAnalyticsSink(sentrySink));
+// Always restore the launch state so test order can't leak the active sink.
+afterEach(() => __resetAnalyticsDestinationForTests());
 
 describe('analytics sink registry', () => {
-  it('defaults to sentrySink', () => {
+  it('starts silent (noopSink, not delivering) until boot arms the destination', () => {
+    expect(getAnalyticsSink()).toBe(noopSink);
+    expect(isSinkDelivering()).toBe(false);
+  });
+
+  it('armAnalyticsDestination routes to sentrySink only when telemetry is on', () => {
+    armAnalyticsDestination(false);
+    expect(getAnalyticsSink()).toBe(noopSink);
+    armAnalyticsDestination(true);
     expect(getAnalyticsSink()).toBe(sentrySink);
+    expect(isSinkDelivering()).toBe(true);
   });
 
   it('setAnalyticsSink swaps the active sink', () => {
@@ -21,7 +33,10 @@ describe('analytics sink registry', () => {
     expect(getAnalyticsSink()).toBe(noopSink);
   });
 
-  it('applyTelemetrySink(false) routes to noopSink and (true) restores sentrySink', () => {
+  it('applyTelemetrySink(false) routes to noopSink and (true) restores sentrySink once armed', () => {
+    applyTelemetrySink(true);
+    expect(getAnalyticsSink()).toBe(noopSink); // Sentry not initialised this session
+    armAnalyticsDestination(true);
     applyTelemetrySink(false);
     expect(getAnalyticsSink()).toBe(noopSink);
 

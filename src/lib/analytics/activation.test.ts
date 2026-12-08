@@ -115,6 +115,57 @@ describe('activation funnel', () => {
   });
 });
 
+// A FRESH LAUNCH, modelled with fresh module instances: nothing in boot has
+// called the toggle, so the sink is whatever the module starts with. With
+// telemetry off, Sentry is never initialised, so the sink must not claim to be
+// delivering, and a milestone must keep its unreported latch for a later
+// launch that has telemetry on.
+describe('activation funnel at a fresh launch', () => {
+  async function freshLaunch() {
+    vi.resetModules();
+    const sink = await import('./sink');
+    const activation = await import('./activation');
+    return { sink, activation };
+  }
+
+  it('with telemetry off and no toggle call, nothing is delivering and no milestone is spent', async () => {
+    const store = installMemoryStorage();
+    store.set('__personas_telemetry_enabled', 'false');
+    const { sink, activation } = await freshLaunch();
+
+    expect(sink.isSinkDelivering()).toBe(false);
+    expect(activation.markActivation('persona_created')).toBe(true); // reached, locally
+    expect(store.get('personas.activation_reported') ?? '[]').toBe('[]');
+  });
+
+  it('with telemetry on, boot arms Sentry and the milestone is reported once', async () => {
+    const store = installMemoryStorage();
+    const { sink, activation } = await freshLaunch();
+    const seen: ConversionEvent[] = [];
+
+    // main.tsx: initSentry succeeded -> arm the destination.
+    sink.armAnalyticsDestination(true);
+    expect(sink.getAnalyticsSink()).toBe(sink.sentrySink);
+    expect(sink.isSinkDelivering()).toBe(true);
+    sink.setAnalyticsSink({ ...sink.noopSink, conversion: (e) => seen.push(e) });
+    activation.markActivation('persona_created');
+    activation.markActivation('persona_created');
+    expect(seen.map((e) => e.step)).toEqual(['persona_created']);
+    expect(JSON.parse(store.get('personas.activation_reported') ?? '[]')).toEqual(['persona_created']);
+  });
+
+  it('turning telemetry on mid-session (Sentry never initialised) does not spend the latch', async () => {
+    const store = installMemoryStorage();
+    store.set('__personas_telemetry_enabled', 'false');
+    const { sink, activation } = await freshLaunch();
+
+    sink.applyTelemetrySink(true); // the Settings toggle, no restart
+    expect(sink.isSinkDelivering()).toBe(false);
+    activation.markActivation('shared');
+    expect(store.get('personas.activation_reported') ?? '[]').toBe('[]');
+  });
+});
+
 // Mocked at the IPC door, not at `@/api/agents/personas`: under vitest,
 // concurrent dynamic imports of a module mocked by path resolved partly to the
 // REAL module, so a per-module mock undercounted exactly the race tested here.
