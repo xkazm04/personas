@@ -50,6 +50,40 @@ describe('gallery admin actions report failures', () => {
     expect(result.current.isCleaningUp).toBe(false);
   });
 
+  it('a delete request does not delete until it is confirmed, and cancel never does', async () => {
+    deleteDesignReview.mockResolvedValue(undefined);
+    const refresh = vi.fn();
+    const items = [{ id: 'r1', test_case_name: 'Inbox Triage' }] as unknown as Parameters<typeof useGalleryActions>[0];
+    const { result } = renderHook(() => useGalleryActions(items, 1, 'recent', [], [], refresh));
+
+    act(() => { result.current.requestDelete('r1'); });
+    expect(deleteDesignReview).not.toHaveBeenCalled();
+    expect(result.current.pendingDelete).toEqual({ id: 'r1', name: 'Inbox Triage' });
+
+    act(() => { result.current.cancelDelete(); });
+    expect(result.current.pendingDelete).toBeNull();
+    expect(deleteDesignReview).not.toHaveBeenCalled();
+
+    const onDeleted = vi.fn();
+    act(() => { result.current.requestDelete('r1'); });
+    await act(async () => { await result.current.confirmDelete(onDeleted); });
+    expect(deleteDesignReview).toHaveBeenCalledWith('r1');
+    expect(onDeleted).toHaveBeenCalledWith('r1');
+    expect(result.current.pendingDelete).toBeNull();
+  });
+
+  it('a rejected delete does not run the follow-through (the template stays in the compare tray)', async () => {
+    deleteDesignReview.mockRejectedValue(IPC_REJECTION);
+    const { result } = renderHook(() => useGalleryActions([], 0, 'recent', [], [], vi.fn()));
+    const onDeleted = vi.fn();
+    act(() => { result.current.requestDelete('r1', 'Inbox Triage'); });
+    await act(async () => { await result.current.confirmDelete(onDeleted); });
+    expect(toastHandler).toHaveBeenCalledWith(IPC_REJECTION);
+    expect(onDeleted).not.toHaveBeenCalled();
+    // Closed so the error toast is not hidden under the portal dialog.
+    expect(result.current.pendingDelete).toBeNull();
+  });
+
   it('keeps handleDeleteReview stable across renders (it is a memoized row prop)', () => {
     const refresh = vi.fn();
     const { result, rerender } = renderHook(() => useGalleryActions([], 0, 'recent', [], [], refresh));

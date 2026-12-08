@@ -54,6 +54,7 @@ interface TemplateDetailModalProps {
   onClose: () => void;
   review: PersonaDesignReview | null;
   onAdopt: (review: PersonaDesignReview) => void;
+  /** Requests a delete; the owner confirms first and closes this modal on success. */
   onDelete: (id: string) => void;
   onViewFlows: (review: PersonaDesignReview) => void;
   onTryIt: (review: PersonaDesignReview) => void;
@@ -304,10 +305,9 @@ export function TemplateDetailModal({
               </div>
               {!isSimple && (
               <Button
-                onClick={() => {
-                  onDelete(review.id);
-                  onClose();
-                }}
+                // Asks for confirmation; the owner closes this modal only once
+                // the delete has succeeded, so Cancel leaves it open as it was.
+                onClick={() => onDelete(review.id)}
                 variant="danger"
                 size="sm"
                 icon={<Trash2 className="w-3.5 h-3.5" />}
