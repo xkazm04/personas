@@ -18893,7 +18893,8 @@
       "improve_why_ai_none": "No automated PR / team pipeline wired.",
       "improve_why_skills_yes": "Reusable skills present in .claude/skills.",
       "improve_why_skills_none": "No reusable skills installed.",
-      "improve_why_selfverify": "Self-verify reflects the precommit policy + detected build tooling."
+      "improve_why_selfverify": "Self-verify reflects the precommit policy + detected build tooling.",
+      "skills_pipeline_coverage_unreadable": "Coverage could not be read, so nothing is pre-selected."
     },
     "doc_signing": {
       "sign_heading": "Sign a Document",

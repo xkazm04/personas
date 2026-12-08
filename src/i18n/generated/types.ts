@@ -18900,6 +18900,7 @@ export type Translations = {
       improve_why_skills_yes: string;
       improve_why_skills_none: string;
       improve_why_selfverify: string;
+      skills_pipeline_coverage_unreadable: string;
     };
     doc_signing: {
       sign_heading: string;
