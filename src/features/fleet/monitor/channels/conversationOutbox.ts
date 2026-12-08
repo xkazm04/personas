@@ -14,6 +14,10 @@ export interface QueuedPrompt {
   /** Client id. Never leaves the browser — the server row is matched by the
    *  refetch that follows a successful post, not by this. */
   id: string;
+  /** The team the prompt was typed in. The hook outlives a project switch and
+   *  the outbox now does too, so the drain posts to THIS team, never to
+   *  whichever conversation happens to be open when the prompt's turn comes. */
+  teamId: string;
   text: string;
   /** A goal ROUTES (decompose → proposal card); a plain prompt POSTS. */
   goal: boolean;
@@ -26,6 +30,8 @@ export interface QueuedPrompt {
 
 /** What the drain should do next: one post, covering one or more prompts. */
 export interface PromptBatch {
+  /** The one team every prompt in the batch was typed in. */
+  teamId: string;
   ids: string[];
   body: string;
   goal: boolean;
@@ -46,21 +52,28 @@ export interface PromptBatch {
  * matters most: something is already in flight. A `failed` entry is skipped
  * rather than retried — it is a row the operator now owns — and it BREAKS a
  * run, because the two prompts either side of it were never one body.
+ *
+ * The queue spans every team the operator typed into, in typing order, and the
+ * batch is addressed to its head's team. A prompt for another team also BREAKS
+ * a run: two teams' prompts are never one directive.
  */
 export function nextPromptBatch(queue: QueuedPrompt[]): PromptBatch | null {
   if (queue.some((p) => p.phase === 'sending')) return null;
   const head = queue.findIndex((p) => p.phase === 'queued');
   if (head < 0) return null;
   const first = queue[head]!;
-  if (first.goal) return { ids: [first.id], body: first.text, goal: true, afterPost: first.onPosted ? [first.onPosted] : [] };
+  const teamId = first.teamId;
+  if (first.goal) {
+    return { teamId, ids: [first.id], body: first.text, goal: true, afterPost: first.onPosted ? [first.onPosted] : [] };
+  }
 
   const run: QueuedPrompt[] = [];
   for (let i = head; i < queue.length; i++) {
     const p = queue[i]!;
-    if (p.phase !== 'queued' || p.goal) break;
+    if (p.phase !== 'queued' || p.goal || p.teamId !== teamId) break;
     run.push(p);
   }
-  return { ids: run.map((p) => p.id), body: run.map((p) => p.text).join('\n\n'), goal: false,
+  return { teamId, ids: run.map((p) => p.id), body: run.map((p) => p.text).join('\n\n'), goal: false,
     afterPost: run.flatMap((p) => (p.onPosted ? [p.onPosted] : [])),
   };
 }

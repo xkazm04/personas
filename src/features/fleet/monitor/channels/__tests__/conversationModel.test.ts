@@ -225,6 +225,7 @@ describe('nextPromptBatch', () => {
     patch: Partial<QueuedPrompt> = {},
   ): QueuedPrompt => ({
     id,
+    teamId: 'team-a',
     text: id,
     goal: false,
     phase: 'queued',
@@ -241,11 +242,12 @@ describe('nextPromptBatch', () => {
 
   it('folds a run of consecutive plain prompts into ONE body', () => {
     const batch = nextPromptBatch([q('a', { text: 'one' }), q('b', { text: 'two' })]);
-    expect(batch).toEqual({ ids: ['a', 'b'], body: 'one\n\ntwo', goal: false, afterPost: [] });
+    expect(batch).toEqual({ teamId: 'team-a', ids: ['a', 'b'], body: 'one\n\ntwo', goal: false, afterPost: [] });
   });
 
   it('never folds a goal — routing decomposes one goal, not two concatenated', () => {
     expect(nextPromptBatch([q('a', { goal: true }), q('b', { goal: true })])).toEqual({
+      teamId: 'team-a',
       ids: ['a'],
       body: 'a',
       goal: true,
@@ -272,6 +274,18 @@ describe('nextPromptBatch', () => {
 
   it('has nothing to do when every row has already failed', () => {
     expect(nextPromptBatch([q('a', { phase: 'failed' })])).toBeNull();
+  });
+
+  it('never folds two teams into one body, and addresses the batch to its own team', () => {
+    const queue = [q('a', { text: 'one' }), q('b', { text: 'two', teamId: 'team-b' }), q('c')];
+    expect(nextPromptBatch(queue)).toEqual({
+      teamId: 'team-a',
+      ids: ['a'],
+      body: 'one',
+      goal: false,
+      afterPost: [],
+    });
+    expect(nextPromptBatch(queue.slice(1))).toMatchObject({ teamId: 'team-b', ids: ['b'], body: 'two' });
   });
 });
 
