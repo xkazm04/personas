@@ -33,7 +33,9 @@ pub use capabilities::{
     resolve_charter_model_choice, resolve_use_case_model_override, tier_slug_to_model_id,
     CharterModelChoice, ModelChoiceStep, OverrideNamed, DEFAULT_CAPABILITY_MODEL,
 };
-pub use cli_args::{apply_provider_env, build_cli_args, build_resume_cli_args, DEFAULT_EFFORT};
+pub use cli_args::{
+    apply_provider_env, build_cli_args, build_resume_cli_args, PersonaGuardrails, DEFAULT_EFFORT,
+};
 pub use core_section::{
     manifest_body, render_legacy_core_prose, render_responsibilities,
     render_responsibility_focused, SELF_MODEL_OP_ADDENDUM,

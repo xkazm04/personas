@@ -799,10 +799,13 @@ pub async fn run_execution(
         }
     };
 
-    // The persona's positively-declared tool roster, resolved ONCE and shared
-    // by the config snapshot and the HTTP dispatch below. `None` = undeclared,
-    // which is every persona until an operator sets the parameter.
-    let declared_roster = personas_engine::prompt::resolve_allowed_tools(&persona);
+    // The persona's spawn guardrails (budget cap, turn cap, positive tool
+    // roster), resolved ONCE and shared by the config snapshot, the HTTP
+    // dispatch and BOTH CLI spawn shapes below (fresh and resumed), so the
+    // record states exactly what the argv carries. `allowed_tools: None` =
+    // undeclared, which is every persona until an operator sets the parameter.
+    let guardrails = personas_engine::prompt::PersonaGuardrails::resolve(&persona);
+    let declared_roster = guardrails.allowed_tools.clone();
 
     // Assemble immutable ExecutionConfig snapshot from all resolved sources.
     // This is the single source of truth for what config this execution used.
@@ -811,8 +814,10 @@ pub async fn run_execution(
             .as_ref()
             .map(RedactedModelProfile::from_profile),
         engine: engine_kind.as_setting().to_string(),
-        max_budget_usd: persona.max_budget_usd,
-        max_turns: persona.max_turns,
+        // The caps actually emitted as flags (a non-positive value emits none,
+        // so it is recorded as none).
+        max_budget_usd: guardrails.max_budget_usd,
+        max_turns: guardrails.max_turns,
         timeout_ms: {
             let ceiling = super::ENGINE_MAX_EXECUTION_MS;
             if persona.timeout_ms > ceiling {
@@ -839,11 +844,7 @@ pub async fn run_execution(
         // overwrites both with the exact assembled array.
         tool_roster_size: declared_roster.as_ref().map(|r| r.len()),
         tool_roster_bytes: None,
-        tool_roster_source: if declared_roster.is_some() {
-            "cli_allowlist".to_string()
-        } else {
-            "cli_default".to_string()
-        },
+        tool_roster_source: guardrails.tool_roster_source().to_string(),
         credential_connectors: cred_hints.to_vec(),
         routing_rule: None, // Set after BYOM policy evaluation in spawn stage
         compliance_rule: None,
@@ -2210,12 +2211,13 @@ pub async fn run_execution(
 
             // Build CLI args
             cli_args = if let Some(Continuation::SessionResume(ref session_id)) = continuation {
-                let mut args =
-                    cli_provider.build_resume_args(session_id, candidate_profile.as_ref());
-                if let Some(profile) = candidate_profile.as_ref() {
-                    cli_provider.apply_provider_env(&mut args, profile);
-                }
-                args
+                persona_resume_cli_args(
+                    &*cli_provider,
+                    session_id,
+                    candidate_profile.as_ref(),
+                    &guardrails,
+                    None,
+                )
             } else {
                 cli_provider.build_execution_args(Some(&persona), candidate_profile.as_ref())
             };
@@ -2240,14 +2242,13 @@ pub async fn run_execution(
                 PromptDelivery::PositionalArg | PromptDelivery::Flag(_) => {
                     cli_args =
                         if let Some(Continuation::SessionResume(ref session_id)) = continuation {
-                            let mut args = cli_provider.build_resume_args_with_prompt(
+                            let mut args = persona_resume_cli_args(
+                                &*cli_provider,
                                 session_id,
                                 candidate_profile.as_ref(),
-                                &prompt_text,
+                                &guardrails,
+                                Some(&prompt_text),
                             );
-                            if let Some(profile) = candidate_profile.as_ref() {
-                                cli_provider.apply_provider_env(&mut args, profile);
-                            }
                             for (key, val) in &cred_env_clone {
                                 args.env_overrides.push((key.clone(), val.clone()));
                             }
@@ -4302,6 +4303,87 @@ fn render_prior_feedback(reviews: &[crate::db::models::PersonaManualReview]) -> 
         text,
         decisions: decided.len(),
         expired: expired.len(),
+    }
+}
+
+/// Build the argv for a persona run that resumes a CLI session: the provider's
+/// resume args (session, model, effort), the provider env, and the persona's
+/// guardrails (`--max-budget-usd`, `--max-turns`, `--allowedTools`).
+///
+/// The provider's resume builder takes no persona, so until this existed a
+/// resumed run (chat follow-up, healing retry, the runner's "continue") spawned
+/// on Claude Code's full default roster with no turn or spend cap, while the run
+/// record said the allowlist was applied. `guardrails` is the SAME value the
+/// runner records on `ExecutionConfig`, so the record and argv cannot disagree.
+/// `prompt_text` is `Some` only for non-Stdin prompt delivery.
+fn persona_resume_cli_args(
+    cli_provider: &dyn provider::CliProvider,
+    session_id: &str,
+    profile: Option<&ModelProfile>,
+    guardrails: &personas_engine::prompt::PersonaGuardrails,
+    prompt_text: Option<&str>,
+) -> CliArgs {
+    let mut args = match prompt_text {
+        Some(text) => cli_provider.build_resume_args_with_prompt(session_id, profile, text),
+        None => cli_provider.build_resume_args(session_id, profile),
+    };
+    if let Some(profile) = profile {
+        cli_provider.apply_provider_env(&mut args, profile);
+    }
+    args.args.extend(guardrails.to_args());
+    args
+}
+
+#[cfg(test)]
+mod persona_resume_guardrail_tests {
+    use super::persona_resume_cli_args;
+    use crate::engine::provider::{resolve_provider, EngineKind};
+    use personas_engine::prompt::PersonaGuardrails;
+
+    fn flag_value(args: &[String], flag: &str) -> Option<String> {
+        args.iter()
+            .position(|a| a == flag)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+    }
+
+    /// The defect: a resumed run of a persona restricted to a roster with a
+    /// turn and budget cap spawned with none of the three flags.
+    #[test]
+    fn a_resumed_persona_run_carries_its_roster_turn_cap_and_budget() {
+        let provider = resolve_provider(EngineKind::ClaudeCode);
+        let guardrails = PersonaGuardrails {
+            max_budget_usd: Some(0.75),
+            max_turns: Some(7),
+            allowed_tools: Some(vec!["Read".into(), "Grep".into()]),
+        };
+        for prompt in [None, Some("go on")] {
+            let args =
+                persona_resume_cli_args(&*provider, "sess-g", None, &guardrails, prompt).args;
+            assert_eq!(flag_value(&args, "--resume").as_deref(), Some("sess-g"));
+            assert_eq!(
+                flag_value(&args, "--allowedTools").as_deref(),
+                Some("Read,Grep")
+            );
+            assert_eq!(flag_value(&args, "--max-turns").as_deref(), Some("7"));
+            assert_eq!(
+                flag_value(&args, "--max-budget-usd").as_deref(),
+                Some("0.75")
+            );
+            // The record's roster source names the flag the argv carries.
+            assert_eq!(guardrails.tool_roster_source(), "cli_allowlist");
+        }
+    }
+
+    /// An unguarded persona resumes byte-for-byte as before.
+    #[test]
+    fn an_unguarded_persona_resume_is_unchanged() {
+        let provider = resolve_provider(EngineKind::ClaudeCode);
+        let guardrails = PersonaGuardrails::default();
+        let args = persona_resume_cli_args(&*provider, "sess-u", None, &guardrails, None);
+        let plain = provider.build_resume_args("sess-u", None);
+        assert_eq!(args.args, plain.args);
+        assert_eq!(guardrails.tool_roster_source(), "cli_default");
     }
 }
 
