@@ -91,6 +91,10 @@ export function derivePassportFromMetadata(
     dataLinks?: string[];
     /** Support channel types derived from the bound support credential. */
     supportChannels?: string[];
+    /** The evidence probe was attempted and REJECTED (IPC error, timeout,
+     *  path gone). Distinct from `evidence: null`, which also means "not probed
+     *  yet" (phase 1) or "no root path": only a failed read is unreadable. */
+    probeFailed?: boolean;
   },
 ): AppPassport {
   const hasSkills = Boolean(opts?.hasSkills);
@@ -383,7 +387,8 @@ export function derivePassportFromMetadata(
     },
     // The probe answered and could not read the checkout: say so, instead of
     // letting "no tests, no docs, no CI" stand as findings about the repo.
-    ...(ev && !ev.scanned ? { repoUnreadable: true } : {}),
+    // A probe that threw is the same failed read, reached by rejection.
+    ...((ev && !ev.scanned) || opts?.probeFailed ? { repoUnreadable: true } : {}),
   };
 }
 
