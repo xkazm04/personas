@@ -92,7 +92,11 @@ impl Default for QualityGateConfig {
                 rule("No data available", "no data available"),
                 rule("No results found", "no results found"),
                 rule("Workspace is empty", "workspace is empty"),
-                rule("Has no resources", "has no"),
+                // Narrowed from a bare "has no", which also matched "has not",
+                // "has now", "has none" and real questions ("Invoice 4411 has
+                // no approver - should I pay it?"), dropping them unseen.
+                rule("Has no resources", "has no resources"),
+                rule("Has no pages", "has no pages"),
                 rule("Not shared with", "not shared with"),
                 rule("Integration has no", "integration has no"),
             ],
@@ -118,7 +122,7 @@ impl QualityGateConfig {
         combined: &str,
     ) -> Option<(String, &'a FilterAction)> {
         // The lowercased haystack is the same for every case-insensitive rule
-        // (the default — all 33 shipped rules are case-insensitive), so build
+        // (the default — all 34 shipped rules are case-insensitive), so build
         // it at most once instead of re-lowercasing the whole title+content
         // per rule. Lazily: an all-case-sensitive rule set never allocates.
         let mut lowered: Option<String> = None;
@@ -217,6 +221,33 @@ mod tests {
         let rules = vec![rule("test", "stack trace")];
         let result = QualityGateConfig::check_rules(&rules, "everything is fine");
         assert!(result.is_none());
+    }
+
+    /// quality-gate-has-no: the default review rules matched a bare "has no"
+    /// substring, so a genuine question (or any "has not") was discarded.
+    #[test]
+    fn default_review_rules_keep_real_questions_and_still_drop_the_noise() {
+        let rules = QualityGateConfig::default().review_rules;
+        for question in [
+            "Invoice has not been approved - pay it?",
+            "Invoice 4411 has no approver - should I pay it?",
+            "The vendor has now replied, accept the quote?",
+            "Order has nothing attached",
+        ] {
+            assert!(
+                QualityGateConfig::check_rules(&rules, question).is_none(),
+                "{question:?} must reach the review queue"
+            );
+        }
+        assert_eq!(
+            QualityGateConfig::check_rules(&rules, "Workspace has no resources")
+                .unwrap()
+                .0,
+            "Has no resources"
+        );
+        assert!(
+            QualityGateConfig::check_rules(&rules, "Notion integration has no access").is_some()
+        );
     }
 
     #[test]
