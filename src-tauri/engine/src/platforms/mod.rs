@@ -7,5 +7,3 @@
 //! cannot reach them, because the parent's own `mod` decl shadows it.
 
 pub mod github;
-pub mod n8n;
-pub mod zapier;

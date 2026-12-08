@@ -112,30 +112,8 @@ pub(super) fn shard(
         commands::tools::tools::get_tool_usage_by_persona,
         commands::tools::tools::get_tool_performance_summary,
         commands::tools::tools::invoke_tool_direct,
-        // Tools -- Automations
-        commands::tools::automations::list_automations,
-        commands::tools::automations::get_automation,
-        commands::tools::automations::create_automation,
-        commands::tools::automations::update_automation,
-        commands::tools::automations::automation_blast_radius,
-        commands::tools::automations::delete_automation,
-        commands::tools::automations::trigger_automation,
-        commands::tools::automations::test_automation_webhook,
-        commands::tools::automations::get_automation_runs,
-        // Tools -- Automation Design (AI)
-        commands::tools::automation_design::start_automation_design,
-        commands::tools::automation_design::cancel_automation_design,
-        // Tools -- n8n Platform
-        commands::tools::n8n_platform::n8n_list_workflows,
-        commands::tools::n8n_platform::n8n_activate_workflow,
-        commands::tools::n8n_platform::n8n_deactivate_workflow,
-        commands::tools::n8n_platform::n8n_create_workflow,
-        commands::tools::n8n_platform::n8n_trigger_webhook,
         // Tools -- GitHub Platform
         commands::tools::github_platform::github_list_repos,
-        commands::tools::github_platform::github_check_permissions,
-        // Tools -- Deploy Automation
-        commands::tools::deploy_automation::deploy_automation,
         // Tools -- Triggers
         commands::tools::triggers::list_all_triggers,
         commands::tools::triggers::list_triggers,
