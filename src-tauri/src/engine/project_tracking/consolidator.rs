@@ -370,8 +370,10 @@ fn build_prompt(
     if n_notes > 0 {
         // UNTRUSTED. Note `title` / `summary` arrive verbatim from
         // `POST /project-tracking/cli-event` and land in a prompt piped to a
-        // CLI spawned with `--dangerously-skip-permissions` and no tool
-        // allowlist. Before this block existed they were interpolated raw:
+        // CLI. That CLI runs tool-less (`consolidator_argv`: `--tools ""`,
+        // no MCP, one turn, no permission bypass), so an injected instruction
+        // cannot act on the machine; these defences protect the OUTPUT.
+        // Before this block existed they were interpolated raw:
         // a caller could close the section, open their own "## Output"
         // heading and redirect the whole turn. Three defences, in order:
         // announce the block as data, flatten each value to a single capped
@@ -499,8 +501,7 @@ async fn run_cli_oneshot(
 
     let collected = timeout(deadline, collect).await;
     if collected.is_err() {
-        // A hung CLI (spawned with --dangerously-skip-permissions) must not
-        // outlive the call. `base_cli_invocation` can resolve to a Windows
+        // A hung CLI must not outlive the call. `base_cli_invocation` can resolve to a Windows
         // `cmd` wrapper, so a bare `child.kill()` ends only the wrapper and
         // the real CLI survives: kill the whole tree FIRST, while the child is
         // still owned and its parent links intact, then reap it and stop the
@@ -548,13 +549,56 @@ async fn kill_tree_blocking(pid: u32) {
     }
 }
 
+/// The consolidator's argv after the platform's CLI invocation prefix.
+///
+/// The pulse turn is text in, JSON out over UNTRUSTED notes, so it gets no
+/// tool at all - the same confinement as `build_session::fix_pass`'s
+/// `fix_pass_argv`:
+///   - `--tools ""` removes every built-in tool (Bash/Edit/Write/Read/...).
+///   - `--strict-mcp-config` with no `--mcp-config`: no MCP server loads.
+///   - `--disable-slash-commands`: no skills.
+///   - `--max-turns 1`: one answer, no agent loop.
+///   - `--no-session-persistence`: nothing saved under the scratch cwd's
+///     project store.
+///   - NO `--dangerously-skip-permissions`: with no tools there is nothing to
+///     approve, and a tool that ever reappeared is refused in `-p` mode
+///     instead of run.
+///
+/// `stream-json` (which needs `--verbose` under `-p`) is kept: the reader
+/// below parses assistant deltas from it. `--tools` is variadic, so its empty
+/// value is followed by another flag, never by a bare word it could swallow.
+fn consolidator_argv(effort: &str, model: &str) -> Vec<String> {
+    [
+        "-p",
+        "-",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--tools",
+        "",
+        "--strict-mcp-config",
+        "--disable-slash-commands",
+        "--max-turns",
+        "1",
+        "--no-session-persistence",
+        "--exclude-dynamic-system-prompt-sections",
+        "--effort",
+        effort,
+        "--model",
+        model,
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect()
+}
+
 async fn call_sonnet_oneshot(prompt: &str) -> Result<PulseEnvelope, AppError> {
     // Run in an EMPTY scratch directory, not `$HOME`.
     //
     // This turn is a pure text-to-JSON transform — it reads no files. Its cwd
     // was the user's home directory, which is where a `CLAUDE.md` and a
-    // `.claude/settings.json` (hooks!) get picked up from, and the turn runs
-    // with `--dangerously-skip-permissions`. An empty directory removes that
+    // `.claude/settings.json` (hooks!) get picked up from; hooks run even
+    // in a tool-less turn. An empty directory removes that
     // pickup without removing anything the turn uses.
     //
     // Behaviour note, since this is a real change and not only hardening: a
@@ -589,19 +633,7 @@ async fn call_sonnet_oneshot(prompt: &str) -> Result<PulseEnvelope, AppError> {
     };
     let route = CONSOLIDATOR_CLASS.route();
     let (cmd_program, mut argv) = base_cli_invocation();
-    argv.extend([
-        "-p".into(),
-        "-".into(),
-        "--output-format".into(),
-        "stream-json".into(),
-        "--verbose".into(),
-        "--dangerously-skip-permissions".into(),
-        "--exclude-dynamic-system-prompt-sections".into(),
-        "--effort".into(),
-        route.effort.into(),
-        "--model".into(),
-        route.model.into(),
-    ]);
+    argv.extend(consolidator_argv(route.effort, route.model));
 
     let assistant_text =
         run_cli_oneshot(&cmd_program, &argv, &cwd, prompt, CONSOLIDATOR_TIMEOUT).await?;
@@ -741,6 +773,35 @@ ping -n 30 127.0.0.1 >nul
         );
     }
 
+    fn flag_value<'a>(argv: &'a [String], flag: &str) -> Option<&'a str> {
+        let i = argv.iter().position(|a| a == flag)?;
+        argv.get(i + 1).map(String::as_str)
+    }
+
+    /// The pulse turn reads untrusted notes: it must run with no tool, no
+    /// MCP server, one turn, and never with the permission bypass.
+    #[test]
+    fn consolidator_argv_is_tool_less_and_never_bypasses_permissions() {
+        let argv = consolidator_argv("low", "sonnet");
+        assert_eq!(flag_value(&argv, "--tools"), Some(""), "{argv:?}");
+        // `--tools` is variadic: the token after its empty value must be a flag.
+        let tools_at = argv.iter().position(|a| a == "--tools").unwrap_or(0);
+        assert!(argv[tools_at + 2].starts_with("--"), "{argv:?}");
+        assert!(argv.iter().any(|a| a == "--strict-mcp-config"));
+        assert!(argv.iter().any(|a| a == "--disable-slash-commands"));
+        assert_eq!(flag_value(&argv, "--max-turns"), Some("1"));
+        assert!(
+            !argv.iter().any(|a| a.contains("dangerously")),
+            "no permission bypass: {argv:?}"
+        );
+        assert!(!argv.iter().any(|a| a == "--mcp-config"));
+        // The reader parses stream-json; `-p` requires `--verbose` for it.
+        assert_eq!(flag_value(&argv, "--output-format"), Some("stream-json"));
+        assert!(argv.iter().any(|a| a == "--verbose"));
+        assert_eq!(flag_value(&argv, "--model"), Some("sonnet"));
+        assert_eq!(flag_value(&argv, "--effort"), Some("low"));
+    }
+
     fn note(title: &str, summary: &str) -> EventPayload {
         EventPayload::Note {
             path: "/repo".into(),
@@ -761,9 +822,9 @@ ping -n 30 127.0.0.1 >nul
 
     /// Vuln 5, expressed as a test. A caller of
     /// `POST /project-tracking/cli-event` controls `title` and `summary`
-    /// verbatim, and the prompt they land in is piped to a CLI running with
-    /// `--dangerously-skip-permissions`. The payload must not be able to
-    /// start a line of its own inside the prompt.
+    /// verbatim, and the prompt they land in is piped to the consolidator
+    /// CLI. The payload must not be able to start a line of its own inside
+    /// the prompt.
     #[test]
     fn caller_text_cannot_open_its_own_prompt_section() {
         let injected = note(
