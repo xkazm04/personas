@@ -21,7 +21,7 @@ import type { SetupSessionSnapshot } from '@/lib/bindings/SetupSessionSnapshot';
 import { silentCatch } from '@/lib/silentCatch';
 import { useSystemStore } from '@/stores/systemStore';
 
-import { TRAINING_TOPIC_WINDOW } from '../sub_training/useTrainingSession';
+import { TRAINING_TOPIC_WINDOW } from '../sub_training/topicPresets';
 import type { TwinBlueprintModel } from './blueprintContract';
 import {
   buildBlueprintModel,
