@@ -114,6 +114,9 @@ pub(super) async fn run_post_draft(
 
     let mut attempts: u32 = 0;
     let mut next_agent_ir: Option<crate::db::models::AgentIr> = None;
+    // The failing tool set of the previous failed round, so a fix that did
+    // not move it ends the loop instead of buying another test pass.
+    let mut last_failing: Option<FailingSet> = None;
 
     loop {
         if is_cancelled(&cancel_flag, &oneshot_cancel_flag, &session_id) {
@@ -168,7 +171,7 @@ pub(super) async fn run_post_draft(
                 finalize_failed(&state, &app_handle, &session_id, &persona_id, Some(reason)).await;
                 return;
             }
-            Ok(TestPassOutcome::Failed { summary }) => {
+            Ok(TestPassOutcome::Failed { summary, failing }) => {
                 if is_cancelled(&cancel_flag, &oneshot_cancel_flag, &session_id) {
                     return;
                 }
@@ -179,6 +182,33 @@ pub(super) async fn run_post_draft(
                     "OneShot: test pass failed (tool tests reported failures)"
                 );
                 let failure_label = short_failure_label(&summary);
+
+                // The previous round's fix left the same tools failing: another
+                // fix pass + test pass would spend a model call to arrive here
+                // again. Stop now with a reason the user can act on.
+                if fix_made_no_progress(
+                    None,
+                    None,
+                    last_failing.as_ref().map(|f| f.tools.as_slice()),
+                    Some(failing.tools.as_slice()),
+                ) {
+                    tracing::warn!(
+                        session_id = %session_id,
+                        attempts,
+                        failing = ?failing.tools,
+                        "OneShot: fix pass left the same tools failing — finalizing without another retry"
+                    );
+                    let reason = no_progress_reason(&failing);
+                    emit_progress(
+                        &app_handle,
+                        &session_id,
+                        "Auto-fix stopped",
+                        Some(reason.clone()),
+                    );
+                    finalize_failed(&state, &app_handle, &session_id, &persona_id, Some(reason))
+                        .await;
+                    return;
+                }
 
                 if attempts >= MAX_TEST_RETRIES {
                     tracing::warn!(
@@ -212,11 +242,41 @@ pub(super) async fn run_post_draft(
                     )),
                 );
 
+                // The IR the fixer is about to read (it loads the session row
+                // itself), canonicalised through `AgentIr` so a re-ordered or
+                // re-defaulted echo still compares equal.
+                let sent_ir = persisted_ir_value(&state, &session_id);
+
                 match super::fix_pass::run_fix_pass(&state, &session_id, &summary, attempts).await {
                     Ok(corrected_ir) => {
                         if is_cancelled(&cancel_flag, &oneshot_cancel_flag, &session_id) {
                             return;
                         }
+                        let new_ir = serde_json::to_value(&corrected_ir).ok();
+                        if fix_made_no_progress(sent_ir.as_ref(), new_ir.as_ref(), None, None) {
+                            tracing::warn!(
+                                session_id = %session_id,
+                                attempts,
+                                "OneShot: fix pass returned the IR unchanged — finalizing without a retest"
+                            );
+                            let reason = no_progress_reason(&failing);
+                            emit_progress(
+                                &app_handle,
+                                &session_id,
+                                "Auto-fix stopped",
+                                Some(reason.clone()),
+                            );
+                            finalize_failed(
+                                &state,
+                                &app_handle,
+                                &session_id,
+                                &persona_id,
+                                Some(reason),
+                            )
+                            .await;
+                            return;
+                        }
+                        last_failing = Some(failing);
                         next_agent_ir = Some(corrected_ir);
                         // Push phase back to Testing for the next loop
                         // iteration so the UI's read-only progress reflects
@@ -239,14 +299,24 @@ pub(super) async fn run_post_draft(
                         // or LLM declined to emit IR). Treat as terminal —
                         // burning retries on a fix pass that can't even
                         // produce a candidate is wasteful.
+                        //
+                        // When every failure is an authorization one, the fix
+                        // prompt's rule 4 told the model to hand the IR back
+                        // unchanged, and `fix_pass` rejects an echoed IR as
+                        // "no valid agent_ir". That is the credential case the
+                        // prompt promised to surface, so say so instead of
+                        // relaying the parse error.
+                        let reason = if failing.auth_only {
+                            no_progress_reason(&failing)
+                        } else {
+                            format!("Test failures couldn't be auto-corrected: {fix_err}")
+                        };
                         finalize_failed(
                             &state,
                             &app_handle,
                             &session_id,
                             &persona_id,
-                            Some(format!(
-                                "Test failures couldn't be auto-corrected: {fix_err}"
-                            )),
+                            Some(reason),
                         )
                         .await;
                         return;
@@ -358,6 +428,7 @@ enum TestPassOutcome {
     Passed,
     Failed {
         summary: String,
+        failing: FailingSet,
     },
     /// Promotion is refused and the fix-pass loop is skipped. `reason` is a
     /// single user-facing line (it becomes `error_message`, the OS
@@ -654,9 +725,136 @@ async fn run_test_pass(
         PromoteGate::Pass => Ok(TestPassOutcome::Passed),
         PromoteGate::Failed => Ok(TestPassOutcome::Failed {
             summary: build_failure_summary(&report),
+            failing: failing_set(&report),
         }),
         PromoteGate::Held { reason } => Ok(TestPassOutcome::Held { reason }),
     }
+}
+
+/// The tools a failed round left failing, as the loop compares them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct FailingSet {
+    /// Sorted, de-duplicated tool names (connector when a result has none).
+    tools: Vec<String>,
+    /// Sorted, de-duplicated connectors of those failures.
+    connectors: Vec<String>,
+    /// Every failure is an authorization one (HTTP 401/403 or
+    /// `credential_missing`) — the case a rewrite of the IR cannot fix.
+    auth_only: bool,
+}
+
+/// Read the failing set off a tool-test report. Counts as failing exactly
+/// what [`evaluate_promote_gate`] counts: anything not passed, skipped or
+/// unverified.
+fn failing_set(report: &serde_json::Value) -> FailingSet {
+    let mut tools: Vec<String> = Vec::new();
+    let mut connectors: Vec<String> = Vec::new();
+    let mut any = false;
+    let mut auth_only = true;
+    for r in report
+        .get("results")
+        .and_then(|v| v.as_array())
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+    {
+        let status = r.get("status").and_then(|v| v.as_str()).unwrap_or("");
+        if matches!(
+            status,
+            "passed" | "skipped" | super::tool_tests::STATUS_UNVERIFIED
+        ) {
+            continue;
+        }
+        any = true;
+        let connector = r
+            .get("connector")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty());
+        let name = r
+            .get("tool_name")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .or(connector)
+            .unwrap_or("?");
+        tools.push(name.to_string());
+        if let Some(c) = connector {
+            connectors.push(c.to_string());
+        }
+        let http = r.get("http_status").and_then(|v| v.as_u64());
+        if !(status == "credential_missing" || matches!(http, Some(401 | 403))) {
+            auth_only = false;
+        }
+    }
+    tools.sort();
+    tools.dedup();
+    connectors.sort();
+    connectors.dedup();
+    FailingSet {
+        tools,
+        connectors,
+        auth_only: any && auth_only,
+    }
+}
+
+/// True when a fix pass made no progress, judged on whichever evidence the
+/// caller has: the IR before and after the fix (canonical JSON values, so key
+/// order and re-defaulted fields do not count as a change), and/or the failing
+/// tool sets of two consecutive failed rounds. Each pair is compared only when
+/// both sides are present.
+fn fix_made_no_progress(
+    prev_ir: Option<&serde_json::Value>,
+    new_ir: Option<&serde_json::Value>,
+    prev_failing: Option<&[String]>,
+    new_failing: Option<&[String]>,
+) -> bool {
+    let ir_unchanged = matches!((prev_ir, new_ir), (Some(a), Some(b)) if a == b);
+    let same_failures = matches!(
+        (prev_failing, new_failing),
+        (Some(a), Some(b)) if !a.is_empty() && a == b
+    );
+    ir_unchanged || same_failures
+}
+
+/// The persisted agent_ir as a canonical JSON value (parsed through
+/// `AgentIr`), or `None` when the row or its IR cannot be read.
+fn persisted_ir_value(state: &Arc<AppState>, session_id: &str) -> Option<serde_json::Value> {
+    let raw = build_session_repo::get_by_id(&state.db, session_id)
+        .ok()
+        .flatten()?
+        .agent_ir?;
+    let ir: crate::db::models::AgentIr = serde_json::from_str(&raw).ok()?;
+    serde_json::to_value(&ir).ok()
+}
+
+/// The one-line terminal reason when auto-fix could not change the outcome.
+/// Names the failing tools (bounded) and, for authorization failures, says
+/// the next step is a credential, not another rebuild of the same IR.
+fn no_progress_reason(failing: &FailingSet) -> String {
+    fn bounded(names: &[String]) -> String {
+        const MAX_NAMED: usize = 4;
+        let extra = names.len().saturating_sub(MAX_NAMED);
+        let shown = names[..names.len().min(MAX_NAMED)].join(", ");
+        if extra > 0 {
+            format!("{shown} and {extra} more")
+        } else {
+            shown
+        }
+    }
+    let tools = bounded(&failing.tools);
+    let reason = if failing.auth_only {
+        let subject = if failing.connectors.is_empty() {
+            tools.clone()
+        } else {
+            bounded(&failing.connectors)
+        };
+        format!(
+            "Auto-fix could not change the outcome: {tools} failed authorization (HTTP 401/403 or no credential). Connect or update the credential for {subject}, then build again."
+        )
+    } else {
+        format!(
+            "Auto-fix could not change the outcome: {tools} still failed the same way after a correction, so the build stopped instead of retrying."
+        )
+    };
+    short_failure_label(&reason)
 }
 
 /// Render the test-report into a model-readable failure breakdown.
@@ -1292,6 +1490,94 @@ mod tests {
             evaluate_promote_gate(&other.into_report()),
             PromoteGate::Held { .. }
         ));
+    }
+
+    // ── The fix loop stops on a repeat (fix-loop-stops-on-repeat) ────────
+
+    fn names(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn no_progress_when_the_canonical_ir_is_unchanged() {
+        let a = json!({ "name": "X", "tools": [{ "name": "t" }] });
+        let b = json!({ "tools": [{ "name": "t" }], "name": "X" });
+        assert!(fix_made_no_progress(Some(&a), Some(&b), None, None));
+        let c = json!({ "name": "X", "tools": [] });
+        assert!(!fix_made_no_progress(Some(&a), Some(&c), None, None));
+    }
+
+    #[test]
+    fn ir_canonicalisation_goes_through_agent_ir() {
+        // An echo that differs only in a field AgentIr defaults is no change.
+        let parsed: crate::db::models::AgentIr =
+            serde_json::from_value(json!({ "name": "X" })).unwrap();
+        let echoed: crate::db::models::AgentIr =
+            serde_json::from_value(json!({ "name": "X", "not_an_ir_field": 1 })).unwrap();
+        let a = serde_json::to_value(&parsed).unwrap();
+        let b = serde_json::to_value(&echoed).unwrap();
+        assert!(fix_made_no_progress(Some(&a), Some(&b), None, None));
+    }
+
+    #[test]
+    fn no_progress_when_the_failing_set_repeats() {
+        let prev = names(&["gmail_list", "slack_post"]);
+        let same = names(&["gmail_list", "slack_post"]);
+        assert!(fix_made_no_progress(None, None, Some(&prev), Some(&same)));
+    }
+
+    #[test]
+    fn a_fix_that_moves_the_failing_set_keeps_its_retries() {
+        let prev = names(&["gmail_list", "slack_post"]);
+        let fewer = names(&["slack_post"]);
+        let a = json!({ "name": "X", "v": 1 });
+        let b = json!({ "name": "X", "v": 2 });
+        assert!(!fix_made_no_progress(
+            Some(&a),
+            Some(&b),
+            Some(&prev),
+            Some(&fewer)
+        ));
+        // First failed round: nothing to compare with yet.
+        assert!(!fix_made_no_progress(None, None, None, Some(&prev)));
+    }
+
+    #[test]
+    fn failing_set_matches_the_gate_and_detects_auth_only() {
+        let report = json!({
+            "tools_failed": 2,
+            "tools_unverified": 1,
+            "results": [
+                { "tool_name": "slack_post", "connector": "slack", "status": "failed", "http_status": 401 },
+                { "tool_name": "gmail_list", "connector": "gmail", "status": "credential_missing" },
+                { "tool_name": "ok", "status": "passed" },
+                { "tool_name": "skip", "status": "skipped" },
+                { "tool_name": "maybe", "status": "unverified" },
+            ],
+        });
+        let f = failing_set(&report);
+        assert_eq!(f.tools, names(&["gmail_list", "slack_post"]));
+        assert_eq!(f.connectors, names(&["gmail", "slack"]));
+        assert!(f.auth_only);
+
+        let reason = no_progress_reason(&f);
+        assert!(reason.contains("gmail_list") && reason.contains("slack_post"));
+        assert!(reason.contains("credential"), "{reason}");
+        assert!(!reason.contains('\n') && reason.chars().count() <= 280);
+
+        let mixed = json!({
+            "results": [
+                { "tool_name": "a", "status": "failed", "http_status": 403 },
+                { "tool_name": "b", "status": "failed", "http_status": 500 },
+            ],
+        });
+        let m = failing_set(&mixed);
+        assert!(!m.auth_only);
+        let reason = no_progress_reason(&m);
+        assert!(
+            reason.contains("same way") && reason.contains("a, b"),
+            "{reason}"
+        );
     }
 
     // ── The hold must be loud ────────────────────────────────────────────
