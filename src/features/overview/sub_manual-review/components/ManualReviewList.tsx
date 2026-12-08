@@ -354,7 +354,7 @@ export default function ManualReviewList() {
       setDeleteAllCount(counts.total);
       setConfirmingDeleteAll(true);
     } catch (err) {
-      toastCatch('ManualReviewList:deleteAllCount', 'Failed to count reviews')(err);
+      toastCatch('ManualReviewList:deleteAllCount')(err);
     }
   }, []);
 
