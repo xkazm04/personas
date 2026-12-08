@@ -76,7 +76,7 @@ describe('command palette + sidebar copy is translated', () => {
         'palette_quick_edit_agent', 'palette_quick_edit_hint', 'palette_open_agent', 'palette_open_hint',
         'palette_health_check', 'palette_health_check_hint', 'palette_section_commands',
         'palette_section_agent_actions', 'palette_section_recent_agents', 'palette_section_agents',
-        'palette_section_credentials', 'palette_section_templates', 'palette_section_automations',
+        'palette_section_credentials', 'palette_section_templates',
         'palette_section_navigation', 'palette_agent_updated', 'palette_update_failed',
       ]) {
         expect(json.chrome[k], `${code}.chrome.${k}`).toBeTruthy();

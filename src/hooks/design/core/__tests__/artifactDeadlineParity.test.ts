@@ -25,11 +25,6 @@ const TASKS = [
     konst: 'NEGOTIATION_MESSAGES',
   },
   {
-    ts: 'src/hooks/design/core/useAutomationDesign.ts',
-    rs: 'src-tauri/src/commands/tools/automation_design.rs',
-    konst: 'AUTOMATION_DESIGN_MESSAGES',
-  },
-  {
     ts: 'src/hooks/design/template/useRecipeGenerator.ts',
     rs: 'src-tauri/src/commands/recipes/recipe_generation.rs',
     konst: 'RECIPE_GENERATION_MESSAGES',

@@ -26,7 +26,6 @@ import type { CloudSlice } from "./slices/system/cloudSlice";
 import type { GitLabSlice } from "./slices/system/gitlabSlice";
 import type { DatabaseSlice } from "./slices/vault/databaseSlice";
 import type { RecipeSlice } from "./slices/pipeline/recipeSlice";
-import type { AutomationSlice } from "./slices/vault/automationSlice";
 import type { OnboardingSlice } from "./slices/system/onboardingSlice";
 import type { CronAgentsSlice } from "./slices/overview/cronAgentsSlice";
 import type { MiniPlayerSlice } from "./slices/agents/miniPlayerSlice";
@@ -231,11 +230,10 @@ export type PipelineStore = CoreState &
   ChannelSlice &
   PersonaChannelSlice;
 
-/** Vault domain: credentials, databases, automations, rotation, catalog UI prefs */
+/** Vault domain: credentials, databases, rotation, catalog UI prefs */
 export type VaultStore = CoreState &
   CredentialSlice &
   DatabaseSlice &
-  AutomationSlice &
   RotationSlice &
   CatalogPrefsSlice;
 

@@ -16,7 +16,7 @@ import { useTier } from '@/hooks/utility/interaction/useTier';
 import {
   type PaletteItem, type ResultKind,
   fuzzyMatch, fuzzyScore, entryScore, trackRecent, getRecentAgentIds,
-  agentItem, credentialItem, templateItem, automationItem,
+  agentItem, credentialItem, templateItem,
   agentActionItems, type AgentActionCallbacks,
   reachablePaletteSections, healthCheckToastTone,
 } from '@/features/shared/chrome/commandPaletteUtils';
@@ -48,7 +48,6 @@ export default function CommandPalette() {
   const teams = usePipelineStore((s) => s.teams);
   const recipes = usePipelineStore((s) => s.recipes);
   const credentials = useVaultStore((s) => s.credentials);
-  const automations = useVaultStore((s) => s.automations);
   const setSidebarSection = useSystemStore((s) => s.setSidebarSection);
   const setHeaderOverlay = useSystemStore((s) => s.setHeaderOverlay);
   const tier = useTier();
@@ -190,9 +189,6 @@ export default function CommandPalette() {
     const templateItems = recipes.map(r =>
       templateItem(r, setSidebarSection, paletteIcons.flask),
     );
-    const autoItems = automations.map(a =>
-      automationItem(a, setSidebarSection, paletteIcons.flask),
-    );
     const navItems = paletteNavSections.map(nav => ({
       id: `nav:${nav.id}`, kind: 'navigation' as const, label: nav.label,
       icon: nav.icon, onSelect: nav.onSelect,
@@ -226,8 +222,8 @@ export default function CommandPalette() {
         health: paletteIcons.health, edit: paletteIcons.pencil,
       }, { t, tx }),
     ];
-    return { agentItems, credItems, templateItems, autoItems, navItems, commandItems };
-  }, [personas, groupMap, credentials, recipes, automations, selectPersona, setSidebarSection, setIsCreatingPersona, paletteIcons, agentActions, paletteNavSections, t, tx]);
+    return { agentItems, credItems, templateItems, navItems, commandItems };
+  }, [personas, groupMap, credentials, recipes, selectPersona, setSidebarSection, setIsCreatingPersona, paletteIcons, agentActions, paletteNavSections, t, tx]);
 
   // Settings entries (inline toggles + deep links). An empty query surfaces the
   // recommended set only when the palette was opened focused on settings; typing
@@ -245,7 +241,7 @@ export default function CommandPalette() {
 
   // Stage 2: filtered + scored (recomputed on deferred searchQuery)
   const items = useMemo((): PaletteItem[] => {
-    const { agentItems, credItems, templateItems, autoItems, navItems, commandItems } = stableItems;
+    const { agentItems, credItems, templateItems, navItems, commandItems } = stableItems;
     const results: PaletteItem[] = [];
     const recentAgentIds = getRecentAgentIds();
 
@@ -322,14 +318,6 @@ export default function CommandPalette() {
         .sort((a, b) => b.score - a.score)
         .slice(0, 10);
       for (const { item } of scoredTemplates) results.push(item);
-
-      // -- Automations --
-      const scoredAutomations = autoItems
-        .map((item, i) => { const a = automations[i]; return a ? { item, score: Math.max(fuzzyScore(searchQuery, a.name), fuzzyScore(searchQuery, a.platform) * 0.5) } : { item, score: 0 }; })
-        .filter(s => s.score > 0)
-        .sort((a, b) => b.score - a.score)
-        .slice(0, 10);
-      for (const { item } of scoredAutomations) results.push(item);
     }
 
     // -- Navigation --
@@ -344,7 +332,7 @@ export default function CommandPalette() {
     if (scope === 'all') results.push(...settingResults);
 
     return results;
-  }, [stableItems, searchQuery, isCommandMode, personas, groupMap, credentials, recipes, automations, scope, settingResults]);
+  }, [stableItems, searchQuery, isCommandMode, personas, groupMap, credentials, recipes, scope, settingResults]);
 
   const sections = useMemo(() => {
     const grouped: { kind: ResultKind; label: string; items: (PaletteItem & { globalIndex: number })[] }[] = [];
@@ -367,7 +355,6 @@ export default function CommandPalette() {
       addSection('agent', !searchQuery && recentAgentIds.length > 0 ? t.chrome.palette_section_recent_agents : t.chrome.palette_section_agents);
       addSection('credential', t.chrome.palette_section_credentials);
       addSection('template', t.chrome.palette_section_templates);
-      addSection('automation', t.chrome.palette_section_automations);
       addSection('navigation', t.chrome.palette_section_navigation);
       if (scope === 'all') addSection('setting', settingsLabel);
     }
