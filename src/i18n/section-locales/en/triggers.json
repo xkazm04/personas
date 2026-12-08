@@ -955,5 +955,6 @@
   "add_persona_ungrouped": "Ungrouped",
   "live_status_skipped": "Skipped",
   "webhooks_load_failed": "Couldn't load webhook triggers",
-  "webhooks_load_failed_desc": "The list could not be read, so an empty one here would be misleading. Your triggers are not gone - try again."
+  "webhooks_load_failed_desc": "The list could not be read, so an empty one here would be misleading. Your triggers are not gone - try again.",
+  "replay_unavailable_not_kept": "This request was not accepted, so its body was not kept. It cannot be replayed or copied."
 }

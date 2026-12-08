@@ -14002,6 +14002,7 @@ export type Translations = {
     live_status_skipped: string;
     webhooks_load_failed: string;
     webhooks_load_failed_desc: string;
+    replay_unavailable_not_kept: string;
   };
   remote_approval: {
     title: string;
