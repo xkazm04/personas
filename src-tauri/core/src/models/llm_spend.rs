@@ -55,6 +55,12 @@ pub struct LlmSpendTotals {
     pub cache_read_tokens: i64,
     #[ts(type = "number")]
     pub error_calls: i64,
+    /// Calls whose CLI envelope reported no `total_cost_usd` (stored NULL).
+    /// `cost_usd` above is the sum over PRICED calls only, so a non-zero count
+    /// here means the total is a floor, not the whole spend. Never estimated.
+    #[ts(type = "number")]
+    #[serde(default)]
+    pub unpriced_calls: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
