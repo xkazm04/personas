@@ -1864,9 +1864,13 @@ mod tests {
     }
 
     fn mark_failed(conn: &Connection, id: &str) {
+        let ledger = crate::db::models::CredentialLedger {
+            healthcheck_last_success: Some(false),
+            ..Default::default()
+        };
         conn.execute(
             "UPDATE persona_credentials SET metadata = ?1 WHERE id = ?2",
-            rusqlite::params![r#"{"healthcheck_last_success":false}"#, id],
+            rusqlite::params![serde_json::to_string(&ledger).unwrap(), id],
         )
         .unwrap();
     }
