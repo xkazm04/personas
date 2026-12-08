@@ -902,6 +902,7 @@ pub fn get_rotation_status(pool: &DbPool, credential_id: &str) -> Result<Rotatio
     let policy_type = active_policy.map(|p| p.policy_type.clone());
     let has_policy = !policies.is_empty();
     let policy_enabled = active_policy.is_some();
+    let auto_rotate_on_anomaly = active_policy.is_some_and(|p| p.auto_rotate_on_anomaly);
 
     let last_status = history.first().map(|h| h.status);
     let anomaly_detected = history.iter().any(|h| h.rotation_type == "anomaly");
@@ -940,6 +941,7 @@ pub fn get_rotation_status(pool: &DbPool, credential_id: &str) -> Result<Rotatio
         anomaly_score,
         anomaly_tolerance: tolerance,
         healthcheck_corrupted,
+        auto_rotate_on_anomaly,
     })
 }
 
@@ -993,6 +995,9 @@ pub struct RotationStatus {
     /// not be deserialized. The UI should show a corruption warning instead of
     /// a misleading zero-anomaly score.
     pub healthcheck_corrupted: bool,
+    /// Whether the active policy opted in to anomaly-driven automatic
+    /// rotation (`rotate_credential_on_anomaly`). Off unless a person set it.
+    pub auto_rotate_on_anomaly: bool,
 }
 
 // ---------------------------------------------------------------------------

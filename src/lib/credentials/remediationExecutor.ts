@@ -2,7 +2,9 @@
  * Remediation Action Executor
  *
  * Executes remediation actions dispatched by the remediation bus:
- *   - auto_rotate: calls rotateCredentialNow()
+ *   - auto_rotate: calls rotateCredentialOnAnomaly(), which rotates only when
+ *     the credential's rotation policy opted in (off by default) and records
+ *     the rotation as automatic; otherwise the paired notify action stands
  *   - auto_disable: disables the rotation policy via updateRotationPolicy()
  *   - notify_*: fires OS notification + credential alert in the alert system
  *   - backoff: logs only (backoff is handled at the engine/scheduler level)
@@ -10,12 +12,13 @@
  * Each action is idempotent and updates the bus event outcome on completion.
  */
 
-import { rotateCredentialNow, listRotationPolicies, updateRotationPolicy } from '@/api/vault/rotation';
+import { rotateCredentialOnAnomaly, listRotationPolicies, updateRotationPolicy } from '@/api/vault/rotation';
 import { sendOsNotification } from '@/lib/utils/platform/osNotification';
 import { remediationBus, type RemediationEvent, type RemediationAction } from './remediationBus';
 import { extractMessage } from '@/lib/silentCatch';
 import { getActiveTranslations, interpolate as tx, preloadSectionsAsync } from '@/i18n/useTranslation';
 import { useI18nStore } from '@/stores/i18nStore';
+import { useVaultStore } from '@/stores/vaultStore';
 
 /**
  * The notification copy, after its section has landed. `vault` is lazy since
@@ -35,14 +38,28 @@ function reasonOf(err: unknown, fallback: string): string {
   return extractMessage(err) || fallback;
 }
 
+/** The backend's consent gate refusal (typed `kind`, never message text). */
+function isNotOptedIn(err: unknown): boolean {
+  return typeof err === 'object' && err !== null && (err as { kind?: unknown }).kind === 'forbidden';
+}
+
 // -- Action Handlers -------------------------------------------------
 
 async function executeAutoRotate(event: RemediationEvent): Promise<void> {
   try {
-    const detail = await rotateCredentialNow(event.credentialId);
+    const detail = await rotateCredentialOnAnomaly(event.credentialId, event.reason);
     remediationBus.updateOutcome(event.id, 'success', detail);
+    // The store's rotation status was stale after an automatic rotation: the
+    // executor calls the API module, not the store action that refreshes it.
+    await useVaultStore.getState().fetchRotationStatus(event.credentialId);
   } catch (err) {
     const message = reasonOf(err, 'Rotation failed');
+    if (isNotOptedIn(err)) {
+      // The policy has not opted in to anomaly rotation: nothing was rotated.
+      // The notify action dispatched beside this one is what tells the person.
+      remediationBus.updateOutcome(event.id, 'skipped', message);
+      return;
+    }
     remediationBus.updateOutcome(event.id, 'failed', message);
     // Rotation failure triggers a notification
     const rn = await remediationCopy();

@@ -25,6 +25,7 @@ fn row_to_policy(row: &Row) -> rusqlite::Result<CredentialRotationPolicy> {
         next_rotation_at: row.get("next_rotation_at")?,
         created_at: row.get("created_at")?,
         updated_at: row.get("updated_at")?,
+        auto_rotate_on_anomaly: row.get::<_, i32>("auto_rotate_on_anomaly")? != 0,
     })
 }
 
@@ -176,6 +177,10 @@ pub fn update_policy(
             let interval = input
                 .rotation_interval_days
                 .unwrap_or(existing.rotation_interval_days);
+            let auto_rotate_on_anomaly = input
+                .auto_rotate_on_anomaly
+                .unwrap_or(existing.auto_rotate_on_anomaly)
+                as i32;
 
             // Recompute next_rotation_at from last_rotated_at or now
             let base = existing
@@ -205,9 +210,10 @@ pub fn update_policy(
             }
             tx.execute(
                 "UPDATE credential_rotation_policies
-             SET enabled = ?1, rotation_interval_days = ?2, next_rotation_at = ?3, updated_at = ?4
-             WHERE id = ?5",
-                params![enabled, interval, next_str, now, id],
+             SET enabled = ?1, rotation_interval_days = ?2, next_rotation_at = ?3, updated_at = ?4,
+                 auto_rotate_on_anomaly = ?5
+             WHERE id = ?6",
+                params![enabled, interval, next_str, now, auto_rotate_on_anomaly, id],
             )?;
             tx.commit().map_err(AppError::Database)?;
 
@@ -420,4 +426,75 @@ pub fn record_rotation(
             .map_err(AppError::Database)
         }
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pool_with_credential() -> DbPool {
+        let pool = crate::init_test_db().unwrap();
+        pool.get()
+            .unwrap()
+            .execute(
+                "INSERT INTO persona_credentials
+                 (id, name, service_type, encrypted_data, iv, created_at, updated_at)
+                 VALUES ('cred-1', 'Stripe', 'stripe', '', '', datetime('now'), datetime('now'))",
+                [],
+            )
+            .unwrap();
+        pool
+    }
+
+    fn create(pool: &DbPool) -> CredentialRotationPolicy {
+        create_policy(
+            pool,
+            CreateRotationPolicyInput {
+                credential_id: "cred-1".into(),
+                rotation_interval_days: Some(90),
+                policy_type: None,
+                enabled: Some(true),
+            },
+        )
+        .unwrap()
+    }
+
+    /// F7: anomaly-driven rotation is opt-in. A new (or migrated) policy
+    /// reads as off.
+    #[test]
+    fn a_policy_starts_not_opted_in_to_anomaly_rotation() {
+        let pool = pool_with_credential();
+        assert!(!create(&pool).auto_rotate_on_anomaly);
+    }
+
+    #[test]
+    fn update_sets_and_keeps_the_anomaly_opt_in() {
+        let pool = pool_with_credential();
+        let p = create(&pool);
+        let on = update_policy(
+            &pool,
+            &p.id,
+            UpdateRotationPolicyInput {
+                enabled: None,
+                rotation_interval_days: None,
+                auto_rotate_on_anomaly: Some(true),
+            },
+        )
+        .unwrap();
+        assert!(on.auto_rotate_on_anomaly);
+
+        // An update that does not mention it (the period editor) keeps it.
+        let kept = update_policy(
+            &pool,
+            &p.id,
+            UpdateRotationPolicyInput {
+                enabled: None,
+                rotation_interval_days: Some(30),
+                auto_rotate_on_anomaly: None,
+            },
+        )
+        .unwrap();
+        assert!(kept.auto_rotate_on_anomaly);
+        assert_eq!(kept.rotation_interval_days, 30);
+    }
 }

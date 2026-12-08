@@ -100,6 +100,7 @@ mod e70_team_assignment_paused;
 mod e71_knowledge_annotation_types;
 mod e72_scan_finding_contract;
 mod e73_host_utilization;
+mod e74_rotation_anomaly_opt_in;
 
 mod c01_plugin_tables;
 mod c02_dev_goals_and_kpis;
@@ -196,6 +197,7 @@ pub(super) fn run_incremental(conn: &Connection) -> Result<(), AppError> {
     e71_knowledge_annotation_types::run(conn)?;
     e72_scan_finding_contract::run(conn)?;
     e73_host_utilization::run(conn)?;
+    e74_rotation_anomaly_opt_in::run(conn)?;
 
     Ok(())
 }
