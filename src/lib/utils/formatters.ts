@@ -459,14 +459,23 @@ export const ALL_MEMORY_CATEGORIES = Object.keys(
 export { EVENT_TYPE_COLORS, EVENT_STATUS_COLORS, EVENT_TYPE_FALLBACK, EVENT_STATUS_FALLBACK, getEventTypeColor, getEventStatusColor, getEventColor } from '@/lib/design/eventTokens';
 export type { EventTypeColor, EventStatusColor, EventColorResult } from '@/lib/design/eventTokens';
 
-/** Format seconds into a human-readable interval like "1 hour" or "2 hours 30 minutes" */
+/**
+ * Format seconds into a human-readable interval like "1 hour", "2 hours 30 minutes"
+ * or "1 minute 30 seconds". Every non-zero part is rendered: the trigger form prints a
+ * runs-per-day figure from the exact number, so a label that dropped the seconds
+ * (90 read "1 minute") disagreed with the count beside it. Fractions are floored and a
+ * non-finite or negative input renders "-" rather than "NaN seconds".
+ */
 export function formatInterval(seconds: number): string {
-  if (seconds < 60) return `${seconds} second${seconds !== 1 ? 's' : ''}`;
-  const hours = Math.floor(seconds / 3600);
-  const minutes = Math.floor((seconds % 3600) / 60);
+  if (!Number.isFinite(seconds) || seconds < 0) return '-';
+  const total = Math.floor(seconds);
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
   const parts: string[] = [];
   if (hours > 0) parts.push(`${hours} hour${hours !== 1 ? 's' : ''}`);
   if (minutes > 0) parts.push(`${minutes} minute${minutes !== 1 ? 's' : ''}`);
+  if (secs > 0 || parts.length === 0) parts.push(`${secs} second${secs !== 1 ? 's' : ''}`);
   return parts.join(' ');
 }
 
