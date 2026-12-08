@@ -34,6 +34,9 @@ export function useFeedbackReply(reportId: string): FeedbackReplyView {
   const live = useAgentStore((s) => latestSlot(s.backgroundChats, reportId));
   const [stored, setStored] = useState<{ reportId: string; linked: boolean; reply: string | null } | null>(null);
   const liveStatus = live?.status;
+  // A chat row landed somewhere (`chat-changed`): the reply row is written by
+  // the Rust completion hook after the run's terminal status, so re-read.
+  const rowsVersion = useAgentStore((s) => s.chatRowsVersion);
 
   useEffect(() => {
     const link = feedbackSessionFor(reportId);
@@ -49,8 +52,8 @@ export function useFeedbackReply(reportId: string): FeedbackReplyView {
         if (!cancelled) setStored({ reportId, linked: true, reply: null });
       });
     return () => { cancelled = true; };
-    // Re-read when the live turn changes state: its reply row lands on completion.
-  }, [reportId, liveStatus]);
+    // Re-read when the live turn changes state or a chat row lands.
+  }, [reportId, liveStatus, rowsVersion]);
 
   const persisted = stored && stored.reportId === reportId ? stored : null;
 

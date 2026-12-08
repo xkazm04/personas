@@ -230,6 +230,14 @@ describe('background feedback chat on the one Rust turn', () => {
     );
   });
 
+  it('a chat-changed push bumps the row version the report re-reads on', async () => {
+    const h = harness();
+    expect(h.get().chatRowsVersion).toBe(0);
+    await h.get().refreshActiveChat();
+    await h.get().refreshActiveChat();
+    expect(h.get().chatRowsVersion).toBe(2);
+  });
+
   it('a refused turn marks the slot failed', async () => {
     startChatTurn.mockRejectedValue(new Error("Project 'X' is turned off"));
     const h = harness();

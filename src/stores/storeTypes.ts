@@ -49,7 +49,6 @@ import type { ObsidianBrainSlice } from "./slices/system/obsidianBrainSlice";
 import type { TwinSlice } from "./slices/system/twinSlice";
 import type { AthenaSlice } from "./slices/system/athenaSlice";
 import type { RadioSlice } from "./slices/system/radioSlice";
-import type { ChatSlice } from "./slices/agents/chatSlice";
 import type { BackgroundChatSlice } from "./slices/agents/backgroundChatSlice";
 import type { MatrixBuildSlice } from "./slices/agents/matrixBuildSlice";
 import type { RotationSlice } from "./slices/vault/rotationSlice";
@@ -197,7 +196,7 @@ export const createCoreState = (): CoreState => ({
 
 // -- Domain store types --------------------------------------------------
 
-/** Agents domain: personas, tools, executions, tests, lab, mini-player, health, budget, chat */
+/** Agents domain: personas, tools, executions, tests, lab, mini-player, health, budget, feedback chat */
 export type AgentStore = CoreState &
   PersonaSlice &
   ToolSlice &
@@ -207,7 +206,6 @@ export type AgentStore = CoreState &
   MiniPlayerSlice &
   HealthCheckSlice &
   BudgetEnforcementSlice &
-  ChatSlice &
   BackgroundChatSlice &
   MatrixBuildSlice;
 
