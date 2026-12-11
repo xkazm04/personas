@@ -39,10 +39,14 @@ export const EMPTY_ATTENTION_COUNTS: AttentionCounts = {
  * `blocked` is expanded out of the box because something is genuinely
  * waiting on the user — a spawned CLI session is parked until its MCP
  * request is answered, and a pending decision is Athena holding for a
- * call. Everything else starts collapsed (the whole point of the
- * redesign) and whatever the user toggles is remembered from then on.
+ * call. `nudges` is expanded too: it is the group Athena's own goal and
+ * digest nudges land in, and measured on the operator's data a delivered
+ * nudge that has no card is a nudge nobody sees (98 delivered, 0 engaged,
+ * 0 dismissed). Errors, warnings, assignments and activity start collapsed
+ * (the whole point of the redesign), and whatever the user toggles is
+ * remembered from then on — a persisted choice always wins over this default.
  */
-export const DEFAULT_EXPANDED_KINDS: AttentionKind[] = ['blocked'];
+export const DEFAULT_EXPANDED_KINDS: AttentionKind[] = ['blocked', 'nudges'];
 
 export function isAttentionKind(value: string): value is AttentionKind {
   return (ATTENTION_KINDS as readonly string[]).includes(value);

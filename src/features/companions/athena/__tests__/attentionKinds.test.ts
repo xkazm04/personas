@@ -38,8 +38,11 @@ describe('isCountableNudge', () => {
 });
 
 describe('attention taxonomy', () => {
-  it('only blocked is expanded out of the box', () => {
-    expect(DEFAULT_EXPANDED_KINDS).toEqual(['blocked']);
+  it('blocked and the nudges group are expanded out of the box', () => {
+    expect(DEFAULT_EXPANDED_KINDS).toEqual(['blocked', 'nudges']);
+    // dev_goal_* nudges (Athena's own) must map into the expanded group.
+    expect(nudgeSeverity('dev_goal_stalled')).toBe('nudges');
+    expect(DEFAULT_EXPANDED_KINDS).toContain(nudgeSeverity('dev_goal_stalled'));
   });
 
   it('every kind has a zero entry so counts never read undefined', () => {
