@@ -144,3 +144,16 @@ test('CLI: an unknown command prints usage and exits non-zero', async () => {
   assert.notEqual(r.code, 0);
   assert.match(r.err, /usage/);
 });
+
+test('snapshotCache serves the last snapshot at once and refreshes behind it', async () => {
+  const { snapshotCache } = await import('../collector.mjs');
+  let n = 0;
+  const take = async () => { n += 1; await new Promise((r) => setTimeout(r, 30)); return { n }; };
+  const get = snapshotCache(take, -1);   // always stale
+  assert.deepEqual(await get(), { n: 1 });          // first request waits for the scan
+  const t0 = Date.now();
+  assert.deepEqual(await get(), { n: 1 });          // stale: served at once, refresh started
+  assert.ok(Date.now() - t0 < 25);
+  await new Promise((r) => setTimeout(r, 60));
+  assert.deepEqual(await get(), { n: 2 });
+});

@@ -73,12 +73,33 @@ export function validateAnswerBody(body) {
   return { item, choice, notes };
 }
 
+/**
+ * A full snapshot takes ~11 s on a 34-repo PC; the hub waits seconds, not that. Serve the last
+ * snapshot at once and refresh it behind the request when it is older than `maxAgeMs`; only the
+ * very first request waits for a scan. One refresh at a time. (Director, seam smoke 2026-12-11.)
+ * (take, maxAgeMs) => () => Promise<Snapshot>
+ */
+export function snapshotCache(take, maxAgeMs = 60_000) {
+  let last = null; let lastAt = 0; let inflight = null;
+  const refresh = () => {
+    inflight ??= Promise.resolve().then(take)
+      .then((s) => { last = s; lastAt = Date.now(); return s; })
+      .finally(() => { inflight = null; });
+    return inflight;
+  };
+  return async () => {
+    if (!last) return refresh();
+    if (Date.now() - lastAt > maxAgeMs) refresh().catch(() => {});
+    return last;
+  };
+}
+
 /** The handler set `serve` mounts; deps override the lazy WP2 imports in tests. */
 export function makeHandlers(config, deps = {}) {
   const dispatch = deps.runLocalDispatch ?? ((b) => import('./dispatch.mjs').then((m) => m.runLocalDispatch(b)));
   const answer = deps.answerLocal ?? ((item, b) => import('./answer.mjs').then((m) => m.answerLocal(item, b)));
   return {
-    snapshot: () => takeSnapshot(config, deps.snapshotDeps),
+    snapshot: snapshotCache(() => takeSnapshot(config, deps.snapshotDeps), deps.cacheMs),
     dispatch: (body) => dispatch(validateDispatchBody(body, config)),
     answer: (body) => { const b = validateAnswerBody(body); return answer(b.item, b); },
   };
@@ -96,8 +117,10 @@ async function serve() {
   }
   const logFile = path.join(PARTNER_HOME(), 'collector.log');
   fs.mkdirSync(PARTNER_HOME(), { recursive: true });
+  const handlers = makeHandlers(config);
+  handlers.snapshot().catch(() => {});   // warm the cache so the hub's first look is instant
   const srv = await startServer({
-    config, token, handlers: makeHandlers(config),
+    config, token, handlers,
     onRequest: ({ method, path: p, status, ms }) => fs.appendFileSync(logFile, `${nowIso()} ${method} ${p} ${status} ${ms}ms\n`),
   });
   process.stdout.write(`partner collector ${config.deviceId} listening on ${srv.address}:${srv.port}\n`);

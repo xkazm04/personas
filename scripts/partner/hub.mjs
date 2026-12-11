@@ -6,7 +6,7 @@ import { validateSnapshot, normPath } from './contract.mjs';
 const DAY_MS = 86_400_000;
 
 /** (peer, opts) => { ok: true, snapshot } | { ok: false, error }  // validates with validateSnapshot */
-export async function fetchPeer(peer, { fetchImpl = globalThis.fetch, timeoutMs = 4000 } = {}) {
+export async function fetchPeer(peer, { fetchImpl = globalThis.fetch, timeoutMs = 20000 } = {}) {   // a cold collector scans ~11 s; warm it answers at once
   const url = `${String(peer?.url ?? '').replace(/\/+$/, '')}/snapshot`;
   const ctrl = new AbortController();
   let timedOut = false;
