@@ -27,15 +27,44 @@ use crate::error::AppError;
 
 /// Resolve `~/.personas/companion-brain/`. Honors PERSONAS_HOME override
 /// for tests (same convention used elsewhere in the codebase).
+///
+/// **Under `cfg(test)` this refuses the real home.** Rust tests used to write
+/// their fixtures into the operator's own brain whenever a test forgot to point
+/// `PERSONAS_HOME` at a temp dir (and nothing cleaned up). A test build now gets
+/// an error instead, both when the variable is unset and when it is set to the
+/// real `~/.personas`.
 pub fn brain_root() -> Result<PathBuf, AppError> {
     let base = if let Ok(override_dir) = std::env::var("PERSONAS_HOME") {
         PathBuf::from(override_dir)
     } else {
-        dirs::home_dir()
+        let real = dirs::home_dir()
             .ok_or_else(|| AppError::Internal("could not resolve home directory".into()))?
-            .join(".personas")
+            .join(".personas");
+        #[cfg(test)]
+        return Err(AppError::Internal(format!(
+            "test build refuses the real brain home ({}): set PERSONAS_HOME to a temp dir (see brain::test_home::TestHome)",
+            real.display()
+        )));
+        #[cfg(not(test))]
+        real
     };
+    #[cfg(test)]
+    if is_real_home(&base) {
+        return Err(AppError::Internal(
+            "test build refuses PERSONAS_HOME pointing at the real home".into(),
+        ));
+    }
     Ok(base.join("companion-brain"))
+}
+
+/// Whether `base` is the operator's real `~/.personas` (test builds only).
+#[cfg(test)]
+fn is_real_home(base: &Path) -> bool {
+    let Some(real) = dirs::home_dir().map(|h| h.join(".personas")) else {
+        return false;
+    };
+    let norm = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    norm(base) == norm(&real)
 }
 
 /// Create the directory tree and seed constitution + identity if absent.
@@ -121,4 +150,38 @@ fn write_if_absent(path: &Path, contents: &str) -> Result<(), AppError> {
     fs::write(path, contents)?;
     tracing::info!(path = %path.display(), "Seeded companion-brain file");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::companion::brain::test_home::TestHome;
+
+    /// Fail-before: with PERSONAS_HOME unset `brain_root` resolved
+    /// `~/.personas/companion-brain`, and any test that forgot a `TestHome`
+    /// wrote into the operator's real brain.
+    #[test]
+    fn a_test_build_refuses_the_real_home() {
+        let _home = TestHome::new("disk_wall_unset");
+        std::env::remove_var("PERSONAS_HOME"); // TestHome's Drop restores it.
+        let err = brain_root().expect_err("must not resolve the real home");
+        assert!(
+            err.to_string().contains("refuses the real brain home"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_test_build_refuses_a_variable_pointing_at_the_real_home() {
+        let _home = TestHome::new("disk_wall_real");
+        let real = dirs::home_dir().unwrap().join(".personas");
+        std::env::set_var("PERSONAS_HOME", &real);
+        assert!(brain_root().is_err());
+    }
+
+    #[test]
+    fn a_temp_home_still_resolves() {
+        let home = TestHome::new("disk_wall_ok");
+        assert_eq!(brain_root().unwrap(), home.path().join("companion-brain"));
+    }
 }

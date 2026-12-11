@@ -27,6 +27,7 @@ use crate::companion::brain::goals;
 use crate::companion::brain::health;
 use crate::companion::brain::identity;
 use crate::companion::brain::procedural::{self, ProceduralScope};
+use crate::companion::brain::quarantine;
 use crate::companion::brain::reflection;
 use crate::companion::brain::rituals;
 use crate::companion::brain::semantic::{self, FactScope};
@@ -427,6 +428,27 @@ pub async fn companion_reconcile_episodes(
     handle
         .await
         .map_err(|e| AppError::Internal(format!("reconcile task join: {e}")))?
+}
+
+/// Move test-fixture residue out of the brain folder (never deletes).
+///
+/// `dry_run = true` only reports what would move: paths, the index rows that
+/// point at them, the reason each matched, counts per reason. `false` moves the
+/// files into `<brain>/_quarantine-<date>/` with a manifest and removes their
+/// index and search rows in one transaction. The matchers are exact fixture
+/// strings from this repo's own tests; see `brain::quarantine`.
+#[tauri::command]
+pub async fn companion_quarantine_brain_residue(
+    state: State<'_, Arc<AppState>>,
+    dry_run: bool,
+) -> Result<quarantine::QuarantineReport, AppError> {
+    ipc_auth::require_auth_sync(&state)?;
+    let pool = state.user_db.clone();
+    let handle =
+        tauri::async_runtime::spawn_blocking(move || quarantine::quarantine(&pool, dry_run));
+    handle
+        .await
+        .map_err(|e| AppError::Internal(format!("quarantine task join: {e}")))?
 }
 
 #[tauri::command]

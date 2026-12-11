@@ -265,6 +265,25 @@ const PURGE_CHUNK: usize = 500;
 /// opposite of "delete means delete". The vec0 table is created lazily, so its
 /// delete is best-effort and is allowed to fail without aborting the rest.
 pub(crate) fn purge_nodes(conn: &rusqlite::Connection, ids: &[String]) -> Result<usize, AppError> {
+    purge_nodes_inner(conn, ids, false)
+}
+
+/// [`purge_nodes`] plus the per-kind side tables (`companion_fact`,
+/// `companion_procedural`, `companion_backlog_item`, provenance and edges) that
+/// hang off a node id. Used by the quarantine, whose targets are facts and
+/// backlog items as well as episodes. Still one transaction.
+pub(crate) fn purge_nodes_and_side_rows(
+    conn: &rusqlite::Connection,
+    ids: &[String],
+) -> Result<usize, AppError> {
+    purge_nodes_inner(conn, ids, true)
+}
+
+fn purge_nodes_inner(
+    conn: &rusqlite::Connection,
+    ids: &[String],
+    side_tables: bool,
+) -> Result<usize, AppError> {
     let tx = conn.unchecked_transaction()?;
     let mut removed = 0;
     for chunk in ids.chunks(PURGE_CHUNK) {
@@ -280,6 +299,20 @@ pub(crate) fn purge_nodes(conn: &rusqlite::Connection, ids: &[String]) -> Result
             &format!("DELETE FROM companion_fts WHERE node_id IN ({marks})"),
             args.as_slice(),
         )?;
+        if side_tables {
+            // Best-effort: each table exists in the real schema, and a missing
+            // one must not roll back the primary purge.
+            for sql in [
+                "DELETE FROM companion_fact WHERE id IN",
+                "DELETE FROM companion_procedural WHERE id IN",
+                "DELETE FROM companion_backlog_item WHERE id IN",
+                "DELETE FROM companion_provenance WHERE fact_id IN",
+                "DELETE FROM companion_edge WHERE source_id IN",
+                "DELETE FROM companion_edge WHERE target_id IN",
+            ] {
+                let _ = tx.execute(&format!("{sql} ({marks})"), args.as_slice());
+            }
+        }
         removed += tx.execute(
             &format!("DELETE FROM companion_node WHERE id IN ({marks})"),
             args.as_slice(),
@@ -634,6 +667,15 @@ pub fn reconcile_orphaned_episodes(pool: &UserDbPool) -> Result<ReconcileReport,
         );
     }
     Ok(report)
+}
+
+/// `(role, body)` of an episode markdown file, or `None` when it has no
+/// frontmatter. The body has its single trailing newline removed.
+pub(crate) fn read_episode_role_and_body(full: &str) -> Option<(String, String)> {
+    parse_episode_frontmatter(full)?;
+    let (role, body) = parse_episode_body(full);
+    let body = body.strip_suffix('\n').map(str::to_string).unwrap_or(body);
+    Some((role, body))
 }
 
 /// The frontmatter fields the reconciler needs to reconstruct an index row.
