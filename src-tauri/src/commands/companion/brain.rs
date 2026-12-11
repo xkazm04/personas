@@ -657,11 +657,10 @@ fn delete_episode(state: &State<'_, Arc<AppState>>, id: &str) -> Result<(), AppE
         }
     }
 
-    let _ = conn.execute(
-        "DELETE FROM companion_embedding WHERE node_id = ?1",
-        params![id],
-    );
-    conn.execute("DELETE FROM companion_node WHERE id = ?1", params![id])?;
+    // Vector, keyword and node rows go together or not at all. The keyword row
+    // used to be skipped, leaving the deleted episode's full text searchable
+    // in the index.
+    episodic::purge_nodes(&conn, &[id.to_string()])?;
     Ok(())
 }
 
