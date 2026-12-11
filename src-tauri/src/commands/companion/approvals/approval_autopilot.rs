@@ -571,9 +571,10 @@ pub(crate) const BOLDNESS_BAR_ONLY_ACTIONS: &[&str] = &[
 /// True when `action` (a [`MULTI_TARGET_FLEET_ACTIONS`] kind) would write into
 /// at least one session the Athena grant does not cover. Targets are resolved
 /// exactly as the executor resolves them (`broadcast_target_ids` for a
-/// broadcast, the operation's active sessions for a redirect). A param shape
-/// the executor rejects resolves to no targets: it writes nothing, so the
-/// executor's own error is the better answer than a deferral. Pure over its
+/// broadcast, the operation's active sessions for a redirect). FAIL CLOSED: a
+/// broadcast whose targets cannot be resolved, or a redirect with no usable
+/// `op_id`, is withheld (deferred to the operator); only an op that genuinely
+/// has zero active sessions passes, since it writes nowhere. Pure over its
 /// inputs so the verdict is testable without a registry.
 pub(crate) fn multi_target_grant_withheld(
     action: &str,
@@ -582,14 +583,19 @@ pub(crate) fn multi_target_grant_withheld(
     op_sessions: &dyn Fn(&str) -> Vec<String>,
 ) -> bool {
     let targets: Vec<String> = match action {
-        "fleet_broadcast" => broadcast_target_ids(params, sessions).unwrap_or_default(),
-        "fleet_redirect_op" => params
+        "fleet_broadcast" => match broadcast_target_ids(params, sessions) {
+            Ok(t) => t,
+            Err(_) => return true,
+        },
+        "fleet_redirect_op" => match params
             .get("op_id")
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(op_sessions)
-            .unwrap_or_default(),
+        {
+            Some(op_id) => op_sessions(op_id),
+            None => return true,
+        },
         _ => Vec::new(),
     };
     targets
@@ -1396,19 +1402,37 @@ mod multi_target_grant_tests {
     }
 
     #[test]
-    fn a_param_shape_the_executor_rejects_writes_nothing_and_is_not_deferred() {
+    fn an_unresolvable_target_fails_closed_and_is_deferred() {
         let fleet = [session("u", FleetSessionState::Running, false)];
+        // Unknown target class: the executor would error, but the gate must not
+        // read "no targets" as "grant not withheld".
         let bad_target = serde_json::json!({"target":"everyone","text":"x"});
-        assert!(!multi_target_grant_withheld(
+        assert!(multi_target_grant_withheld(
             "fleet_broadcast",
             &bad_target,
             &fleet,
             &no_ops
         ));
+        // A redirect with a missing or blank op_id.
         let no_op = serde_json::json!({"new_intent":"x"});
-        assert!(!multi_target_grant_withheld(
+        let blank_op = serde_json::json!({"op_id":"  ","new_intent":"x"});
+        assert!(multi_target_grant_withheld(
             "fleet_redirect_op",
             &no_op,
+            &fleet,
+            &no_ops
+        ));
+        assert!(multi_target_grant_withheld(
+            "fleet_redirect_op",
+            &blank_op,
+            &fleet,
+            &no_ops
+        ));
+        // An op that genuinely has no active sessions writes nowhere: passes.
+        let real_op = serde_json::json!({"op_id":"op-1","new_intent":"x"});
+        assert!(!multi_target_grant_withheld(
+            "fleet_redirect_op",
+            &real_op,
             &fleet,
             &no_ops
         ));
