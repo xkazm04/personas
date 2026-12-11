@@ -343,6 +343,12 @@ fn enqueue_if_new(pool: &UserDbPool, nudge: &Nudge) -> Result<Option<ProactiveMe
     if existing.is_some() {
         return Ok(None);
     }
+    // Re-nudge rule (stated in `budget`): an expired-unengaged (kind, ref) is
+    // not restated within the cooling period, even though the sweep above has
+    // just retired its row.
+    if budget::renudge_blocked(&conn, &nudge.trigger_kind, nudge.trigger_ref.as_deref()) {
+        return Ok(None);
+    }
 
     let id = format!("nudge_{}", short_uuid());
     let now = Utc::now().to_rfc3339();
@@ -777,6 +783,49 @@ mod tests {
             .unwrap();
     }
 
+    /// The re-nudge rule: a goal nudge that expired unengaged is not restated
+    /// inside the cooling period, and is after it. An engage lifts it.
+    #[test]
+    fn expired_goal_nudge_is_not_recreated_inside_the_cooling_period() {
+        let put = |pool: &UserDbPool, id: &str, status: &str, ago: &str| {
+            pool.get()
+                .unwrap()
+                .execute(
+                    "INSERT INTO companion_proactive_message
+                     (id, trigger_kind, trigger_ref, message, status, created_at)
+                     VALUES (?1, 'dev_goal_stalled', 'g1', 'old', ?2, datetime('now', ?3))",
+                    params![id, status, ago],
+                )
+                .unwrap();
+        };
+        let n = nudge("dev_goal_stalled", "g1");
+
+        let pool = test_pool();
+        put(&pool, "e1", "expired", "-2 days");
+        assert!(
+            enqueue_if_new(&pool, &n).unwrap().is_none(),
+            "inside cooling"
+        );
+        assert!(enqueue_if_new(&pool, &nudge("dev_goal_stalled", "g2"))
+            .unwrap()
+            .is_some());
+
+        let pool = test_pool();
+        put(&pool, "e2", "expired", "-9 days");
+        assert!(
+            enqueue_if_new(&pool, &n).unwrap().is_some(),
+            "after cooling"
+        );
+
+        let pool = test_pool();
+        put(&pool, "a", "expired", "-3 days");
+        put(&pool, "b", "engaged", "-1 days");
+        assert!(
+            enqueue_if_new(&pool, &n).unwrap().is_some(),
+            "engage resets"
+        );
+    }
+
     /// AC1 — a queued row that loses its budget slot is neither deleted nor
     /// stranded: it stays `queued` and the NEXT release pass is still able to
     /// see it. The pre-fix code either rolled the insert back or left a row no
@@ -844,16 +893,18 @@ mod tests {
     #[test]
     fn stale_queued_row_expires_and_its_trigger_refires_immediately() {
         let pool = test_pool();
+        // Not a goal kind: goal nudges are held back by the re-nudge rule
+        // (see `expired_goal_nudge_is_not_recreated_...`), other kinds restate.
         seed(
             &pool,
             "old",
-            "dev_goal_stalled",
+            "incident_blocker",
             "datetime('now','-3 days')",
             "NULL",
         );
 
         // Same (trigger_kind, trigger_ref) as the stale row.
-        let fresh = enqueue_external(&pool, &nudge("dev_goal_stalled", "old"))
+        let fresh = enqueue_external(&pool, &nudge("incident_blocker", "old"))
             .unwrap()
             .expect("stale row must not dedupe-block the fresh nudge");
 

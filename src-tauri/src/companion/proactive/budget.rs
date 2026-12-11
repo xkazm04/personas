@@ -112,12 +112,122 @@ fn engagement_30d(conn: &rusqlite::Connection, kind: &str) -> (i64, i64, i64) {
     .unwrap_or((0, 0, 0))
 }
 
-/// The effective per-kind cap after engagement modulation. Scheduled check-ins
-/// (uncapped) and kinds without enough signal return their static cap.
+// ── Fade: a kind the operator keeps ignoring goes quiet ────────────────────
+//
+// THE one statement of the fade rule (and of its twin, the re-nudge rule).
+//
+// `adjustment` only ever lowers a cap by one and the clamp keeps it at 1, so a
+// kind nobody ever answers still delivered every day. Fade closes that: when
+// the last [`FADE_RECENT_OUTCOMES`] resolved outcomes of a kind (within the 30
+// day retention) were ALL "delivered and aged out untouched", its effective cap
+// is ZERO until [`FADE_COOLING_DAYS`] have passed since its latest delivery.
+// After that the cap is 1: one probe. The probe is a delivery, so it restarts
+// the cooling clock; if it is engaged OR dismissed the newest outcome is no
+// longer "ignored" and the fade lifts. A dismiss is attention; an expiry is
+// not. An `expired` row that was never delivered is not an outcome at all
+// (same distinction as [`OUTCOME_FILTER`]).
+//
+// Constants are read off the operator's recorded history (2026-10-08..11-07:
+// 98 delivered, 0 engaged, 0 dismissed, 85 aged out). Four straight ignores is
+// the smallest run that cannot be a busy afternoon (cards live 7 days before
+// they age out, so four outcomes span weeks); 7 days is one expiry window, so
+// a probe asks the operator once per week at most.
+//
+// Exempt, never fades: `athena_scheduled` (the operator asked for it, uncapped)
+// and the one-shot kinds (they never restate themselves).
+
+/// How many of the newest resolved outcomes must all be ignores for a kind to fade.
+const FADE_RECENT_OUTCOMES: i64 = 4;
+
+/// Days of silence after a faded kind's latest delivery; also how long an
+/// unengaged expired `(kind, ref)` is kept from being nudged again.
+pub(super) const FADE_COOLING_DAYS: i64 = 7;
+
+fn fade_exempt(kind: &str) -> bool {
+    kind == super::SCHEDULED_TRIGGER_KIND || super::ONE_SHOT_KINDS.contains(&kind)
+}
+
+/// Effective cap override from fade: `Some(0)` while cooling, `Some(1)` for the
+/// probe, `None` when the kind is not faded (or exempt).
+fn fade_cap(conn: &rusqlite::Connection, kind: &str) -> Option<u32> {
+    if fade_exempt(kind) {
+        return None;
+    }
+    let sql = "SELECT status, delivered_at FROM companion_proactive_message
+         WHERE trigger_kind = ?1 AND datetime(created_at) >= datetime('now', '-30 days')
+           AND (status IN ('engaged', 'dismissed') OR (status = 'expired' AND delivered_at IS NOT NULL))
+         ORDER BY datetime(COALESCE(delivered_at, created_at)) DESC LIMIT ?2";
+    let mut stmt = conn.prepare(sql).ok()?;
+    let statuses: Vec<String> = stmt
+        .query_map(params![kind, FADE_RECENT_OUTCOMES], |r| {
+            r.get::<_, String>(0)
+        })
+        .ok()?
+        .filter_map(Result::ok)
+        .collect();
+    if (statuses.len() as i64) < FADE_RECENT_OUTCOMES || statuses.iter().any(|s| s != "expired") {
+        return None;
+    }
+    // Cooling runs from the latest delivery of ANY status, so a probe that is
+    // still waiting to age out restarts it.
+    let cooling: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM companion_proactive_message
+              WHERE trigger_kind = ?1 AND delivered_at IS NOT NULL
+                AND datetime(delivered_at) > datetime('now', ?2))",
+            params![kind, format!("-{FADE_COOLING_DAYS} days")],
+            |r| r.get(0),
+        )
+        .unwrap_or(true);
+    Some(if cooling { 0 } else { 1 })
+}
+
+/// Re-nudge rule: true when the newest closed row for `(kind, ref)` expired
+/// unengaged within [`FADE_COOLING_DAYS`]. Closed = engaged, dismissed or
+/// expired; an engage/dismiss newer than the expiry lifts it. Only rows with a
+/// ref are covered (a null ref is a whole kind, which fade handles) and the
+/// fade-exempt kinds are not.
+///
+/// Scope: goal nudges (`dev_goal*`) only. That is where the leak was measured
+/// (one goal re-nudged up to 15 times, 125 rows expired undelivered). Other
+/// kinds (an incident blocker that lost its slot to a cap) rely on the sweep's
+/// "expire and restate" so a real condition is never silenced for a week; they
+/// are still covered by fade.
+pub(super) fn renudge_blocked(
+    conn: &rusqlite::Connection,
+    kind: &str,
+    trigger_ref: Option<&str>,
+) -> bool {
+    let Some(r) = trigger_ref else {
+        return false;
+    };
+    if fade_exempt(kind) || !kind.starts_with("dev_goal") {
+        return false;
+    }
+    let latest: Option<(String, bool)> = conn
+        .query_row(
+            "SELECT status, datetime(COALESCE(delivered_at, created_at)) > datetime('now', ?3)
+             FROM companion_proactive_message
+             WHERE trigger_kind = ?1 AND trigger_ref = ?2
+               AND status IN ('engaged', 'dismissed', 'expired')
+             ORDER BY datetime(COALESCE(delivered_at, created_at)) DESC LIMIT 1",
+            params![kind, r, format!("-{FADE_COOLING_DAYS} days")],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .unwrap_or(None);
+    matches!(latest, Some((s, true)) if s == "expired")
+}
+
+/// The effective per-kind cap after engagement modulation and fade. Scheduled
+/// check-ins (uncapped) and kinds without enough signal return their static cap.
 fn effective_kind_cap(conn: &rusqlite::Connection, kind: &str) -> u32 {
     let base = kind_cap(kind);
     if base == u32::MAX {
         return base;
+    }
+    if let Some(faded) = fade_cap(conn, kind) {
+        return faded.min(base);
     }
     let (engaged, dismissed, ignored) = engagement_30d(conn, kind);
     let adj = adjustment(engaged, dismissed, ignored);
@@ -306,7 +416,7 @@ mod tests {
                     date TEXT NOT NULL, trigger_kind TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY (date, trigger_kind));
                  CREATE TABLE IF NOT EXISTS companion_proactive_message (
-                    id TEXT, trigger_kind TEXT, status TEXT, delivered_at TEXT,
+                    id TEXT, trigger_kind TEXT, trigger_ref TEXT, status TEXT, delivered_at TEXT,
                     created_at TEXT NOT NULL DEFAULT (datetime('now')));",
             )
             .unwrap();
@@ -398,14 +508,115 @@ mod tests {
             }
         }
         let c = pool.get()?;
-        assert_eq!(
-            effective_kind_cap(&c, "message_digest"),
-            kind_cap("message_digest") - 1
-        );
+        // Ten straight ignores is past the fade threshold: the old "-1" is now
+        // zero until the cooling period ends (the newest ignore is just now).
+        assert_eq!(effective_kind_cap(&c, "message_digest"), 0);
         assert_eq!(
             effective_kind_cap(&c, "incident_blocker"),
             kind_cap("incident_blocker")
         );
+        Ok(())
+    }
+
+    /// Seed one closed row delivered `days_ago` days back with `status`.
+    fn seed_delivered(pool: &UserDbPool, id: &str, kind: &str, status: &str, days_ago: i64) {
+        let Ok(conn) = pool.get() else {
+            panic!("no test connection");
+        };
+        conn.execute(
+            "INSERT INTO companion_proactive_message
+                 (id, trigger_kind, status, delivered_at, created_at)
+                 VALUES (?1, ?2, ?3, datetime('now', ?4), datetime('now', ?4))",
+            params![id, kind, status, format!("-{days_ago} days")],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn four_ignores_fade_a_kind_to_zero_then_one_probe_after_cooling() -> Result<(), r2d2::Error> {
+        let pool = test_pool();
+        // Four ignored deliveries, newest 2 days ago: inside the cooling period.
+        for (i, d) in [2, 9, 10, 11].iter().enumerate() {
+            seed_delivered(&pool, &format!("f{i}"), "dev_goal_stalled", "expired", *d);
+        }
+        assert_eq!(effective_kind_cap(&*pool.get()?, "dev_goal_stalled"), 0);
+        let mut b = today(&pool).unwrap();
+        assert!(!b.try_consume(&pool, "dev_goal_stalled").unwrap());
+
+        // Same history but the newest ignore is past the cooling period: probe.
+        let pool = test_pool();
+        for (i, d) in [8, 15, 16, 17].iter().enumerate() {
+            seed_delivered(&pool, &format!("g{i}"), "dev_goal_stalled", "expired", *d);
+        }
+        let mut b = today(&pool).unwrap();
+        assert!(
+            b.try_consume(&pool, "dev_goal_stalled").unwrap(),
+            "the probe"
+        );
+        // The probe is a delivery: it restarts the cooling clock.
+        seed_delivered(&pool, "probe", "dev_goal_stalled", "delivered", 0);
+        assert!(
+            !b.try_consume(&pool, "dev_goal_stalled").unwrap(),
+            "only one probe"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn engage_or_dismiss_resets_the_fade_and_three_ignores_do_not_fade() -> Result<(), r2d2::Error>
+    {
+        for newest in ["engaged", "dismissed"] {
+            let pool = test_pool();
+            seed_delivered(&pool, "n", "dev_goal_stalled", newest, 1);
+            for (i, d) in [3, 4, 5].iter().enumerate() {
+                seed_delivered(&pool, &format!("i{i}"), "dev_goal_stalled", "expired", *d);
+            }
+            assert!(
+                fade_cap(&*pool.get()?, "dev_goal_stalled").is_none(),
+                "{newest} resets"
+            );
+        }
+        let pool = test_pool();
+        for (i, d) in [1, 2, 3].iter().enumerate() {
+            seed_delivered(&pool, &format!("t{i}"), "dev_goal_stalled", "expired", *d);
+        }
+        assert!(
+            fade_cap(&*pool.get()?, "dev_goal_stalled").is_none(),
+            "3 < threshold"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn one_shot_and_scheduled_kinds_never_fade() -> Result<(), r2d2::Error> {
+        let pool = test_pool();
+        for kind in [
+            "athena_scheduled",
+            "on_this_day",
+            "conversation_resume",
+            "ambient_match",
+        ] {
+            for i in 0..8 {
+                seed_delivered(&pool, &format!("{kind}{i}"), kind, "expired", 1 + i);
+            }
+            assert!(fade_cap(&*pool.get()?, kind).is_none(), "{kind}");
+            assert!(effective_kind_cap(&*pool.get()?, kind) > 0, "{kind}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn undelivered_expiries_do_not_fade_a_kind() -> Result<(), r2d2::Error> {
+        let pool = test_pool();
+        for i in 0..8 {
+            pool.get()?
+                .execute(
+                    "INSERT INTO companion_proactive_message (id, trigger_kind, status) VALUES (?1, 'dev_goal_stalled', 'expired')",
+                    params![format!("u{i}")],
+                )
+                .unwrap();
+        }
+        assert!(fade_cap(&*pool.get()?, "dev_goal_stalled").is_none());
         Ok(())
     }
 
