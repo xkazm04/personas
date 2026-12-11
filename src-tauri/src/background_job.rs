@@ -158,7 +158,7 @@ where
     Fut: Future<Output = ()> + Send,
 {
     let entity_id = entity_id.into();
-    tokio::spawn(async move {
+    spawn_on_any_thread(async move {
         if let Err(panic) = AssertUnwindSafe(fut).catch_unwind().await {
             let msg = extract_panic_message(panic);
             tracing::error!(
@@ -170,6 +170,28 @@ where
             on_panic(msg).await;
         }
     })
+}
+
+/// Spawn on the caller's Tokio runtime when it has one, else on Tauri's
+/// global runtime.
+///
+/// A SYNC `#[tauri::command]` runs on the main (webview) thread, which has no
+/// Tokio context, so a bare `tokio::spawn` there panics with "there is no
+/// reactor running". That panic cannot unwind through the WebView2 callback,
+/// so the whole app aborts (`0xc0000409`). `browser_scan_site` did exactly
+/// this on every scan from 2026-09-16 to 2026-12-11. Tauri's global runtime
+/// is the one async commands already run on, so the task lands in the same
+/// place either way, and the handle stays a Tokio `JoinHandle` for
+/// [`AbortSlot`] callers.
+fn spawn_on_any_thread<F>(fut: F) -> JoinHandle<F::Output>
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) => handle.spawn(fut),
+        Err(_) => tauri::async_runtime::handle().inner().spawn(fut),
+    }
 }
 
 // -- Core job fields shared by every background job -------------
@@ -1402,5 +1424,27 @@ mod tests {
         let snap = m.get_snapshot(job).expect("job exists");
         assert_eq!(snap.lines.len(), 1);
         assert!(snap.lines[0].len() < MAX_LINE_BYTES + 64);
+    }
+
+    /// A sync `#[tauri::command]` runs on a thread with no Tokio context. A bare
+    /// `tokio::spawn` there panicked ("there is no reactor running") and, inside
+    /// the WebView2 callback, aborted the whole app on every site scan.
+    #[test]
+    fn spawn_guarded_runs_from_a_thread_with_no_runtime() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            assert!(tokio::runtime::Handle::try_current().is_err());
+            spawn_guarded(
+                "no-runtime test",
+                "e1",
+                async move {
+                    let _ = tx.send(42u8);
+                },
+                |_msg| async {},
+            );
+        })
+        .join()
+        .expect("spawning from a runtime-less thread must not panic");
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(42));
     }
 }
