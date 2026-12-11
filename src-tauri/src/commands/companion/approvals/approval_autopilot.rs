@@ -222,6 +222,40 @@ pub async fn auto_resolve_if_allowed(
             }
         }
     }
+    // The four kinds the seven above did not cover (2026-12-11 security fix):
+    // `fleet_broadcast` and `fleet_redirect_op` write into SEVERAL sessions at
+    // once and name them only indirectly (a target class / an operation), so
+    // the grant must hold for EVERY session they will write into; one
+    // ungranted target defers the whole action, the same way a withheld grant
+    // defers the seven. `canvas_dispatch` / `canvas_group_dispatch` wrap
+    // `execute_fleet_spawn` / `execute_fleet_dispatch`: they CREATE their
+    // sessions (nothing to grant yet; the wrapped executors stamp the Athena
+    // origin at birth) and so go through the same boldness bar as the kinds
+    // they wrap, below. The rule is not restated: `athena_grant_holds_in` is
+    // the one definition, fed by the live registry snapshot.
+    if MULTI_TARGET_FLEET_ACTIONS.contains(&approval.action.as_str()) {
+        let params_value: serde_json::Value =
+            serde_json::from_str(&approval.params_json).unwrap_or(serde_json::Value::Null);
+        let sessions = crate::commands::fleet::registry::registry().list_dto();
+        if multi_target_grant_withheld(&approval.action, &params_value, &sessions, &|op_id| {
+            crate::companion::orchestration::operative_memory::memory().op_active_sessions(op_id)
+        }) {
+            tracing::info!(
+                approval_id = %approval.id,
+                action = %approval.action,
+                "autonomous autoapprove deferred: Athena holds no grant on every target session — left pending for a user click"
+            );
+            record_fleet_decision(
+                &state.db,
+                &approval.action,
+                &approval.params_json,
+                "deferred",
+                Some(GRANT_WITHHELD_REASON),
+            );
+            return Ok(false);
+        }
+        grant_decider = Some(ATHENA_GRANT_DECIDER);
+    }
     // Both the screen-driving fleet actions share the confidence gate: they carry
     // `session_id` / `confidence` / `decision_class` and type into a live PTY, so
     // the boldness dial + execution-time screen re-check apply identically.
@@ -355,10 +389,7 @@ pub async fn auto_resolve_if_allowed(
             );
             return Ok(false);
         }
-    } else if matches!(
-        approval.action.as_str(),
-        "fleet_wake" | "fleet_resume" | "fleet_spawn" | "fleet_dispatch"
-    ) {
+    } else if BOLDNESS_BAR_ONLY_ACTIONS.contains(&approval.action.as_str()) {
         // Recovery actions (Phase 4) and the session-STARTING actions (WP2:
         // `fleet_spawn` / `fleet_dispatch`): same boldness × class × confidence
         // bar, but NO screen re-check — there is no live prompt that could have
@@ -515,6 +546,55 @@ pub(crate) const GRANT_SCOPED_FLEET_ACTIONS: &[&str] = &[
     "fleet_spawn",
     "fleet_dispatch",
 ];
+
+/// Fleet actions that write into several sessions chosen indirectly: the grant
+/// must hold for every one of them before autonomous mode may fire.
+pub(crate) const MULTI_TARGET_FLEET_ACTIONS: &[&str] = &["fleet_broadcast", "fleet_redirect_op"];
+
+/// Actions that pass only the boldness x class x confidence bar (no screen
+/// re-check: there is no single live prompt that could drift). The recovery
+/// and session-creating fleet kinds, plus the canvas dispatches that wrap
+/// `execute_fleet_spawn` / `execute_fleet_dispatch`, and the two multi-target
+/// writers once their grant check has passed.
+pub(crate) const BOLDNESS_BAR_ONLY_ACTIONS: &[&str] = &[
+    "fleet_wake",
+    "fleet_resume",
+    "fleet_spawn",
+    "fleet_dispatch",
+    "fleet_broadcast",
+    "fleet_redirect_op",
+    "canvas_dispatch",
+    "canvas_group_dispatch",
+];
+
+/// True when `action` (a [`MULTI_TARGET_FLEET_ACTIONS`] kind) would write into
+/// at least one session the Athena grant does not cover. Targets are resolved
+/// exactly as the executor resolves them (`broadcast_target_ids` for a
+/// broadcast, the operation's active sessions for a redirect). A param shape
+/// the executor rejects resolves to no targets: it writes nothing, so the
+/// executor's own error is the better answer than a deferral. Pure over its
+/// inputs so the verdict is testable without a registry.
+pub(crate) fn multi_target_grant_withheld(
+    action: &str,
+    params: &serde_json::Value,
+    sessions: &[crate::commands::fleet::types::FleetSession],
+    op_sessions: &dyn Fn(&str) -> Vec<String>,
+) -> bool {
+    let targets: Vec<String> = match action {
+        "fleet_broadcast" => broadcast_target_ids(params, sessions).unwrap_or_default(),
+        "fleet_redirect_op" => params
+            .get("op_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(op_sessions)
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    targets
+        .iter()
+        .any(|id| !crate::commands::companion::fleet_bridge::athena_grant_holds_in(sessions, id))
+}
 
 /// What the ledger row calls the decider when the grant is what let an action
 /// fire with no click. Recorded in `rationale`, the same column
@@ -1168,5 +1248,197 @@ mod athena_grant_ledger_tests {
                 "{a} must be untouched by the grant"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod multi_target_grant_tests {
+    //! 2026-12-11: `fleet_broadcast` / `fleet_redirect_op` / the two canvas
+    //! dispatches must clear the same bar as the kinds they resemble.
+    use super::*;
+    use crate::commands::fleet::types::{FleetSession, FleetSessionMode, FleetSessionState};
+
+    fn session(id: &str, state: FleetSessionState, granted: bool) -> FleetSession {
+        FleetSession {
+            id: id.into(),
+            claude_session_id: None,
+            cwd: "C:/repo".into(),
+            project_label: "repo".into(),
+            name: None,
+            title: None,
+            args: Vec::new(),
+            mode: FleetSessionMode::Interactive,
+            state,
+            last_activity_ms: 0,
+            last_pty_output_ms: 0,
+            last_grew_ms: 0,
+            created_at_ms: 0,
+            child_pid: None,
+            exit_code: None,
+            state_reason: None,
+            athena_active: false,
+            dozing: false,
+            limit_reset_at_ms: None,
+            stale_kind: None,
+            queue_rank: None,
+            queued_at_ms: None,
+            not_before_ms: None,
+            origin: Some("manual".into()),
+            athena_flagged: granted,
+            lane: None,
+            reserved_band: None,
+            persona_id: None,
+            goal_id: None,
+            cycle_index: None,
+            run_label: None,
+            run_id: None,
+            contest_id: None,
+            contest_project_id: None,
+            remote_job_id: None,
+            origin_peer_id: None,
+        }
+    }
+
+    fn no_ops(_: &str) -> Vec<String> {
+        Vec::new()
+    }
+
+    #[test]
+    fn broadcast_to_ids_defers_when_any_target_is_ungranted() {
+        let fleet = [
+            session("a", FleetSessionState::Running, true),
+            session("b", FleetSessionState::Running, false),
+        ];
+        let all_granted = serde_json::json!({"target":"ids","ids":["a"],"text":"go"});
+        let one_ungranted = serde_json::json!({"target":"ids","ids":["a","b"],"text":"go"});
+        let hallucinated = serde_json::json!({"target":"ids","ids":["zzz"],"text":"go"});
+        assert!(!multi_target_grant_withheld(
+            "fleet_broadcast",
+            &all_granted,
+            &fleet,
+            &no_ops
+        ));
+        assert!(multi_target_grant_withheld(
+            "fleet_broadcast",
+            &one_ungranted,
+            &fleet,
+            &no_ops
+        ));
+        assert!(multi_target_grant_withheld(
+            "fleet_broadcast",
+            &hallucinated,
+            &fleet,
+            &no_ops
+        ));
+    }
+
+    #[test]
+    fn broadcast_to_all_with_one_ungranted_live_session_is_deferred() {
+        let params = serde_json::json!({"target":"all","text":"stop"});
+        let mut fleet = vec![
+            session("a", FleetSessionState::Running, true),
+            session("b", FleetSessionState::AwaitingInput, true),
+            // An exited session is not a target, so it cannot defer the batch.
+            session("dead", FleetSessionState::Exited, false),
+        ];
+        assert!(!multi_target_grant_withheld(
+            "fleet_broadcast",
+            &params,
+            &fleet,
+            &no_ops
+        ));
+        fleet.push(session("user-cli", FleetSessionState::Running, false));
+        assert!(multi_target_grant_withheld(
+            "fleet_broadcast",
+            &params,
+            &fleet,
+            &no_ops
+        ));
+    }
+
+    #[test]
+    fn broadcast_all_waiting_only_looks_at_waiting_sessions() {
+        let params = serde_json::json!({"target":"all_waiting","text":"y"});
+        let fleet = [
+            session("a", FleetSessionState::AwaitingInput, true),
+            session("user-cli", FleetSessionState::Running, false),
+        ];
+        assert!(!multi_target_grant_withheld(
+            "fleet_broadcast",
+            &params,
+            &fleet,
+            &no_ops
+        ));
+    }
+
+    #[test]
+    fn redirect_op_needs_the_grant_on_every_active_session_of_the_op() {
+        let fleet = [
+            session("a", FleetSessionState::Running, true),
+            session("b", FleetSessionState::Running, false),
+        ];
+        let params = serde_json::json!({"op_id":"op-1","new_intent":"x"});
+        let granted_only = |_: &str| vec!["a".to_string()];
+        let mixed = |_: &str| vec!["a".to_string(), "b".to_string()];
+        assert!(!multi_target_grant_withheld(
+            "fleet_redirect_op",
+            &params,
+            &fleet,
+            &granted_only
+        ));
+        assert!(multi_target_grant_withheld(
+            "fleet_redirect_op",
+            &params,
+            &fleet,
+            &mixed
+        ));
+    }
+
+    #[test]
+    fn a_param_shape_the_executor_rejects_writes_nothing_and_is_not_deferred() {
+        let fleet = [session("u", FleetSessionState::Running, false)];
+        let bad_target = serde_json::json!({"target":"everyone","text":"x"});
+        assert!(!multi_target_grant_withheld(
+            "fleet_broadcast",
+            &bad_target,
+            &fleet,
+            &no_ops
+        ));
+        let no_op = serde_json::json!({"new_intent":"x"});
+        assert!(!multi_target_grant_withheld(
+            "fleet_redirect_op",
+            &no_op,
+            &fleet,
+            &no_ops
+        ));
+    }
+
+    #[test]
+    fn the_four_kinds_are_on_the_bar_and_the_canvas_kinds_ride_the_spawn_bar() {
+        use crate::commands::companion::chat::FleetBoldness;
+        for a in [
+            "fleet_broadcast",
+            "fleet_redirect_op",
+            "canvas_dispatch",
+            "canvas_group_dispatch",
+        ] {
+            assert!(
+                BOLDNESS_BAR_ONLY_ACTIONS.contains(&a),
+                "{a} must pass the bar"
+            );
+        }
+        for a in MULTI_TARGET_FLEET_ACTIONS {
+            assert!(BOLDNESS_BAR_ONLY_ACTIONS.contains(a));
+        }
+        // The bar those kinds now pass: a proposal with no stated confidence
+        // is a consult under Cautious, exactly as `fleet_spawn` is.
+        assert!(!fleet_action_auto_fires(
+            r#"{"slug":"x","task":"t"}"#,
+            FleetBoldness::Cautious
+        ));
+        assert!(fleet_action_auto_fires(
+            r#"{"slug":"x","task":"t","confidence":"high"}"#,
+            FleetBoldness::Cautious
+        ));
     }
 }
