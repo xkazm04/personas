@@ -546,6 +546,13 @@
       ]
     },
     {
+      "doc": "docs/features/partner/README.md",
+      "sourceGlobs": [
+        "scripts/partner/**",
+        ".claude/skills/partner/**"
+      ]
+    },
+    {
       "doc": "docs/features/schedules.md",
       "sourceGlobs": [
         "src/features/schedules/**"
