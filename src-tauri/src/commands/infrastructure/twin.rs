@@ -2644,15 +2644,24 @@ mod setup_block_tests {
     fn claude_text_from_stream_leaves_a_json_reply_parseable() {
         // The shape every JSON-answering twin call depends on (the setup
         // engine's plan / assess / refill): the answer is a JSON object INSIDE
-        // the result event, so a span from the first hook record's brace to the
-        // last event's brace can never parse.
+        // the result event. `extract_json_span` returns the LAST complete
+        // object, so handed the raw stream-json it yields the result envelope
+        // (valid JSON, but not the answer) rather than failing as it did when
+        // it sliced first-`{`..last-`}`. `claude_text_from_stream` is therefore
+        // still required, and this pins that the raw span is not the answer.
         let raw = fixture(JSON_ANSWER_STREAM);
+        let raw_span = crate::companion::brain::oneshot::extract_json_span(&raw, "raw stream")
+            .expect("the raw stream still holds a complete object");
+        let envelope: serde_json::Value =
+            serde_json::from_str(raw_span).expect("the last event is a complete object");
+        assert!(envelope.is_object());
+        assert_eq!(
+            envelope["type"], "result",
+            "the raw span is the result envelope"
+        );
         assert!(
-            crate::companion::brain::oneshot::extract_json_span(&raw, "raw stream")
-                .ok()
-                .and_then(|span| serde_json::from_str::<serde_json::Value>(span).ok())
-                .is_none(),
-            "the raw stream must NOT parse; that was the bug"
+            envelope.get("focus").is_none(),
+            "the raw span must not be mistaken for the answer"
         );
 
         let text = claude_text_from_stream(&raw);

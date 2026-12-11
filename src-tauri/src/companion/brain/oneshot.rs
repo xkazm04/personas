@@ -940,13 +940,35 @@ pub fn preview(s: &str, n: usize) -> String {
     }
 }
 
-/// Find the first `{` and last `}` in `text` to be tolerant of a
-/// preface/suffix or code fence Claude added despite instructions not
-/// to. `context_label` is folded into error messages (e.g.
-/// `"consolidation reply"`, `"recall synthesis reply"`).
+/// Find the JSON object in `text`, tolerant of a preface/suffix or code fence
+/// Claude added despite instructions not to. `context_label` is folded into
+/// error messages (e.g. `"consolidation reply"`, `"recall synthesis reply"`).
+///
+/// **Which object when there are several: the LAST complete one.** The old
+/// rule sliced from the first `{` to the last `}`, so a reply holding two
+/// objects came back as `{..}\n\ntext\n{..}` and every parse failed with
+/// "trailing characters". Both recorded sleep-cycle reconcile failures
+/// (2026-10-05, 2026-11-06) had that shape: the model printed an object,
+/// noticed it had used the wrong field names ("Let me redo this with the
+/// correct schema."), and printed a second one. The second object is the
+/// correction, so "first balanced object" would pick exactly the one the model
+/// retracted. A reply that keeps going after an object is the only reason a
+/// second object exists, and the later one is the one the model stands behind.
+///
+/// Candidates are the balanced top-level `{..}` spans, scanned string-aware
+/// (a `}` or an escaped quote inside a JSON string does not count) and
+/// filtered to the ones that are valid JSON, so a `{placeholder}` in a prose
+/// suffix cannot outrank the real object. Nothing valid found, or a reply that
+/// opens with an array: the previous first-`{`..last-`}` slice, so the
+/// caller's own parse error (and the missing-brace messages) read as before.
 pub fn extract_json_span<'a>(text: &'a str, context_label: &str) -> Result<&'a str, AppError> {
     let trimmed = text.trim();
     let raw = strip_code_fence(trimmed).unwrap_or(trimmed);
+    if !raw.starts_with('[') {
+        if let Some(span) = last_valid_top_level_object(raw) {
+            return Ok(span);
+        }
+    }
     let start = raw.find('{').ok_or_else(|| {
         AppError::Internal(format!(
             "{context_label} missing JSON object; got: {}",
@@ -966,6 +988,68 @@ pub fn extract_json_span<'a>(text: &'a str, context_label: &str) -> Result<&'a s
         )));
     }
     Ok(&raw[start..=end])
+}
+
+/// The last balanced top-level `{..}` span in `raw` that is valid JSON.
+///
+/// A `{` only opens a candidate when the next non-space character is `"` or
+/// `}` (how every JSON object begins), so a `{placeholder}` or a stray `{` in
+/// prose is skipped instead of swallowing the real object behind it. Strings
+/// are only tracked INSIDE a candidate, for the same reason. A candidate that
+/// never closes is a truncated reply: the scan stops there rather than
+/// returning an object nested inside it.
+fn last_valid_top_level_object(raw: &str) -> Option<&str> {
+    let mut best: Option<&str> = None;
+    let mut from = 0usize;
+    while let Some(rel) = raw[from..].find('{') {
+        let start = from + rel;
+        let opens_object = matches!(
+            raw[start + 1..].trim_start().chars().next(),
+            Some('"' | '}')
+        );
+        if !opens_object {
+            from = start + 1;
+            continue;
+        }
+        let Some(end) = balanced_object_end(raw, start) else {
+            break;
+        };
+        let span = &raw[start..=end];
+        if serde_json::from_str::<serde::de::IgnoredAny>(span).is_ok() {
+            best = Some(span);
+        }
+        from = end + 1;
+    }
+    best
+}
+
+/// Byte index of the `}` that closes the `{` at `start`, string-aware (a brace
+/// or an escaped quote inside a JSON string does not count).
+fn balanced_object_end(raw: &str, start: usize) -> Option<usize> {
+    let (mut depth, mut in_string, mut escaped) = (0usize, false, false);
+    for (i, c) in raw[start..].char_indices() {
+        if in_string {
+            match (escaped, c) {
+                (true, _) => escaped = false,
+                (false, '\\') => escaped = true,
+                (false, '"') => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match c {
+            '"' => in_string = true,
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(start + i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -1384,6 +1468,80 @@ mod tests {
     fn extract_json_span_errors_on_missing_object() {
         let s = "no json here";
         assert!(extract_json_span(s, "test reply").is_err());
+    }
+
+    #[test]
+    fn extract_json_span_single_object_and_fenced_block() {
+        assert_eq!(
+            extract_json_span("{\"a\":{\"b\":[1,2]}}", "t").unwrap(),
+            "{\"a\":{\"b\":[1,2]}}"
+        );
+        let fenced = "```json\n{\"a\":1}\n```";
+        assert_eq!(extract_json_span(fenced, "t").unwrap(), "{\"a\":1}");
+        let fenced_pre = "```\n{\"a\":1}";
+        assert_eq!(extract_json_span(fenced_pre, "t").unwrap(), "{\"a\":1}");
+    }
+
+    #[test]
+    fn extract_json_span_takes_the_last_object_of_a_self_corrected_reply() {
+        // The recorded 2026-10-05 / 2026-11-06 shape: a wrong-schema object,
+        // an apology, the corrected object. The correction is the answer.
+        let s = "{\"supersede\":[{\"fact_id_winner\":\"a\"}]}\n\nLet me redo this with the correct schema.\n{\"supersede\":[{\"winner_id\":\"a\",\"loser_id\":\"b\"}]}";
+        let span = extract_json_span(s, "t").unwrap();
+        assert_eq!(
+            span,
+            "{\"supersede\":[{\"winner_id\":\"a\",\"loser_id\":\"b\"}]}"
+        );
+        assert!(serde_json::from_str::<serde_json::Value>(span).is_ok());
+        // Two bare objects with nothing between them: still the later one.
+        assert_eq!(
+            extract_json_span("{\"n\":1}\n{\"n\":2}", "t").unwrap(),
+            "{\"n\":2}"
+        );
+    }
+
+    #[test]
+    fn extract_json_span_is_string_aware() {
+        let s = r#"ok {"a":"}{ \" } {","b":"x\\"} done"#;
+        let span = extract_json_span(s, "t").unwrap();
+        let v: serde_json::Value = serde_json::from_str(span).unwrap();
+        assert_eq!(v["a"], "}{ \" } {");
+        assert_eq!(v["b"], "x\\");
+    }
+
+    #[test]
+    fn extract_json_span_ignores_braces_in_prose_around_the_object() {
+        let s = "Use {placeholder} here: {\"a\":1} (see {note})";
+        assert_eq!(extract_json_span(s, "t").unwrap(), "{\"a\":1}");
+        // A stray quote in the preface must not swallow the object.
+        let s = "He said \"hi {\n{\"a\":1}";
+        assert_eq!(extract_json_span(s, "t").unwrap(), "{\"a\":1}");
+    }
+
+    #[test]
+    fn extract_json_span_unbalanced_keeps_the_old_error_shape() {
+        let err = extract_json_span("{\"a\":1", "test reply")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("test reply missing closing `}`"), "{err}");
+        let err = extract_json_span("} {", "test reply")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("test reply has no valid JSON span"), "{err}");
+        // A truncated reply must not be answered with an object nested in it.
+        assert_eq!(
+            extract_json_span("{\"a\":{\"b\":1}", "t").unwrap(),
+            "{\"a\":{\"b\":1}"
+        );
+        // A malformed single object still reaches the caller's own parse error.
+        assert_eq!(extract_json_span("{a:1}", "t").unwrap(), "{a:1}");
+    }
+
+    #[test]
+    fn extract_json_span_leaves_a_top_level_array_to_the_old_slice() {
+        // Never silently answer with the array's last element.
+        let s = "[{\"a\":1},{\"b\":2}]";
+        assert_eq!(extract_json_span(s, "t").unwrap(), "{\"a\":1},{\"b\":2}");
     }
 
     #[test]
