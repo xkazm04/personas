@@ -2662,9 +2662,9 @@ mod boot_tests {
         let conn = pool.get()?;
         let count = |conn: &rusqlite::Connection| -> i64 {
             conn.query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name = 'companion_node_fts_ad'",
+                "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'trigger' AND name = 'companion_node_fts_ad'",
                 [],
-                |r| r.get(0),
+                |r| r.get("n"),
             )
             .unwrap()
         };
