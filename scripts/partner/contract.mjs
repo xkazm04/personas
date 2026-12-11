@@ -40,9 +40,9 @@ export const MCP_TOOLS = [
   'brief_morning', 'wrap_evening', 'nudge_claim',
 ];
 
-/** Collector HTTP routes. Every route needs `Authorization: Bearer <token>`. */
+/** Collector HTTP routes. Every request is HMAC-signed with the shared secret (auth.mjs); the secret never travels. */
 export const ROUTES = { snapshot: 'GET /snapshot', dispatch: 'POST /dispatch', answer: 'POST /answer' };
-/** POST /dispatch body {path, prompt, name}; POST /answer body {item: InboxItem, choice, notes}. */
+/** POST /dispatch body {path, prompt, name}; POST /answer body {item: {id}, choice, notes} - the collector answers its OWN row with that id. */
 
 export const DEFAULTS = Object.freeze({
   port: 17480,

@@ -8,8 +8,10 @@ import fs from 'node:fs';
 process.env.PARTNER_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'partner-answer-'));
 const { answerItem, answerLocal, APP_CLOSED_REVIEW } = await import('../answer.mjs');
 const { mintId } = await import('../contract.mjs');
+const { SIG_HEADERS, PEER_SIG_INVALID, signResponse, verifyRequest } = await import('../auth.mjs');
 
-const config = { deviceId: 'a', deviceName: 'A', peers: [{ deviceId: 'b', name: 'B', url: 'http://127.0.0.1:9', token: 'tok' }] };
+const TOK = 'answer-test-secret-0123456';
+const config = { deviceId: 'a', deviceName: 'A', peers: [{ deviceId: 'b', name: 'B', url: 'http://127.0.0.1:9', token: TOK }] };
 const amItem = { id: 'appmaster:ask123', source: 'appmaster', deviceId: 'a', project: 'kp', question: 'Ship now?', options: ['Ship', 'Wait'], ref: { slug: 'kp', askId: 'ask123' } };
 function journal() {
   const lines = [];
@@ -93,11 +95,15 @@ test('answerItem: local item goes to answerLocal and is journaled', async () => 
   assert.deepEqual({ ...j.lines[0], id: 0, at: 0 }, { id: 0, at: 0, kind: 'answer', itemId: 'appmaster:ask123', source: 'appmaster', choice: 'Ship', notes: '', ok: true, via: 'appmaster' });
 });
 
-test('answerItem: a peer item POSTs {item, choice, notes} to a real listener; an unreachable peer is ok:false with the fix', async () => {
+test('answerItem: a peer item POSTs only its id, signed, to a real listener; an unreachable peer is ok:false with the fix', async () => {
   let got;
   const server = http.createServer((req, res) => {
     let b = ''; req.on('data', (c) => { b += c; });
-    req.on('end', () => { got = { url: req.url, auth: req.headers.authorization, body: JSON.parse(b) }; res.writeHead(200); res.end(JSON.stringify({ ok: true, via: 'appmaster', detail: 'far done' })); });
+    req.on('end', () => {
+      got = { url: req.url, auth: req.headers.authorization, body: JSON.parse(b), verified: verifyRequest({ method: req.method, path: req.url, body: b, headers: req.headers, token: TOK }).ok };
+      const text = JSON.stringify({ ok: true, via: 'appmaster', detail: 'far done' });
+      res.writeHead(200, signResponse({ nonce: req.headers[SIG_HEADERS.nonce], status: 200, body: text, token: TOK })); res.end(text);
+    });
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const far = { ...amItem, deviceId: 'b' };
@@ -105,7 +111,7 @@ test('answerItem: a peer item POSTs {item, choice, notes} to a real listener; an
     const j = journal();
     const cfg = { ...config, peers: [{ ...config.peers[0], url: `http://127.0.0.1:${server.address().port}` }] };
     const out = await answerItem(far, { choice: 'Wait', notes: 'n' }, { config: cfg, logEvent: j.logEvent });
-    assert.deepEqual(got, { url: '/answer', auth: 'Bearer tok', body: { item: far, choice: 'Wait', notes: 'n' } });
+    assert.deepEqual(got, { url: '/answer', auth: undefined, body: { item: { id: far.id }, choice: 'Wait', notes: 'n' }, verified: true });
     assert.equal(out.ok, true); assert.equal(j.lines[0].via, 'appmaster');
   } finally { await new Promise((r) => server.close(r)); }
 
@@ -114,6 +120,24 @@ test('answerItem: a peer item POSTs {item, choice, notes} to a real listener; an
   assert.equal(down.ok, false); assert.equal(down.via, 'peer');
   assert.match(down.detail, /unreachable.*collector\.mjs serve/);
   assert.equal(j2.lines[0].ok, false);
+
+  // An unsigned "ok" from whoever answered on that address is not an answer.
+  const j3 = journal();
+  const forged = await answerItem(far, { choice: 'Wait' }, { config, logEvent: j3.logEvent, fetchImpl: async () => ({ status: 200, text: async () => JSON.stringify({ ok: true, via: 'appmaster', detail: 'done' }) }) });
+  assert.deepEqual([forged.ok, forged.via, forged.detail], [false, 'peer', PEER_SIG_INVALID]);
+  assert.equal(j3.lines[0].ok, false);
+});
+
+test('argv: an id, a label or a note shaped like a flag never sits in a value slot starting with a dash', async () => {
+  const hostile = { id: 'x', source: 'appmaster', deviceId: 'a', question: 'q', options: ['--file', '-rf'], ref: { slug: '--project', askId: '--project' } };
+  const r = recorder();
+  await answerLocal(hostile, { choice: '--file', notes: '--notes-are-flags' }, { exec: r.exec, appmasterCli: 'AM.mjs' });
+  assert.deepEqual(r.calls[0].args, ['AM.mjs', 'answer', '--ask', ' --project', '--choice', ' --file', '--notes', ' --notes-are-flags']);
+  for (const i of [3, 5, 7]) assert.ok(!r.calls[0].args[i].startsWith('-'));
+  const r2 = recorder({ code: 0, stdout: 'ok', stderr: '' });
+  await answerLocal({ id: 'review:r', source: 'review', deviceId: 'a', question: 'q', options: [], ref: { reviewId: '--status' } }, { choice: 'approve', notes: '-x' },
+    { exec: r2.exec, fetchImpl: async () => ({ status: 200 }), masterCli: 'm.mjs', bridgeBase: 'http://b' });
+  assert.deepEqual(r2.calls[0].args, ['m.mjs', 'answer', '--review', ' --status', '--status', 'approved', '--notes', ' -x']);
 });
 
 test('answerItem: never throws, even when answerLocal or the journal does', async () => {

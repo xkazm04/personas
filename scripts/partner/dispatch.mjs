@@ -8,7 +8,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { Refusal, readJson, readJsonl, normPath, mintId } from './contract.mjs';
+import { Refusal, loadConfig, readJson, readJsonl, normPath, mintId } from './contract.mjs';
+import {
+  DISPATCH_CAP, DISPATCH_CAP_MESSAGE, DISPATCH_CAP_WINDOW_MS, PEER_SIG_INVALID, SESSION_NAME_RE,
+  argSafe, checkSessionName, signedExchange, validateDispatchBody,
+} from './auth.mjs';
 
 /** The Personas checkout this file lives in (scripts/partner/ -> repo root). */
 export const PERSONAS_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -36,9 +40,6 @@ export function execFileP(file, args, opts = {}) {
     });
   });
 }
-
-/** A value that a `--flag value` parser would read as a flag gets a leading space. */
-const argSafe = (s) => (String(s).startsWith('-') ? ` ${s}` : String(s));
 
 // ---------------------------------------------------------------- App Master lookup
 
@@ -87,18 +88,23 @@ export function parseSessionId(text) {
 /**
  * (req, deps) => { via, sessionId?, branch?, detail }  // brief exists -> appmaster queue; else claude --bg on a new worktree branch; never merges, never pushes
  * deps: { exec, stateRoot, appmasterCli, claudeBin, shortId, config }
+ * Confined here too, not only at the listener: the path must be a git repo that is a configured
+ * root or its direct child (after realpath), and the name must be a plain label. Nothing is
+ * executed before both hold.
  */
 export async function runLocalDispatch({ path: repoPath, prompt, name } = {}, deps = {}) {
   const exec = deps.exec ?? execFileP;
   if (!repoPath || typeof repoPath !== 'string') throw new Refusal('dispatch needs the repo path');
   if (!prompt || !String(prompt).trim()) throw new Refusal('dispatch needs a non-empty prompt');
-  if (!fs.existsSync(path.join(repoPath, '.git'))) throw new Refusal(`${repoPath} is not a git repository on this PC`);
+  const config = deps.config ?? loadConfig();
+  const safe = validateDispatchBody({ path: repoPath, prompt: String(prompt), name }, config);
+  const realPath = safe.path;
 
-  const stateRoot = deps.stateRoot || deps.config?.masterStateRoot || path.join(PERSONAS_ROOT, '.claude', 'master');
-  const slug = findAppMaster(repoPath, stateRoot);
+  const stateRoot = deps.stateRoot || config.masterStateRoot || path.join(PERSONAS_ROOT, '.claude', 'master');
+  const slug = findAppMaster(realPath, stateRoot) ?? findAppMaster(repoPath, stateRoot);
   if (slug) {
     const cli = deps.appmasterCli ?? APPMASTER_CLI();
-    const args = [cli, 'say', '--project', slug, '--text', argSafe(prompt)];
+    const args = [cli, 'say', '--project', argSafe(slug), '--text', argSafe(prompt)];
     // The appmaster CLI resolves its own state root; point it at the one this match came from.
     const r = await exec(process.execPath, args, { cwd: deps.personasRoot ?? PERSONAS_ROOT, env: { ...process.env, APPMASTER_STATE_ROOT: stateRoot } });
     if (r.code !== 0) {
@@ -112,11 +118,14 @@ export async function runLocalDispatch({ path: repoPath, prompt, name } = {}, de
     };
   }
 
-  const shortId = deps.shortId ?? mintId().slice(0, 8);
+  const shortId = String(deps.shortId ?? mintId().slice(0, 8)).replace(/[^\w]/g, '').slice(0, 16) || mintId().slice(0, 8);
   const worktree = `partner-${shortId}`;
-  const sessionName = name || `partner ${path.basename(repoPath)} ${shortId}`;
+  // A folder name may hold characters a session name may not: they become dashes.
+  const fallbackName = `partner ${path.basename(realPath).replace(/[^\w .:-]/g, '-')}`.slice(0, 80 - shortId.length - 1);
+  const sessionName = safe.name || `${fallbackName} ${shortId}`;
+  if (!SESSION_NAME_RE.test(sessionName)) throw new Refusal('could not form a safe session name');
   const args = ['--bg', '-n', sessionName, '-w', worktree, '--permission-mode', 'acceptEdits', argSafe(`${prompt}${SESSION_SUFFIX}`)];
-  const r = await exec(deps.claudeBin ?? 'claude', args, { cwd: repoPath, windowsHide: true, timeout: 60_000 });
+  const r = await exec(deps.claudeBin ?? 'claude', args, { cwd: realPath, windowsHide: true, timeout: 60_000 });
   if (r.code !== 0) {
     throw new Error(`claude --bg failed (exit ${r.code}): ${(r.stderr || r.stdout || r.error || '').trim().slice(0, 400)}`);
   }
@@ -125,7 +134,7 @@ export async function runLocalDispatch({ path: repoPath, prompt, name } = {}, de
   const branch = `worktree-${worktree}`;
   const out = {
     via: 'session', branch, worktree, name: sessionName,
-    detail: `Background session "${sessionName}" started in ${repoPath} on branch ${branch}. `
+    detail: `Background session "${sessionName}" started in ${realPath} on branch ${branch}. `
       + `It commits there and never merges or pushes. Attach with: claude attach ${sessionId ?? `"${sessionName}"`}.`,
   };
   if (sessionId) out.sessionId = sessionId;
@@ -136,18 +145,34 @@ export async function runLocalDispatch({ path: repoPath, prompt, name } = {}, de
 
 /**
  * (req, deps) => { runId, via: "appmaster"|"session", deviceId, detail }  // journal line BEFORE the effect; unreachable peer throws and leaves no started line
- * deps: { config, portfolio() | mergedPortfolio, logEvent, runLocalDispatch, localDeps, fetchImpl, timeoutMs }
+ * deps: { config, portfolio() | mergedPortfolio, logEvent, readJournal, runLocalDispatch, localDeps, fetchImpl, timeoutMs, now }
+ * A hub-local dispatch is confined exactly as a remote one is (validateDispatchBody against this
+ * hub's own roots) and capped at DISPATCH_CAP per window, counted from the journal so a restart
+ * does not reset it. Both refusals come before any journal line and before anything runs.
  */
 export async function startDispatch({ key, prompt, name } = {}, deps = {}) {
   if (!key) throw new Refusal('dispatch needs a project key');
   if (!prompt || !String(prompt).trim()) throw new Refusal('dispatch needs a non-empty prompt');
-  const config = deps.config ?? (await import('./contract.mjs')).loadConfig();
+  checkSessionName(name);
+  const config = deps.config ?? loadConfig();
   const logEvent = deps.logEvent ?? (await import('./ledger.mjs')).logEvent;
   const portfolio = deps.portfolio
     ? await deps.portfolio()
     : await (deps.mergedPortfolio ?? (await import('./hub.mjs')).mergedPortfolio)(config);
   const project = (portfolio?.projects ?? []).find((p) => p.key === key);
   if (!project) throw new Refusal(`no project ${key} in the portfolio`);
+
+  const local = project.deviceId === config.deviceId;
+  let localReq;
+  if (local) {
+    // The portfolio row is data; the path it carries is only trusted once it passes confinement.
+    localReq = validateDispatchBody({ path: project.path, prompt: String(prompt), name }, config);
+    const readJournal = deps.readJournal ?? (await import('./ledger.mjs')).readJournal;
+    const since = (deps.now?.() ?? Date.now()) - DISPATCH_CAP_WINDOW_MS;
+    const recent = (readJournal() ?? []).filter((l) => l?.kind === 'dispatch' && l.state === 'requested'
+      && l.deviceId === config.deviceId && Date.parse(l.at) >= since);
+    if (recent.length >= DISPATCH_CAP) throw new Refusal(DISPATCH_CAP_MESSAGE, { status: 429 });
+  }
 
   const requested = logEvent('dispatch', { key, state: 'requested', prompt: String(prompt), deviceId: project.deviceId, ...(name ? { name } : {}) });
   const runId = requested.id;
@@ -158,8 +183,8 @@ export async function startDispatch({ key, prompt, name } = {}, deps = {}) {
 
   let result;
   try {
-    if (project.deviceId === config.deviceId) {
-      result = await (deps.runLocalDispatch ?? runLocalDispatch)({ path: project.path, prompt, name }, deps.localDeps ?? { config });
+    if (local) {
+      result = await (deps.runLocalDispatch ?? runLocalDispatch)({ path: localReq.path, prompt, name }, deps.localDeps ?? { config });
     } else {
       const peer = (config.peers ?? []).find((p) => p.deviceId === project.deviceId);
       if (!peer) throw new Error(`no peer configured for device ${project.deviceId}`);
@@ -178,29 +203,22 @@ export async function startDispatch({ key, prompt, name } = {}, deps = {}) {
   return out;
 }
 
-/** POST JSON to a peer collector with its bearer token; throws on network, timeout, non-2xx or bad JSON. */
-export async function postPeer(peer, route, body, { fetchImpl = globalThis.fetch, timeoutMs = 15_000 } = {}) {
-  const url = `${String(peer.url).replace(/\/+$/, '')}${route}`;
-  const ctrl = new AbortController();
-  let timedOut = false;
-  const timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, timeoutMs);
-  try {
-    let res;
-    try {
-      res = await fetchImpl(url, {
-        method: 'POST', signal: ctrl.signal,
-        headers: { Authorization: `Bearer ${peer.token ?? ''}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-    } catch (e) {
-      throw new Error(timedOut ? `peer ${peer.deviceId ?? peer.url} timed out after ${timeoutMs} ms` : `peer ${peer.deviceId ?? peer.url} unreachable: ${e?.message || e}`);
-    }
-    const text = await res.text().catch(() => '');
-    let json; try { json = JSON.parse(text); } catch { json = undefined; }
-    if (res.status < 200 || res.status > 299) throw new Error(`peer answered HTTP ${res.status}${json?.error ? `: ${json.error}` : ''}`);
-    if (!json || typeof json !== 'object') throw new Error('peer answered with bad JSON');
-    return json;
-  } finally {
-    clearTimeout(timer);
+/**
+ * POST JSON to a peer collector, signed; the reply's signature is verified over the exact bytes
+ * received before they are parsed. Throws on network, timeout, a refused or unsigned reply
+ * (a Refusal `peer response signature invalid`), non-2xx or bad JSON.
+ */
+export async function postPeer(peer, route, body, { fetchImpl = globalThis.fetch, timeoutMs = 15_000, now } = {}) {
+  const who = peer.deviceId ?? peer.url;
+  const r = await signedExchange(peer, { method: 'POST', route, body, fetchImpl, timeoutMs, ...(typeof now === 'function' ? { now } : {}) });
+  if (!r.ok) {
+    if (r.code === 'signature') throw new Refusal(PEER_SIG_INVALID, { peer: who });
+    if (r.code === 'timeout') throw new Error(`peer ${who} timed out after ${timeoutMs} ms`);
+    if (r.code === 'unreachable') throw new Error(`peer ${who} ${r.error}`);
+    throw new Error(`peer ${who}: ${r.error}`);
   }
+  let json; try { json = JSON.parse(r.text); } catch { json = undefined; }
+  if (r.status < 200 || r.status > 299) throw new Error(`peer answered HTTP ${r.status}${json?.error ? `: ${json.error}` : ''}`);
+  if (!json || typeof json !== 'object') throw new Error('peer answered with bad JSON');
+  return json;
 }

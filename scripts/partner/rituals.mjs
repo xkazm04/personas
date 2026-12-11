@@ -4,6 +4,7 @@
 
 import { pathToFileURL } from 'node:url';
 import { RITUALS, journalPath, loadConfig, readJsonl } from './contract.mjs';
+import { UNTRUSTED_NOTICE } from './auth.mjs';
 
 /** "HH:MM" -> minutes since local midnight; NaN for anything else. */
 function minutesOf(hhmm) {
@@ -104,6 +105,23 @@ export async function tick(deps = {}) {
   return { due, blocked, quiet: false, errors };
 }
 
+/**
+ * The line the partner session reads. A blocked item's question and options were written by
+ * another session, so they are printed under `untrusted`, and the line opens with the notice.
+ * (tick result) => the same shape with blocked rows relabelled
+ */
+export function printable(out) {
+  if (!out?.blocked?.length) return out;
+  const blocked = out.blocked.map((i) => {
+    const row = { id: i.id, source: i.source, deviceId: i.deviceId, permission: !!i.ref?.permission };
+    if (i.project) row.project = i.project;
+    if (i.waitingSince) row.waitingSince = i.waitingSince;
+    row.untrusted = { question: i.question, options: i.options ?? [] };
+    return row;
+  });
+  return { notice: UNTRUSTED_NOTICE, ...out, blocked };
+}
+
 async function main() {
   const cmd = process.argv[2];
   if (cmd !== 'tick') {
@@ -112,7 +130,7 @@ async function main() {
     return;
   }
   const out = await tick();
-  process.stdout.write(JSON.stringify(out) + '\n');
+  process.stdout.write(JSON.stringify(printable(out)) + '\n');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

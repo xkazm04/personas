@@ -129,14 +129,32 @@ export function acquireLock({ waitMs = LOCK_WAIT_MS, staleMs = LOCK_STALE_MS } =
   for (;;) {
     try {
       const fd = fs.openSync(p, 'wx');
-      fs.writeSync(fd, `${process.pid} ${nowIso()}\n`);
-      return () => { try { fs.closeSync(fd); } catch { /* already closed */ } try { fs.unlinkSync(p); } catch { /* gone */ } };
+      const mine = `${process.pid} ${mintId()} ${nowIso()}\n`;
+      fs.writeSync(fd, mine);
+      return () => {
+        try { fs.closeSync(fd); } catch { /* already closed */ }
+        // Unlink only a lock that is still ours: if it was broken as stale and taken again, the
+        // file at this path belongs to someone else now.
+        try { if (fs.readFileSync(p, 'utf8') === mine) fs.unlinkSync(p); } catch { /* gone */ }
+      };
     } catch (e) {
       if (e.code !== 'EEXIST' && e.code !== 'EPERM' && e.code !== 'EBUSY') throw e;
     }
     try {
       const age = Date.now() - fs.statSync(p).mtimeMs;
-      if (age > staleMs) { fs.unlinkSync(p); continue; }
+      if (age > staleMs) {
+        // Break it by RENAMING to a name only this process uses, then unlinking that. Two breakers
+        // cannot both win the rename, and a plain unlink here could delete the fresh lock a faster
+        // breaker had already taken at the same path.
+        const dead = `${p}.stale.${process.pid}.${mintId()}`;
+        try {
+          fs.renameSync(p, dead);
+          const stillStale = Date.now() - fs.statSync(dead).mtimeMs > staleMs;
+          // The file renamed was a fresh lock (taken between the stat and the rename): put it back.
+          if (!stillStale && !fs.existsSync(p)) fs.renameSync(dead, p); else fs.unlinkSync(dead);
+        } catch { /* another breaker won the rename, or the holder released it */ }
+        continue;
+      }
     } catch { continue; /* vanished between open and stat: try again at once */ }
     if (Date.now() >= deadline) throw new Refusal('journal lock busy', { lock: p, waitedMs: waitMs });
     sleepSync(LOCK_RETRY_MS);
