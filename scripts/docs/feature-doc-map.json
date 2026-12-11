@@ -548,8 +548,7 @@
     {
       "doc": "docs/features/partner/README.md",
       "sourceGlobs": [
-        "scripts/partner/**",
-        ".claude/skills/partner/**"
+        "scripts/partner/**"
       ]
     },
     {
