@@ -105,8 +105,11 @@ pub struct Dispatched {
     /// payload beyond a `rationale` string — the dispatcher logs it but
     /// otherwise ignores the body.
     pub requests_continuation: bool,
-    /// Any malformed op blocks we encountered. Logged but otherwise
-    /// silent — never block the turn for a syntax error.
+    /// Dev-facing log lines for ops that did nothing. NOT a channel to
+    /// Athena: nothing in the turn pipeline reads this field (only the bench
+    /// harness does). A refusal she must act on goes through
+    /// `read_ops::note_op_rejection` / `refuse_proposal`, which append a System
+    /// episode she reads at the top of her next turn.
     pub warnings: Vec<String>,
     /// `PROGRESS:` conversational asides Athena emitted mid-turn, in order.
     /// Stripped from the final reply (above) and persisted by session.rs as

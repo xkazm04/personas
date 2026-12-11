@@ -1310,7 +1310,7 @@ fn seed_read_op_rows(pool: &crate::db::DbPool) {
 fn every_read_op_has_a_dispatch_arm() {
     // Cheap guard against the divergence class these ops were shaped to
     // avoid: a read op that is neither handled here nor in
-    // ALLOWED_ACTIONS falls through to "rejected unknown action" and
+    // ALLOWED_ACTIONS falls through to "unknown action" and
     // silently does nothing.
     let pool = test_pool();
     for action in READ_OPS {
@@ -1320,9 +1320,7 @@ OP: {{"op": "propose_action", "action": "{action}", "params": {{"query": "anythi
         );
         let out = dispatch(&pool, "default", &text).expect("dispatch ok");
         assert!(
-            !out.warnings
-                .iter()
-                .any(|w| w.contains("rejected unknown action")),
+            !out.warnings.iter().any(|w| w.contains("unknown action")),
             "`{action}` has no dispatch arm: {:?}",
             out.warnings
         );
@@ -2481,4 +2479,91 @@ mod layered_voice {
         assert_eq!(stats.reports_per_day, Some(1.0 / 7.0));
         Ok(())
     }
+}
+
+// -- propose_action refusals reach Athena in-band -----------------------------
+
+fn proposal_notes(pool: &UserDbPool, session: &str) -> Vec<String> {
+    crate::companion::brain::episodic::list_recent(pool, session, 20)
+        .expect("episodes")
+        .into_iter()
+        .filter(|e| e.content.starts_with("[dispatcher]"))
+        .map(|e| e.content)
+        .collect()
+}
+
+fn approval_rows(pool: &UserDbPool, session: &str) -> i64 {
+    pool.get()
+        .expect("conn")
+        .query_row(
+            "SELECT COUNT(*) FROM companion_approval WHERE session_id = ?1",
+            [session],
+            |r| r.get(0),
+        )
+        .expect("count")
+}
+
+#[test]
+fn an_unknown_proposed_kind_is_refused_in_band_with_kind_and_reason() {
+    let _home = crate::companion::brain::test_home::TestHome::new("refusal_unknown_kind");
+    let pool = crate::db::init_test_user_db().expect("user db");
+    let session = "refusal-unknown-kind";
+    let text = "Prose.\nOP: {\"op\":\"propose_action\",\"action\":\"frobnicate_everything\",\"params\":{}}";
+    let out = dispatch(&pool, session, text).expect("dispatch ok");
+    assert!(out.approvals.is_empty());
+    assert_eq!(approval_rows(&pool, session), 0, "a refusal files no card");
+    let notes = proposal_notes(&pool, session);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("frobnicate_everything"), "{}", notes[0]);
+    assert!(notes[0].contains("unknown action"), "{}", notes[0]);
+}
+
+#[test]
+fn a_fact_proposal_without_sources_names_the_missing_field() {
+    let _home = crate::companion::brain::test_home::TestHome::new("refusal_no_sources");
+    let pool = crate::db::init_test_user_db().expect("user db");
+    let session = "refusal-no-sources";
+    let text =
+        "OP: {\"op\":\"propose_action\",\"action\":\"write_fact\",\"params\":{\"fact\":\"x\"}}";
+    let out = dispatch(&pool, session, text).expect("dispatch ok");
+    assert!(out.approvals.is_empty());
+    assert_eq!(approval_rows(&pool, session), 0);
+    let notes = proposal_notes(&pool, session);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes[0].contains("write_fact") && notes[0].contains("sources"),
+        "{}",
+        notes[0]
+    );
+}
+
+#[test]
+fn a_malformed_op_line_is_refused_in_band() {
+    let _home = crate::companion::brain::test_home::TestHome::new("refusal_parse_error");
+    let pool = crate::db::init_test_user_db().expect("user db");
+    let session = "refusal-parse-error";
+    let out = dispatch(&pool, session, "OP: {\"op\": \"propose_action\", nope").expect("ok");
+    assert!(out.approvals.is_empty());
+    let notes = proposal_notes(&pool, session);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("not valid JSON"), "{}", notes[0]);
+}
+
+#[test]
+fn a_valid_proposal_leaves_no_refusal_note() {
+    let _home = crate::companion::brain::test_home::TestHome::new("refusal_none");
+    let pool = crate::db::init_test_user_db().expect("user db");
+    let session = "refusal-none";
+    let kind = ALLOWED_ACTIONS
+        .iter()
+        .find(|k| **k == "write_fact")
+        .copied()
+        .expect("write_fact is an allowed action");
+    let text = format!(
+        "OP: {{\"op\":\"propose_action\",\"action\":\"{kind}\",\"params\":{{\"fact\":\"x\",\"sources\":[\"ep_1\"]}}}}"
+    );
+    let out = dispatch(&pool, session, &text).expect("dispatch ok");
+    assert_eq!(out.approvals.len(), 1, "{:?}", out.warnings);
+    assert_eq!(approval_rows(&pool, session), 1);
+    assert!(proposal_notes(&pool, session).is_empty());
 }

@@ -16,7 +16,7 @@ use super::catalog::{
 use super::envelope::{repair_op_json, OpEnvelope};
 use super::read_ops::{
     describe_context, describe_persona, describe_skill, list_runner_tasks, list_teams,
-    note_op_rejection, note_read_op_result,
+    note_op_rejection, note_read_op_result, refuse_proposal,
 };
 use super::research;
 use super::types::{
@@ -2366,15 +2366,23 @@ pub fn dispatch_with_sys(
             }
             Ok(mut env) if env.op == "propose_action" => {
                 if !ALLOWED_ACTIONS.contains(&env.action.as_str()) {
-                    out.warnings
-                        .push(format!("rejected unknown action `{}`", env.action));
+                    let w = refuse_proposal(
+                        pool,
+                        session_id,
+                        &env.action,
+                        "unknown action: that kind does not exist; propose one of your \
+                         documented actions, or tell the user plainly what you cannot do",
+                    );
+                    out.warnings.push(w);
                     cleaned_lines.push(line);
                     continue;
                 }
                 // Anti-hallucination guard: a write_fact proposal without
-                // any source episodes is rejected at parse time. Athena
-                // sees the warning in the next turn's system context and
-                // can re-propose with proper provenance.
+                // any source episodes is rejected at parse time. Every refusal
+                // in this arm goes through `refuse_proposal`, which appends a
+                // System episode (kind + reason) so Athena reads it at the top
+                // of her next turn and can re-propose with proper provenance.
+                // `out.warnings` alone never reaches her.
                 if env.action == "write_fact" || env.action == "write_procedural" {
                     let has_sources = env
                         .params
@@ -2385,10 +2393,13 @@ pub fn dispatch_with_sys(
                                 .any(|x| x.as_str().is_some_and(|s| !s.is_empty()))
                         });
                     if !has_sources {
-                        out.warnings.push(format!(
-                            "rejected {action}: `sources` (episode_id list) must be non-empty",
-                            action = env.action
-                        ));
+                        let w = refuse_proposal(
+                            pool,
+                            session_id,
+                            &env.action,
+                            "`sources` (episode_id list) must be non-empty",
+                        );
+                        out.warnings.push(w);
                         cleaned_lines.push(line);
                         continue;
                     }
@@ -2405,10 +2416,13 @@ pub fn dispatch_with_sys(
                         .and_then(|v| v.as_array())
                         .is_some_and(|arr| !arr.is_empty());
                     if !has_items {
-                        out.warnings.push(
-                            "rejected backlog_apply_triage: `items` must be a non-empty array"
-                                .to_string(),
+                        let w = refuse_proposal(
+                            pool,
+                            session_id,
+                            &env.action,
+                            "`items` must be a non-empty array",
                         );
+                        out.warnings.push(w);
                         cleaned_lines.push(line);
                         continue;
                     }
@@ -2417,7 +2431,7 @@ pub fn dispatch_with_sys(
                 // Approve button can only fail — and the operator would read
                 // the failure as "the reconnect is broken" rather than "the
                 // proposal was empty". Reject it here, where the model reads
-                // the warning and can re-emit with the id it has.
+                // the refusal note and can re-emit with the id it has.
                 if env.action == "reconnect_credential"
                     && env
                         .params
@@ -2429,11 +2443,14 @@ pub fn dispatch_with_sys(
                         // stabilised in 1.82 (`clippy::incompatible_msrv`).
                         .map_or(true, str::is_empty)
                 {
-                    out.warnings.push(
-                        "rejected reconnect_credential: `credential_id` must be a non-empty \
-                         credential id — name the credential the app flagged, never guess one"
-                            .to_string(),
+                    let w = refuse_proposal(
+                        pool,
+                        session_id,
+                        &env.action,
+                        "`credential_id` must be a non-empty credential id; name the credential \
+                         the app flagged, never guess one",
                     );
+                    out.warnings.push(w);
                     cleaned_lines.push(line);
                     continue;
                 }
@@ -2456,10 +2473,12 @@ pub fn dispatch_with_sys(
                         .map(str::trim)
                         .unwrap_or("");
                     if !crate::commands::companion::approvals::BROWSER_WRITE_TOOLS.contains(&tool) {
-                        out.warnings.push(format!(
-                            "rejected browser_act: `tool` must be one of {} (got `{tool}`)",
+                        let reason = format!(
+                            "`tool` must be one of {} (got `{tool}`)",
                             crate::commands::companion::approvals::BROWSER_WRITE_TOOLS.join(", ")
-                        ));
+                        );
+                        let w = refuse_proposal(pool, session_id, &env.action, &reason);
+                        out.warnings.push(w);
                         cleaned_lines.push(line);
                         continue;
                     }
@@ -2477,10 +2496,13 @@ pub fn dispatch_with_sys(
                         // stabilised in 1.82 (`clippy::incompatible_msrv`).
                         .map_or(true, str::is_empty)
                 {
-                    out.warnings.push(
-                        "rejected browser_request_site: `origin` must be an http(s) URL or origin"
-                            .to_string(),
+                    let w = refuse_proposal(
+                        pool,
+                        session_id,
+                        &env.action,
+                        "`origin` must be an http(s) URL or origin",
                     );
+                    out.warnings.push(w);
                     cleaned_lines.push(line);
                     continue;
                 }
@@ -2496,10 +2518,14 @@ pub fn dispatch_with_sys(
                         .and_then(|v| v.as_str())
                         .is_some_and(personas_core::models::is_origin_pattern)
                 {
-                    out.warnings.push(
-                        "rejected browser_request_site: `origin` must be ONE concrete origin,                          not a wildcard pattern — the operator adds a pattern row under                          Browser > Whitelist"
-                            .to_string(),
+                    let w = refuse_proposal(
+                        pool,
+                        session_id,
+                        &env.action,
+                        "`origin` must be ONE concrete origin, not a wildcard pattern; the \
+                         operator adds a pattern row under Browser > Whitelist",
                     );
+                    out.warnings.push(w);
                     cleaned_lines.push(line);
                     continue;
                 }
@@ -2519,11 +2545,13 @@ pub fn dispatch_with_sys(
                             "value",
                         ];
                         if let Some(bad) = NEVER.iter().find(|k| obj.contains_key(**k)) {
-                            out.warnings.push(format!(
-                                "rejected browser_login: it carries no credential material — drop `{bad}`. \
+                            let reason = format!(
+                                "it carries no credential material; drop `{bad}`. \
                                  Personas fills the vault credential the operator bound to the origin; \
                                  never ask the user for a value and never put one in an op."
-                            ));
+                            );
+                            let w = refuse_proposal(pool, session_id, &env.action, &reason);
+                            out.warnings.push(w);
                             cleaned_lines.push(line);
                             continue;
                         }
@@ -2537,17 +2565,18 @@ pub fn dispatch_with_sys(
                     if let Some(arr) = env.params.get("diffs").and_then(|v| v.as_array()) {
                         use crate::companion::brain::identity::{IdentityDiff, MAX_DIFFS_PER_OP};
                         if arr.is_empty() || arr.len() > MAX_DIFFS_PER_OP {
-                            out.warnings.push(format!(
-                                "rejected update_identity: 1..={MAX_DIFFS_PER_OP} diffs required, got {}",
-                                arr.len()
-                            ));
+                            let reason =
+                                format!("1..={MAX_DIFFS_PER_OP} diffs required, got {}", arr.len());
+                            let w = refuse_proposal(pool, session_id, &env.action, &reason);
+                            out.warnings.push(w);
                             cleaned_lines.push(line);
                             continue;
                         }
                         if let Some(err) = arr.iter().find_map(|d| IdentityDiff::from_json(d).err())
                         {
-                            out.warnings
-                                .push(format!("rejected update_identity: {err}"));
+                            let w =
+                                refuse_proposal(pool, session_id, &env.action, &err.to_string());
+                            out.warnings.push(w);
                             cleaned_lines.push(line);
                             continue;
                         }
@@ -2602,7 +2631,13 @@ pub fn dispatch_with_sys(
                 match insert_approval(pool, session_id, &env) {
                     Ok(created) => out.approvals.push(created),
                     Err(e) => {
-                        out.warnings.push(format!("approval insert failed: {e}"));
+                        let w = refuse_proposal(
+                            pool,
+                            session_id,
+                            &env.action,
+                            &format!("approval insert failed: {e}"),
+                        );
+                        out.warnings.push(w);
                         cleaned_lines.push(line);
                     }
                 }
@@ -2623,7 +2658,13 @@ pub fn dispatch_with_sys(
                 // rather than leaking raw/broken JSON into the bubble and
                 // the persisted episode. The warning carries the parse
                 // error for diagnosis.
-                out.warnings.push(format!("op parse error: {e}"));
+                let w = refuse_proposal(
+                    pool,
+                    session_id,
+                    "propose_action",
+                    &format!("the op line was not valid JSON ({e}); put the whole op on ONE line"),
+                );
+                out.warnings.push(w);
             }
         }
     }
