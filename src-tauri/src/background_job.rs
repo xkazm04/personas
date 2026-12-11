@@ -1432,7 +1432,7 @@ mod tests {
     #[test]
     fn spawn_guarded_runs_from_a_thread_with_no_runtime() {
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        let worker = std::thread::spawn(move || {
             assert!(tokio::runtime::Handle::try_current().is_err());
             spawn_guarded(
                 "no-runtime test",
@@ -1442,9 +1442,10 @@ mod tests {
                 },
                 |_msg| async {},
             );
-        })
-        .join()
-        .expect("spawning from a runtime-less thread must not panic");
+        });
+        worker
+            .join()
+            .expect("spawning from a runtime-less thread must not panic");
         assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(42));
     }
 }
