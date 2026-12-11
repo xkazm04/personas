@@ -27,25 +27,23 @@ use std::path::PathBuf;
 #[cfg(feature = "ml")]
 use std::sync::Arc;
 
-#[cfg(feature = "ml")]
 use rusqlite::params;
 
 #[cfg(feature = "ml")]
 use crate::companion::brain::embeddings;
-#[cfg(feature = "ml")]
 use crate::companion::brain::util;
-#[cfg(feature = "ml")]
 use crate::db::UserDbPool;
 #[cfg(feature = "ml")]
 use crate::engine::embedder::EmbeddingManager;
-#[cfg(feature = "ml")]
 use crate::error::AppError;
 
 /// Curated allowlist — 24 docs that capture Personas' philosophy and
 /// architecture without dragging in handoffs, test logs, or stale plans.
 /// Paths are relative to the docs root (the directory whose entries
 /// include `concepts/`).
-#[cfg(feature = "ml")]
+///
+/// Not `ml`-gated: the keyword-index repair ([`repair_keyword_index`]) runs on
+/// the lite build too, and it needs the same chunking the ingest uses.
 const INCLUDED_DOCS: &[&str] = &[
     // Personas — the core ontology (data model, capabilities, governance).
     "features/personas/01-data-model.md",
@@ -193,7 +191,6 @@ const EMBEDDED_DOCS: &[(&str, &str)] = &[
 /// Soft target — sections larger than this are split further. Generous
 /// because Athena reads markdown well and we'd rather keep a logical
 /// section together than split it just for tidiness.
-#[cfg(feature = "ml")]
 const CHUNK_SOFT_CAP_BYTES: usize = 8_000;
 
 /// Iterate every embedded doc as `(relative_path, content)` pairs. Used by
@@ -353,7 +350,6 @@ pub async fn ingest_all(
 
 // ── chunking ────────────────────────────────────────────────────────────
 
-#[cfg(feature = "ml")]
 #[derive(Debug, Clone)]
 struct DoctrineChunk {
     /// `<rel_path>#<heading_anchor>` — also the upsert key.
@@ -361,10 +357,10 @@ struct DoctrineChunk {
     /// Markdown body of the section, *including* the heading line if any.
     content: String,
     /// sha256 of `content`.
+    #[cfg_attr(not(feature = "ml"), allow(dead_code))]
     content_hash: String,
 }
 
-#[cfg(feature = "ml")]
 fn chunk_markdown(rel_path: &str, body: &str) -> Vec<DoctrineChunk> {
     let mut chunks = Vec::new();
     let mut current_heading = String::new();
@@ -422,7 +418,6 @@ fn chunk_markdown(rel_path: &str, body: &str) -> Vec<DoctrineChunk> {
 /// Split a section that's larger than `cap` bytes. Tries H3 boundaries
 /// first, then falls back to hard byte splits at line boundaries (never
 /// splitting mid-line). Keeps each piece under cap when possible.
-#[cfg(feature = "ml")]
 fn split_oversized(content: &str, cap: usize) -> Vec<String> {
     if content.len() <= cap {
         return vec![content.to_string()];
@@ -450,12 +445,10 @@ fn split_oversized(content: &str, cap: usize) -> Vec<String> {
     out
 }
 
-#[cfg(feature = "ml")]
 fn slugify(s: &str) -> String {
     util::slugify(s, "section", None)
 }
 
-#[cfg(feature = "ml")]
 fn sha256_hex(s: &str) -> String {
     util::sha256_hex(s)
 }
@@ -492,7 +485,15 @@ async fn upsert_chunk(
 
     match existing {
         Some((id, prior_hash)) if prior_hash == chunk.content_hash => {
-            // Hash unchanged. Try to fill in a missing vec entry — happens
+            // Hash unchanged. The keyword row first: it needs no embedder and
+            // is the ONLY lane on a lite build. A node that predates the FTS
+            // mirror (or lost its row) used to stay unindexed forever because
+            // this arm only ever looked at the vector.
+            {
+                let conn = pool.get()?;
+                ensure_fts_row(&conn, &id, &chunk.content, &chunk.file_path)?;
+            }
+            // Then try to fill in a missing vec entry — happens
             // when the embedder panicked on a previous ingest and the row
             // was inserted without a vector. Best-effort, ignore failure.
             if !has_vec_entry(pool, &id).unwrap_or(true) {
@@ -513,14 +514,9 @@ async fn upsert_chunk(
                      WHERE id = ?4",
                     params![chunk.content_hash, excerpt, now, id],
                 )?;
-                conn.execute(
-                    "UPDATE companion_fts SET body = ?1, tags = ?2 WHERE node_id = ?3",
-                    params![
-                        chunk.content,
-                        format!("doctrine path:{}", chunk.file_path),
-                        id
-                    ],
-                )?;
+                // Replace, not UPDATE: an UPDATE touches 0 rows when the mirror
+                // is missing, which is exactly the node that needs it.
+                put_fts_row(&conn, &id, &chunk.content, &chunk.file_path)?;
                 // Drop old vector row; we'll insert fresh below.
                 conn.execute(
                     "DELETE FROM companion_embedding WHERE node_id = ?1",
@@ -552,14 +548,7 @@ async fn upsert_chunk(
                         now
                     ],
                 )?;
-                conn.execute(
-                    "INSERT INTO companion_fts (node_id, body, tags) VALUES (?1, ?2, ?3)",
-                    params![
-                        id,
-                        chunk.content,
-                        format!("doctrine path:{}", chunk.file_path)
-                    ],
-                )?;
+                put_fts_row(&conn, &id, &chunk.content, &chunk.file_path)?;
             }
             // Same best-effort as the Update path: row sticks even if
             // embedding fails. has_vec_entry() check on next ingest will
@@ -568,6 +557,118 @@ async fn upsert_chunk(
                 tracing::debug!(node_id = %id, error = %e, "doctrine: embed-on-insert failed");
             }
             Ok(UpsertOutcome::Inserted)
+        }
+    }
+}
+
+// ── keyword mirror ──────────────────────────────────────────────────────
+
+/// The `companion_fts.tags` value every doctrine row carries.
+fn fts_tags(file_path: &str) -> String {
+    format!("doctrine path:{file_path}")
+}
+
+/// Write a doctrine node's keyword row, replacing any row it already has.
+///
+/// DELETE then INSERT because `companion_fts` is an FTS5 table with no unique
+/// key on `node_id`: a bare INSERT would duplicate, a bare UPDATE would touch
+/// nothing for a node that has no row.
+fn put_fts_row(
+    conn: &rusqlite::Connection,
+    node_id: &str,
+    body: &str,
+    file_path: &str,
+) -> Result<(), AppError> {
+    conn.execute(
+        "DELETE FROM companion_fts WHERE node_id = ?1",
+        params![node_id],
+    )?;
+    conn.execute(
+        "INSERT INTO companion_fts (node_id, body, tags) VALUES (?1, ?2, ?3)",
+        params![node_id, body, fts_tags(file_path)],
+    )?;
+    Ok(())
+}
+
+/// Write the keyword row only when the node has none. Returns whether it
+/// wrote. A present row is left alone (its body is current: this is the
+/// hash-unchanged path).
+fn ensure_fts_row(
+    conn: &rusqlite::Connection,
+    node_id: &str,
+    body: &str,
+    file_path: &str,
+) -> Result<bool, AppError> {
+    let present: i64 = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM companion_fts WHERE node_id = ?1)",
+        params![node_id],
+        |r| r.get(0),
+    )?;
+    if present != 0 {
+        return Ok(false);
+    }
+    put_fts_row(conn, node_id, body, file_path)?;
+    Ok(true)
+}
+
+/// Give every existing doctrine node its keyword row, without an embedder.
+///
+/// This is the lite build's half of the ingest: [`ingest_all`] needs the
+/// embedding manager and so does not exist there, which left every doctrine
+/// node written before the FTS mirror unreachable by the one lane that build
+/// has. Chunks are re-derived from the same curated docs with the same keys
+/// the ingest uses, so a row repaired here is identical to one the ingest
+/// would have written. Nodes with no matching chunk (renamed or removed docs)
+/// are left to the ingest's prune. Never creates a node.
+///
+/// Returns how many rows it wrote.
+pub fn repair_keyword_index(pool: &UserDbPool) -> Result<usize, AppError> {
+    let root = find_docs_root();
+    let conn = pool.get()?;
+    let mut written = 0;
+    for rel in INCLUDED_DOCS {
+        let Some(body) = read_curated_doc(rel, root.as_deref()) else {
+            continue;
+        };
+        for chunk in chunk_markdown(rel, &body) {
+            let id: Option<String> = conn
+                .query_row(
+                    "SELECT id FROM companion_node WHERE kind = 'doctrine' AND file_path = ?1",
+                    params![chunk.file_path],
+                    |r| r.get(0),
+                )
+                .ok();
+            let Some(id) = id else { continue };
+            if ensure_fts_row(&conn, &id, &chunk.content, &chunk.file_path)? {
+                written += 1;
+            }
+        }
+    }
+    Ok(written)
+}
+
+static KEYWORD_REPAIR_DONE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Run [`repair_keyword_index`] once per process (latched only on success, so
+/// a transient lock does not become permanent) and never fail the caller.
+pub fn maybe_repair_keyword_index(pool: &UserDbPool) {
+    use std::sync::atomic::Ordering;
+    if KEYWORD_REPAIR_DONE.load(Ordering::Relaxed) {
+        return;
+    }
+    match repair_keyword_index(pool) {
+        Ok(n) => {
+            KEYWORD_REPAIR_DONE.store(true, Ordering::Relaxed);
+            if n > 0 {
+                tracing::info!(
+                    rows = n,
+                    "companion: restored missing doctrine keyword rows"
+                );
+            }
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "companion: doctrine keyword repair failed (will retry)");
         }
     }
 }
@@ -626,3 +727,103 @@ fn short_random() -> String {
 // Path is intentionally unused on builds without the ml feature — silence.
 #[cfg(not(feature = "ml"))]
 fn _silence_unused(_p: &Path) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::companion::brain::test_home::TestHome;
+    use personas_db::PoolExt;
+
+    fn fts_count(pool: &UserDbPool, id: &str) -> i64 {
+        pool.conn("doctrine_test::fts_count")
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM companion_fts WHERE node_id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    /// Insert a doctrine node with NO keyword row: the shape of the 283 live
+    /// nodes. The key is a real chunk key so the repair can find it.
+    fn seed_unindexed_node(pool: &UserDbPool, id: &str, file_path: &str) {
+        pool.conn("doctrine_test::seed")
+            .unwrap()
+            .execute(
+                "INSERT INTO companion_node (id, kind, file_path, content_hash, importance, body_excerpt, created_at, updated_at)
+                 VALUES (?1, 'doctrine', ?2, 'h', 3, 'x', '2026-08-01T00:00:00Z', '2026-08-01T00:00:00Z')",
+                params![id, file_path],
+            )
+            .unwrap();
+    }
+
+    fn first_chunk_key() -> String {
+        let (rel, body) = EMBEDDED_DOCS[0];
+        chunk_markdown(rel, body)[0].file_path.clone()
+    }
+
+    /// Fail-before: the UPDATE arm touched 0 rows for a node with no mirror.
+    #[test]
+    fn put_fts_row_creates_a_missing_row_and_replaces_an_existing_one() {
+        let pool = crate::db::init_test_user_db().unwrap();
+        let conn = pool.get().unwrap();
+        put_fts_row(&conn, "doc_a", "first body", "a.md#x").unwrap();
+        assert_eq!(fts_count(&pool, "doc_a"), 1, "created from nothing");
+        put_fts_row(&conn, "doc_a", "second body", "a.md#x").unwrap();
+        assert_eq!(fts_count(&pool, "doc_a"), 1, "replaced, not duplicated");
+        let body: String = conn
+            .query_row(
+                "SELECT body FROM companion_fts WHERE node_id = 'doc_a'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(body, "second body");
+    }
+
+    #[test]
+    fn ensure_fts_row_writes_only_when_absent() {
+        let pool = crate::db::init_test_user_db().unwrap();
+        let conn = pool.get().unwrap();
+        assert!(ensure_fts_row(&conn, "doc_b", "body", "b.md#x").unwrap());
+        assert!(!ensure_fts_row(&conn, "doc_b", "other", "b.md#x").unwrap());
+        assert_eq!(fts_count(&pool, "doc_b"), 1);
+    }
+
+    /// The lite-build repair: a node with no keyword row gets one, a second
+    /// pass writes nothing, and a node that is not a doctrine chunk is not
+    /// invented.
+    #[test]
+    fn repair_gives_an_unindexed_doctrine_node_its_keyword_row() {
+        let _home = TestHome::new("doctrine_repair");
+        let pool = crate::db::init_test_user_db().unwrap();
+        let key = first_chunk_key();
+        seed_unindexed_node(&pool, "doc_seed1", &key);
+        seed_unindexed_node(&pool, "doc_stale", "gone/doc.md#nowhere");
+        assert_eq!(fts_count(&pool, "doc_seed1"), 0, "fail-before: no row");
+
+        assert_eq!(repair_keyword_index(&pool).unwrap(), 1);
+        assert_eq!(fts_count(&pool, "doc_seed1"), 1);
+        assert_eq!(
+            fts_count(&pool, "doc_stale"),
+            0,
+            "a node with no chunk is left to the ingest prune"
+        );
+        assert_eq!(repair_keyword_index(&pool).unwrap(), 0, "idempotent");
+
+        // And the row is findable through the real keyword lane.
+        let (rel, body) = EMBEDDED_DOCS[0];
+        let chunk = &chunk_markdown(rel, body)[0];
+        let word = chunk
+            .content
+            .split_whitespace()
+            .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
+            .find(|w| w.len() >= 6)
+            .expect("a searchable word")
+            .to_string();
+        let hits =
+            crate::companion::brain::keyword::search_kind(&pool, &word, "doctrine", 5).unwrap();
+        assert!(hits.contains(&"doc_seed1".to_string()), "word {word:?}");
+    }
+}

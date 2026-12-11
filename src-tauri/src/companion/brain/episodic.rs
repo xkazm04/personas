@@ -227,6 +227,9 @@ pub fn retier_machine_episodes(pool: &UserDbPool) -> Result<usize, AppError> {
 /// schedules is a maintenance write that never happens.
 pub fn maybe_retier_machine_episodes(pool: &UserDbPool) {
     use std::sync::atomic::Ordering;
+    // Brain index maintenance rides this hook: it is the one once-per-process
+    // door on the recall path that sits inside the brain's own files.
+    super::doctrine::maybe_repair_keyword_index(pool);
     if MACHINE_RETIER_DONE.load(Ordering::Relaxed) {
         return;
     }
