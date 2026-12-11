@@ -1179,6 +1179,17 @@ CREATE INDEX IF NOT EXISTS idx_companion_fact_super ON companion_fact(supersedes
 -- not just deleting the table — the reader would silently return nothing.
 CREATE VIRTUAL TABLE IF NOT EXISTS companion_fts USING fts5(node_id UNINDEXED, body, tags);
 
+-- The store maintains the delete side of the mirror: removing a node by ANY
+-- path (purge, wipe, a hand-run DELETE) removes its keyword row, so the full
+-- body can never outlive the node in the index. `companion_fts` is a plain
+-- FTS5 table keyed by the UNINDEXED `node_id` column, so a plain DELETE is the
+-- right form. The insert side stays with the writers (their body and tags are
+-- not columns of `companion_node`). This script runs on every open and the
+-- statement is IF NOT EXISTS, so the step is idempotent.
+CREATE TRIGGER IF NOT EXISTS companion_node_fts_ad AFTER DELETE ON companion_node BEGIN
+    DELETE FROM companion_fts WHERE node_id = old.id;
+END;
+
 CREATE TABLE IF NOT EXISTS companion_approval (
     id               TEXT PRIMARY KEY,
     session_id       TEXT NOT NULL,
@@ -2642,6 +2653,26 @@ pub fn init_test_user_db() -> Result<UserDbPool, AppError> {
 #[cfg(test)]
 mod boot_tests {
     use super::*;
+
+    /// The keyword-row delete trigger exists in a fresh schema, and applying the
+    /// schema again (every boot does) neither fails nor duplicates it.
+    #[test]
+    fn companion_node_delete_trigger_is_present_and_idempotent() -> Result<(), AppError> {
+        let pool = init_test_user_db()?;
+        let conn = pool.get()?;
+        let count = |conn: &rusqlite::Connection| -> i64 {
+            conn.query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name = 'companion_node_fts_ad'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(count(&conn), 1);
+        conn.execute_batch(COMPANION_SCHEMA)?;
+        assert_eq!(count(&conn), 1);
+        Ok(())
+    }
 
     /// Reopen smoke test for the REAL boot path (`init_db`) — the function the
     /// app calls on every launch. First call simulates a fresh install; the

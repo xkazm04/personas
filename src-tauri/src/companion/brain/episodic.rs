@@ -295,7 +295,7 @@ fn purge_nodes_inner(
             &format!("DELETE FROM companion_embedding WHERE node_id IN ({marks})"),
             args.as_slice(),
         );
-        delete_fts_rows(&tx, &format!("node_id IN ({marks})"), args.as_slice())?;
+        // The keyword row goes with the node: `companion_node_fts_ad` (schema).
         if side_tables {
             // Best-effort: each table exists in the real schema, and a missing
             // one must not roll back the primary purge.
@@ -319,27 +319,18 @@ fn purge_nodes_inner(
     Ok(removed)
 }
 
-/// The one statement that deletes keyword-index rows by hand: both the purge
-/// and the orphan sweep go through it, so the mirror's delete side has a single
-/// door (the insert side is [`index_episode`]).
-fn delete_fts_rows(
-    conn: &rusqlite::Connection,
-    predicate: &str,
-    args: &[&dyn rusqlite::ToSql],
-) -> Result<usize, rusqlite::Error> {
-    conn.execute(
-        &format!("DELETE FROM companion_fts WHERE {predicate}"),
-        args,
-    )
-}
-
 /// Delete `companion_fts` rows whose node no longer exists. Returns how many.
 ///
-/// One-off repair for what the old delete paths left behind; also a standing
-/// guard against any future writer that forgets the mirror on delete.
+/// One-off repair for what the old delete paths left behind. New deletes cannot
+/// orphan a row (`companion_node_fts_ad` removes it with the node), but a
+/// trigger cannot reach rows whose node is ALREADY gone, so this statement
+/// stays: it is the one hand-written keyword delete left.
 pub fn sweep_orphan_fts_rows(pool: &UserDbPool) -> Result<usize, AppError> {
     let conn = pool.get()?;
-    let n = delete_fts_rows(&conn, "node_id NOT IN (SELECT id FROM companion_node)", &[])?;
+    let n = conn.execute(
+        "DELETE FROM companion_fts WHERE node_id NOT IN (SELECT id FROM companion_node)",
+        [],
+    )?;
     Ok(n)
 }
 
@@ -1915,6 +1906,32 @@ mod forgetting_tests {
         Ok(())
     }
 
+    /// Fail-before: with no trigger, a plain SQL node delete left the body in
+    /// the keyword index.
+    #[test]
+    fn a_plain_sql_node_delete_removes_its_keyword_row() -> Result<(), AppError> {
+        let _home = TestHome::new("ep_fts_trigger");
+        let pool = crate::db::init_test_user_db()?;
+        let id = append_episode(&pool, "default", EpisodeRole::User, "trigger body").unwrap();
+        let conn = pool.get()?;
+        let fts = |conn: &rusqlite::Connection| -> i64 {
+            conn.query_row(
+                "SELECT COUNT(*) FROM companion_fts WHERE node_id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(fts(&conn), 1);
+        conn.execute("DELETE FROM companion_node WHERE id = ?1", params![id])?;
+        assert_eq!(
+            fts(&conn),
+            0,
+            "the trigger removes the mirror with the node"
+        );
+        Ok(())
+    }
+
     #[test]
     fn the_sweep_removes_only_rows_with_no_node() -> Result<(), AppError> {
         let _home = TestHome::new("ep_sweep");
@@ -1923,6 +1940,9 @@ mod forgetting_tests {
         {
             // Ghosts: index rows whose node was deleted behind the index's back.
             let conn = pool.get()?;
+            // The trigger would clean these up; drop it in this scratch DB so
+            // the orphans the sweep exists for can be made.
+            conn.execute_batch("DROP TRIGGER companion_node_fts_ad")?;
             for i in 0..3 {
                 let id = format!("ep_ghost{i}");
                 index_episode(
