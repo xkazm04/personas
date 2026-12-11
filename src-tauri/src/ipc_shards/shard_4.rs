@@ -137,6 +137,7 @@ pub(super) fn shard(
         commands::companion::brain::companion_delete_brain_item,
         commands::companion::brain::companion_reconcile_episodes,
         commands::companion::brain::companion_quarantine_brain_residue,
+        commands::companion::brain::companion_seed_identity,
         commands::companion::brain::companion_save_identity,
         commands::companion::brain::companion_correct_identity_claim,
         commands::companion::brain::companion_reembed_missing,

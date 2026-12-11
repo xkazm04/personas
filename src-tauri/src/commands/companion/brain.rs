@@ -26,6 +26,7 @@ use crate::companion::brain::episodic;
 use crate::companion::brain::goals;
 use crate::companion::brain::health;
 use crate::companion::brain::identity;
+use crate::companion::brain::identity_seed;
 use crate::companion::brain::procedural::{self, ProceduralScope};
 use crate::companion::brain::quarantine;
 use crate::companion::brain::reflection;
@@ -449,6 +450,28 @@ pub async fn companion_quarantine_brain_residue(
     handle
         .await
         .map_err(|e| AppError::Internal(format!("quarantine task join: {e}")))?
+}
+
+/// Draft an identity update from the facts Athena has stored about the operator
+/// and file it as ONE pending `update_identity` approval. On demand only; it
+/// writes nothing to identity.md (the approval executor does, on approval) and
+/// files nothing when a pending update already exists or nothing is supported.
+#[tauri::command]
+pub async fn companion_seed_identity(
+    state: State<'_, Arc<AppState>>,
+    app: tauri::AppHandle,
+) -> Result<identity_seed::IdentitySeedReport, AppError> {
+    use tauri::Emitter;
+    ipc_auth::require_auth_sync(&state)?;
+    let pool = state.user_db.clone();
+    let llm = crate::companion::brain::sleep_cycle::MeteredLegs { pool: &pool };
+    let (report, created) = identity_seed::seed_identity(&pool, &llm).await?;
+    if let Some(created) = created {
+        if let Err(e) = app.emit(crate::companion::session::APPROVALS_EVENT, vec![created]) {
+            tracing::warn!(error = %e, "identity seed: approvals event emit failed");
+        }
+    }
+    Ok(report)
 }
 
 #[tauri::command]
