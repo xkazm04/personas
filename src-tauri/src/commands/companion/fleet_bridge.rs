@@ -1820,12 +1820,13 @@ pub fn validate_fleet_session_ids(
                     given = %given,
                     "fleet batch: action targets a session outside the batch — rejected"
                 );
-                update_approval_logged(
+                crate::commands::companion::approvals::resolve_pending_logged(
                     pool,
                     "reject out-of-batch fleet proposal",
                     &approval.id,
-                    "UPDATE companion_approval SET status = 'rejected' WHERE id = ?1",
-                    rusqlite::params![approval.id],
+                    "rejected",
+                    crate::commands::companion::approvals::DECIDER_AUTOPILOT,
+                    "rejected: targets a session outside the batch",
                 );
                 false
             }
@@ -1936,12 +1937,15 @@ pub fn gc_stale_fleet_approvals(app: &tauri::AppHandle, state: &AppState) {
         } else {
             "older than 30 min"
         };
-        if conn
-            .execute(
-                "UPDATE companion_approval SET status = 'rejected' WHERE id = ?1 AND status = 'pending'",
-                rusqlite::params![id],
-            )
-            .is_ok()
+        if crate::commands::companion::approvals::resolve_row(
+            &conn,
+            &id,
+            "pending",
+            "rejected",
+            crate::commands::companion::approvals::DECIDER_SWEEP,
+            Some(&format!("expired: {reason}")),
+        )
+        .is_ok()
         {
             expired += 1;
             if !sid.is_empty() {

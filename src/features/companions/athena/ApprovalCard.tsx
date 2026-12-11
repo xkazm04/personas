@@ -21,7 +21,7 @@ export function ApprovalCard({
 }) {
   const { t } = useTranslation();
   // The verbs live in `useApprovalCard` so card-native surfaces share them.
-  const { busy, error, failedOutcome, prettyParams, approve, reject } = useApprovalCard(approval, onResolved);
+  const { busy, error, failedOutcome, prettyParams, approve, reject, dismiss } = useApprovalCard(approval, onResolved);
 
   return (
     <div
@@ -84,6 +84,21 @@ export function ApprovalCard({
         </div>
       )}
 
+      {failedOutcome ? (
+        // The row is resolved (`approved_failed`): Approve / Reject would only
+        // answer "is approved_failed, not pending", so the card offers to close.
+        <div className="flex items-center gap-2">
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={dismiss}
+            icon={<X className="w-3.5 h-3.5" />}
+            data-testid="companion-approval-dismiss"
+          >
+            {t.athena.approved_failed_dismiss}
+          </Button>
+        </div>
+      ) : (
       <div className="flex items-center gap-2">
         <Button
           variant="primary"
@@ -108,6 +123,7 @@ export function ApprovalCard({
           {t.athena.reject}
         </Button>
       </div>
+      )}
     </div>
   );
 }

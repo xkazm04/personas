@@ -39,6 +39,18 @@ const APPROVAL_STATUS_APPROVED: &str = "approved";
 const APPROVAL_STATUS_APPROVED_FAILED: &str = "approved_failed";
 const APPROVAL_STATUS_RUNNING: &str = "running";
 const APPROVAL_STATUS_REJECTED: &str = "rejected";
+/// A pending row that outlived the consent-freshness window. Written by the
+/// boot sweep ([`expire_stale_approvals`]); `companion_approval.status` has no
+/// CHECK constraint, and observers already count it.
+const APPROVAL_STATUS_EXPIRED: &str = "expired";
+
+/// Who decided a resolved row, recorded in the row's payload as `decidedBy`
+/// (there is no column; the operator API and the policy path already use this
+/// key with `operator-api:<key id>` / `policy:<id>`). The closed vocabulary
+/// for everything else: a click, the autonomous autopilot, and the sweeps.
+pub(crate) const DECIDER_OPERATOR: &str = "operator";
+pub(crate) const DECIDER_AUTOPILOT: &str = "autopilot";
+pub(crate) const DECIDER_SWEEP: &str = "sweep";
 
 /// Consent-freshness window for pending approvals, as a SQLite `datetime`
 /// modifier. A pending approval has no expiry of its own, so without this an

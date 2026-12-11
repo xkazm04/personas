@@ -162,7 +162,10 @@ export function useApprovalModel(approval: PendingApproval): CardModel {
     context: null,
     details: { label: tc.action_params, code: a.prettyParams },
     recommendation: { label: S.riskRead, text: low ? S.lowRisk : S.elevatedRisk, revealed: true, composing: null, failed: null, reveal: null },
-    choices: [
+    // After a failed run the row is resolved: Approve / Reject can only error.
+    choices: a.failedOutcome
+      ? [{ key: 'dismiss', label: tc.approved_failed_dismiss, tone: 'primary', recommended: false, busy: false, run: a.dismiss, testId: 'spread-approval-dismiss' }]
+      : [
       { key: 'approve', label: tc.approve, tone: 'primary', recommended: low, busy: a.busy === 'approve', run: a.approve, testId: 'spread-approve' },
       { key: 'reject', label: tc.reject, tone: 'danger', recommended: false, busy: a.busy === 'reject', run: a.reject, testId: 'spread-reject' },
     ],

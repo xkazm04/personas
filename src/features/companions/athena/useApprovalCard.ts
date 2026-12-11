@@ -23,6 +23,9 @@ export interface ApprovalCardModel {
   prettyParams: string;
   approve: () => Promise<void>;
   reject: () => Promise<void>;
+  /** The action failed: the row is resolved (`approved_failed`), so the card
+   * only offers to close itself. Approve / Reject would error. */
+  dismiss: () => void;
 }
 
 export function useApprovalCard(
@@ -75,6 +78,7 @@ export function useApprovalCard(
 
   const approve = useCallback(() => handle('approve'), [handle]);
   const reject = useCallback(() => handle('reject'), [handle]);
+  const dismiss = useCallback(() => onResolved(approval.id, 'approved_failed'), [approval.id, onResolved]);
 
   return {
     busy,
@@ -83,5 +87,6 @@ export function useApprovalCard(
     prettyParams,
     approve,
     reject,
+    dismiss,
   };
 }

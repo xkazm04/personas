@@ -85,7 +85,12 @@ pub(crate) async fn policy_approve_kp_hire(
         Ok(v) => v,
         Err(e) => {
             // A row we claimed but refused must not sit `running` forever.
-            let _ = finalize_approval(&state, approval_id, APPROVAL_STATUS_APPROVED_FAILED);
+            let _ = finalize_approval_as(
+                &state,
+                approval_id,
+                APPROVAL_STATUS_APPROVED_FAILED,
+                POLICY_ACTOR,
+            );
             return Err(e);
         }
     };

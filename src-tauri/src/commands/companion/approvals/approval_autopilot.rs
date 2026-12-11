@@ -317,12 +317,13 @@ pub async fn auto_resolve_if_allowed(
                     "deferred",
                     Some("screen_changed"),
                 );
-                crate::commands::companion::fleet_bridge::update_approval_logged(
+                resolve_pending_logged(
                     &state.user_db,
                     "supersede stale-screen proposal",
                     &approval.id,
-                    "UPDATE companion_approval SET status = ?1 WHERE id = ?2",
-                    rusqlite::params![APPROVAL_STATUS_REJECTED, approval.id],
+                    APPROVAL_STATUS_REJECTED,
+                    DECIDER_AUTOPILOT,
+                    "superseded: the screen changed since Athena reasoned",
                 );
                 crate::commands::companion::fleet_bridge::force_reassess(app, &state, sid);
                 return Ok(true);
@@ -439,7 +440,7 @@ pub async fn auto_resolve_if_allowed(
             )
         }
     };
-    finalize_approval(&state, &approval.id, status_text)?;
+    finalize_approval_as(&state, &approval.id, status_text, DECIDER_AUTOPILOT)?;
     log_action_episode(&state, &action, &embedder_log).await;
 
     // With no card there is no `companion_approve_action` return value for the

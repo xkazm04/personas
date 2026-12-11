@@ -542,17 +542,112 @@ pub(crate) fn load_pending(
     })
 }
 
+/// The `{decidedBy, decidedAt, decisionNote?}` merge patch a resolution writes
+/// into the row's payload.
+fn decision_patch(decider: &str, reason: Option<&str>) -> String {
+    let mut patch = serde_json::json!({
+        "decidedBy": decider,
+        "decidedAt": chrono::Utc::now().to_rfc3339(),
+    });
+    if let (Some(r), Some(obj)) = (
+        reason.filter(|r| !r.trim().is_empty()),
+        patch.as_object_mut(),
+    ) {
+        obj.insert("decisionNote".into(), serde_json::Value::String(r.into()));
+    }
+    patch.to_string()
+}
+
+/// Resolve one row `from` -> `to`, stamping who decided and why. The compare
+/// on `from` keeps it a CAS. An actor already recorded on the row (the
+/// operator API, the headless bridge, the gig policy stamp theirs BEFORE they
+/// finalize) is never overwritten, and an unparseable payload is left as is.
+/// Returns the rows changed.
+pub(crate) fn resolve_row(
+    conn: &rusqlite::Connection,
+    approval_id: &str,
+    from: &str,
+    to: &str,
+    decider: &str,
+    reason: Option<&str>,
+) -> rusqlite::Result<usize> {
+    conn.execute(
+        "UPDATE companion_approval
+         SET status = ?1,
+             resolved_at = datetime('now'),
+             payload = CASE WHEN json_valid(payload)
+                             AND json_extract(payload, '$.decidedBy') IS NULL
+                            THEN json_patch(payload, ?5)
+                            ELSE payload END
+         WHERE id = ?2 AND status = ?3",
+        params![
+            to,
+            approval_id,
+            from,
+            decider,
+            decision_patch(decider, reason)
+        ],
+    )
+}
+
+/// Machine-side resolution of a still-`pending` row (a supersede or a GC): one
+/// logged write, carrying the decider, the reason and `resolved_at`. Returns
+/// whether the write landed.
+pub(crate) fn resolve_pending_logged(
+    pool: &crate::db::UserDbPool,
+    what: &str,
+    approval_id: &str,
+    to: &str,
+    decider: &str,
+    reason: &str,
+) -> bool {
+    match pool.get().map_err(|e| e.to_string()).and_then(|conn| {
+        resolve_row(
+            &conn,
+            approval_id,
+            APPROVAL_STATUS_PENDING,
+            to,
+            decider,
+            Some(reason),
+        )
+        .map_err(|e| e.to_string())
+    }) {
+        Ok(_) => true,
+        Err(e) => {
+            tracing::warn!(
+                approval_id = %approval_id,
+                error = %e,
+                "companion_approval write failed ({what}); row may stay pending"
+            );
+            false
+        }
+    }
+}
+
+/// Finalize a claimed row as a human click: the decider is `operator` unless
+/// the path already stamped its own (operator API, headless bridge, policy).
 pub(crate) fn finalize_approval(
     state: &State<'_, Arc<AppState>>,
     approval_id: &str,
     status: &str,
 ) -> Result<(), AppError> {
+    finalize_approval_as(state, approval_id, status, DECIDER_OPERATOR)
+}
+
+pub(crate) fn finalize_approval_as(
+    state: &State<'_, Arc<AppState>>,
+    approval_id: &str,
+    status: &str,
+    decider: &str,
+) -> Result<(), AppError> {
     let conn = state.user_db.get()?;
-    let changed = conn.execute(
-        "UPDATE companion_approval
-         SET status = ?1, resolved_at = datetime('now')
-         WHERE id = ?2 AND status = ?3",
-        params![status, approval_id, APPROVAL_STATUS_RUNNING],
+    let changed = resolve_row(
+        &conn,
+        approval_id,
+        APPROVAL_STATUS_RUNNING,
+        status,
+        decider,
+        None,
     )?;
     if changed == 0 {
         let latest = conn
@@ -605,7 +700,45 @@ pub fn recover_interrupted_approvals(user_db: &crate::db::UserDbPool) -> Result<
             INTERRUPTED_AT_KEY
         ],
     )?;
+    // Same once-per-process call site: rows past the freshness window are
+    // refused at act-time and hidden from the list, so they say so in the
+    // table instead of staying `pending` forever. A failed sweep never fails
+    // recovery.
+    match expire_stale_approvals(user_db) {
+        Ok(n) if n > 0 => tracing::info!(expired = n, "approvals: expired stale pending rows"),
+        Err(e) => tracing::warn!(error = %e, "approvals: expiry sweep failed"),
+        _ => {}
+    }
     Ok(reset)
+}
+
+/// Write `expired` (decider `sweep`, with a reason and `resolved_at`) on every
+/// `pending` row older than the consent-freshness window. Idempotent: an
+/// already-expired row is not `pending`, so a second run changes nothing.
+/// Existing resolved rows are never touched. Returns the rows expired.
+pub fn expire_stale_approvals(user_db: &crate::db::UserDbPool) -> Result<usize, AppError> {
+    let conn = user_db.get()?;
+    let patch = decision_patch(
+        DECIDER_SWEEP,
+        Some("pending beyond the consent-freshness window"),
+    );
+    let n = conn.execute(
+        "UPDATE companion_approval
+         SET status = ?1,
+             resolved_at = datetime('now'),
+             payload = CASE WHEN json_valid(payload)
+                             AND json_extract(payload, '$.decidedBy') IS NULL
+                            THEN json_patch(payload, ?4)
+                            ELSE payload END
+         WHERE status = ?2 AND created_at < datetime('now', ?3)",
+        params![
+            APPROVAL_STATUS_EXPIRED,
+            APPROVAL_STATUS_PENDING,
+            APPROVAL_FRESHNESS_WINDOW,
+            patch
+        ],
+    )?;
+    Ok(n)
 }
 
 /// Persist an action outcome as a system-role episode so future turns'
@@ -724,6 +857,140 @@ mod tests {
         // A second boot with nothing running changes nothing.
         finalize_approval_for_test(&pool, "appr_crash")?;
         assert_eq!(recover_interrupted_approvals(&pool)?, 0);
+        Ok(())
+    }
+
+    fn row(pool: &crate::db::UserDbPool, id: &str) -> (String, Option<String>, serde_json::Value) {
+        pool.get()
+            .unwrap()
+            .query_row(
+                "SELECT status, resolved_at, payload FROM companion_approval WHERE id = ?1",
+                params![id],
+                |r| {
+                    let payload: String = r.get(2)?;
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        serde_json::from_str(&payload).unwrap(),
+                    ))
+                },
+            )
+            .unwrap()
+    }
+
+    fn age(pool: &crate::db::UserDbPool, id: &str, modifier: &str) {
+        pool.get()
+            .unwrap()
+            .execute(
+                "UPDATE companion_approval SET created_at = datetime('now', ?2) WHERE id = ?1",
+                params![id, modifier],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn a_click_finalize_records_the_operator_and_keeps_an_earlier_actor() -> Result<(), AppError> {
+        let pool = crate::db::init_test_user_db()?;
+        insert(&pool, "appr_click")?;
+        insert(&pool, "appr_api")?;
+        claim_pending(&pool, "appr_click").expect("claimed");
+        claim_pending(&pool, "appr_api").expect("claimed");
+        // The operator API stamps its own actor right after the claim.
+        stamp_decision(&pool, "appr_api", "operator-api:key-1", None)?;
+        for id in ["appr_click", "appr_api"] {
+            let n = resolve_row(
+                &*pool.get()?,
+                id,
+                APPROVAL_STATUS_RUNNING,
+                APPROVAL_STATUS_APPROVED,
+                DECIDER_OPERATOR,
+                None,
+            )?;
+            assert_eq!(n, 1);
+        }
+        let (status, resolved_at, payload) = row(&pool, "appr_click");
+        assert_eq!(status, "approved");
+        assert!(resolved_at.is_some());
+        assert_eq!(payload["decidedBy"], DECIDER_OPERATOR);
+        assert!(payload["decidedAt"].is_string());
+        assert_eq!(payload["action"], "kp_hire_request", "payload survives");
+        let (_, _, api) = row(&pool, "appr_api");
+        assert_eq!(api["decidedBy"], "operator-api:key-1", "never overwritten");
+        Ok(())
+    }
+
+    #[test]
+    fn a_machine_supersede_carries_decider_reason_and_resolved_at() -> Result<(), AppError> {
+        let pool = crate::db::init_test_user_db()?;
+        insert(&pool, "appr_sup")?;
+        assert!(resolve_pending_logged(
+            &pool,
+            "test",
+            "appr_sup",
+            APPROVAL_STATUS_REJECTED,
+            DECIDER_AUTOPILOT,
+            "superseded: screen changed",
+        ));
+        let (status, resolved_at, payload) = row(&pool, "appr_sup");
+        assert_eq!(status, "rejected");
+        assert!(resolved_at.is_some(), "resolved_at is written");
+        assert_eq!(payload["decidedBy"], DECIDER_AUTOPILOT);
+        assert_eq!(payload["decisionNote"], "superseded: screen changed");
+        Ok(())
+    }
+
+    #[test]
+    fn the_sweep_expires_only_stale_pending_rows_and_is_idempotent() -> Result<(), AppError> {
+        let pool = crate::db::init_test_user_db()?;
+        insert(&pool, "appr_stale")?;
+        insert(&pool, "appr_fresh")?;
+        insert(&pool, "appr_done")?;
+        age(&pool, "appr_stale", "-30 hours");
+        claim_pending(&pool, "appr_done").expect("claimed");
+        age(&pool, "appr_done", "-30 hours");
+        resolve_row(
+            &*pool.get()?,
+            "appr_done",
+            APPROVAL_STATUS_RUNNING,
+            APPROVAL_STATUS_APPROVED,
+            DECIDER_OPERATOR,
+            None,
+        )?;
+        let before_done = row(&pool, "appr_done");
+
+        assert_eq!(expire_stale_approvals(&pool)?, 1);
+        let (status, resolved_at, payload) = row(&pool, "appr_stale");
+        assert_eq!(status, "expired");
+        assert!(resolved_at.is_some());
+        assert_eq!(payload["decidedBy"], DECIDER_SWEEP);
+        assert!(payload["decisionNote"].is_string());
+        assert_eq!(row(&pool, "appr_fresh").0, "pending", "fresh row untouched");
+        assert_eq!(
+            row(&pool, "appr_done"),
+            before_done,
+            "a resolved row is never rewritten"
+        );
+
+        // Second run: nothing left to expire, and the expired row is stable.
+        let again = row(&pool, "appr_stale");
+        assert_eq!(expire_stale_approvals(&pool)?, 0);
+        assert_eq!(row(&pool, "appr_stale"), again);
+        // An expired row is not listed and cannot be claimed.
+        assert!(listed(&pool, "appr_stale")?.is_none());
+        assert!(matches!(
+            claim_pending(&pool, "appr_stale"),
+            Err(ClaimError::NotPending(s)) if s == "expired"
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn boot_recovery_runs_the_sweep() -> Result<(), AppError> {
+        let pool = crate::db::init_test_user_db()?;
+        insert(&pool, "appr_old")?;
+        age(&pool, "appr_old", "-2 days");
+        assert_eq!(recover_interrupted_approvals(&pool)?, 0);
+        assert_eq!(row(&pool, "appr_old").0, "expired");
         Ok(())
     }
 
