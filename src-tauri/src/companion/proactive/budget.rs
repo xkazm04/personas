@@ -143,8 +143,23 @@ const FADE_RECENT_OUTCOMES: i64 = 4;
 /// unengaged expired `(kind, ref)` is kept from being nudged again.
 pub(super) const FADE_COOLING_DAYS: i64 = 7;
 
+/// Kinds that report a LIVE FAULT: ignoring them for a week must never silence
+/// the next one. They keep the static cap and the existing -1 modulation.
+/// Mirrors the error-severity kinds of `nudgeSeverity` in
+/// `src/features/companions/athena/attention/attentionKinds.ts`, MINUS
+/// `backlog_aging`: that one is a reminder about a promise, not a fault, so it
+/// may fade like any other chatty kind.
+const LIVE_FAULT_KINDS: &[&str] = &[
+    "incident_blocker",
+    "credential_reauth",
+    "fleet_failed",
+    "fleet_stuck_dispatched",
+];
+
 fn fade_exempt(kind: &str) -> bool {
-    kind == super::SCHEDULED_TRIGGER_KIND || super::ONE_SHOT_KINDS.contains(&kind)
+    kind == super::SCHEDULED_TRIGGER_KIND
+        || super::ONE_SHOT_KINDS.contains(&kind)
+        || LIVE_FAULT_KINDS.contains(&kind)
 }
 
 /// Effective cap override from fade: `Some(0)` while cooling, `Some(1)` for the
@@ -602,6 +617,27 @@ mod tests {
             assert!(fade_cap(&*pool.get()?, kind).is_none(), "{kind}");
             assert!(effective_kind_cap(&*pool.get()?, kind) > 0, "{kind}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn live_fault_kinds_never_fade_but_a_chatty_kind_does() -> Result<(), r2d2::Error> {
+        let pool = test_pool();
+        for kind in LIVE_FAULT_KINDS {
+            for (i, d) in [1, 2, 3, 4].iter().enumerate() {
+                seed_delivered(&pool, &format!("{kind}{i}"), kind, "expired", *d);
+            }
+            let c = pool.get()?;
+            assert!(fade_cap(&c, kind).is_none(), "{kind}");
+            assert!(effective_kind_cap(&c, kind) > 0, "{kind}");
+        }
+        // backlog_aging is a reminder, not a fault: it fades.
+        // (`on_this_day` from the brief is a one-shot kind, exempt by design,
+        // so a chatty re-firing kind stands in for it.)
+        for (i, d) in [1, 2, 3, 4].iter().enumerate() {
+            seed_delivered(&pool, &format!("b{i}"), "backlog_aging", "expired", *d);
+        }
+        assert_eq!(effective_kind_cap(&*pool.get()?, "backlog_aging"), 0);
         Ok(())
     }
 
