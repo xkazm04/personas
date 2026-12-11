@@ -100,6 +100,9 @@ pub(super) struct FailedTurnCtx {
     trigger_kind: Option<String>,
     voice: bool,
     armed: std::sync::atomic::AtomicBool,
+    /// The operator's own message this turn answers (User origin only), so a
+    /// failure row can be joined back to it for the transcript's marker.
+    user_episode: std::sync::Mutex<Option<String>>,
 }
 
 impl FailedTurnCtx {
@@ -110,6 +113,7 @@ impl FailedTurnCtx {
             trigger_kind,
             voice,
             armed: std::sync::atomic::AtomicBool::new(false),
+            user_episode: std::sync::Mutex::new(None),
         }
     }
 
@@ -117,6 +121,15 @@ impl FailedTurnCtx {
     /// is a failure worth recording rather than a skip.
     pub(super) fn arm(&self) {
         self.armed.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Remember the operator's message episode this turn answers. Called only
+    /// for `User` turns once the opening episode exists; a failure after this
+    /// point leaves a ledger row the transcript can pin under that message.
+    pub(super) fn set_user_episode(&self, id: &str) {
+        if let Ok(mut g) = self.user_episode.lock() {
+            *g = Some(id.to_string());
+        }
     }
 
     /// The turn recorded its own row; this one must not add another.
@@ -150,6 +163,55 @@ impl FailedTurnCtx {
             usage,
         );
         rec.voice = self.voice;
+        // Poisoning cannot lose the marker's meaning, only its tag: recover.
+        let user_ep = self
+            .user_episode
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(id) = user_ep.filter(|id| !id.is_empty()) {
+            crate::companion::turn_ledger::tag_user_episode(&mut rec, &id);
+        }
         crate::companion::turn_ledger::record_turn(pool, &rec);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A failed operator turn leaves a ledger row the transcript can pin under
+    /// the user's own message; a background origin never records an episode tag.
+    #[test]
+    fn a_failed_user_turn_is_tagged_with_its_user_episode() {
+        let pool = crate::db::init_test_user_db().expect("user db");
+        let alter = || -> Result<(), AppError> {
+            let conn = pool.get()?;
+            for col in [
+                "prompt_blocks_json TEXT",
+                "total_prompt_chars INTEGER",
+                "prompt_block_hashes_json TEXT",
+                "error_reason TEXT",
+            ] {
+                // Fixture drift in the db crate; "duplicate column" is fine.
+                let _ =
+                    conn.execute_batch(&format!("ALTER TABLE companion_turn ADD COLUMN {col};"));
+            }
+            Ok(())
+        };
+        alter().expect("alter");
+        let ctx = FailedTurnCtx::new(&TurnOrigin::User, false);
+        ctx.arm();
+        ctx.set_user_episode("ep_asked");
+        ctx.record(&pool, &AppError::Internal("claude timed out".into()), None);
+        let got = crate::companion::turn_ledger::turn_failures_for_episodes(
+            &pool,
+            &["ep_asked".to_string()],
+        )
+        .expect("lookup");
+        assert_eq!(
+            got.get("ep_asked").copied(),
+            Some(crate::companion::turn_ledger::TURN_FAILED)
+        );
     }
 }

@@ -33,6 +33,7 @@ import type { Turn } from '../../../exchange';
 import { NEXT_COPY as C } from '../../../nextCopy';
 import { FUSION_COPY as F } from './copy';
 import { MachineFold } from './MachineFold';
+import { TurnFailureNote } from './TurnFailureNote';
 
 const NO_JOBS: string[] = [];
 
@@ -93,6 +94,7 @@ export const TurnRow = memo(function TurnRow({
   turn,
   index,
   isLatest,
+  canRetry,
   streaming,
   interactive,
   onSend,
@@ -103,6 +105,8 @@ export const TurnRow = memo(function TurnRow({
   index: number;
   /** Carries the newest reply: the refine / read-aloud row sits under it. */
   isLatest: boolean;
+  /** This is the newest operator ask, so a failed one may be re-sent from here. */
+  canRetry: boolean;
   streaming: boolean;
   interactive: boolean;
   onSend: (text: string) => void;
@@ -123,9 +127,19 @@ export const TurnRow = memo(function TurnRow({
           <Who when={turn.ask.createdAt}>
             <span className="typo-label text-accent">{F.you}</span>
           </Who>
-          <p className="fu-ask typo-body-lg" data-fusion-ask="">
-            {turn.ask.content}
-          </p>
+          <div className="min-w-0 flex flex-col gap-1.5">
+            <p className="fu-ask typo-body-lg" data-fusion-ask="">
+              {turn.ask.content}
+            </p>
+            {turn.failure && (
+              <TurnFailureNote
+                failure={turn.failure}
+                askText={turn.ask.content}
+                canRetry={canRetry && !streaming && interactive}
+                onSend={onSend}
+              />
+            )}
+          </div>
         </>
       )}
       {said && (

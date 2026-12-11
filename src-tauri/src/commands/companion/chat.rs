@@ -34,6 +34,11 @@ pub struct CompanionMessage {
     pub role: String,
     pub content: String,
     pub created_at: String,
+    /// Set on an operator (`user`) message whose turn did not complete:
+    /// `"failed"` (the turn errored) or `"interrupted"` (the app stopped under
+    /// it). Read from the turn ledger, so it is durable across restarts.
+    /// `None` everywhere else, including every proactive / machine turn.
+    pub turn_failure: Option<String>,
 }
 
 /// One keyset page of older transcript, plus the cursor for the next one.
@@ -340,7 +345,7 @@ pub fn companion_list_recent_messages(
     let limit = limit.unwrap_or(50).min(500);
     let session_id = conversation_id.unwrap_or_else(|| DEFAULT_SESSION_ID.to_string());
     let episodes = episodic::list_recent(&state.user_db, &session_id, limit)?;
-    Ok(episodes.into_iter().filter_map(to_message).collect())
+    Ok(to_messages(&state.user_db, episodes))
 }
 
 /// Fleet lifecycle events are written as System episodes purely so
@@ -352,16 +357,47 @@ pub fn companion_list_recent_messages(
 /// recall window (`episodic::list_recent_conversation`) can't drift apart —
 /// this used to inline `starts_with("fleet-event ")` and consequently missed
 /// the `fleet-orchestration` wrap-up records.
-fn to_message(e: episodic::Episode) -> Option<CompanionMessage> {
+fn to_message(
+    e: episodic::Episode,
+    failures: &std::collections::HashMap<String, &'static str>,
+) -> Option<CompanionMessage> {
     if episodic::is_machine_episode(&e.content) {
         return None;
     }
+    let turn_failure = (e.role == "user")
+        .then(|| failures.get(&e.id).map(|k| k.to_string()))
+        .flatten();
     Some(CompanionMessage {
         id: e.id,
         role: e.role,
         content: e.content,
         created_at: e.created_at,
+        turn_failure,
     })
+}
+
+/// The one door every transcript read goes through (recent list AND older
+/// pages), so the failure marker rides on every message payload that feeds the
+/// transcript. A failed ledger lookup degrades to "no marker", never to a
+/// broken transcript.
+fn to_messages(
+    pool: &crate::db::UserDbPool,
+    episodes: Vec<episodic::Episode>,
+) -> Vec<CompanionMessage> {
+    let user_ids: Vec<String> = episodes
+        .iter()
+        .filter(|e| e.role == "user")
+        .map(|e| e.id.clone())
+        .collect();
+    let failures = crate::companion::turn_ledger::turn_failures_for_episodes(pool, &user_ids)
+        .unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "transcript: turn-failure lookup failed; no markers");
+            Default::default()
+        });
+    episodes
+        .into_iter()
+        .filter_map(|e| to_message(e, &failures))
+        .collect()
 }
 
 /// Read one page of transcript OLDER than the `(beforeCreatedAt, beforeId)`
@@ -404,7 +440,7 @@ pub fn companion_list_messages_before(
         .first()
         .map(|e| (e.created_at.clone(), e.id.clone()));
     Ok(CompanionMessagePage {
-        messages: episodes.into_iter().filter_map(to_message).collect(),
+        messages: to_messages(&state.user_db, episodes),
         next_before_created_at: cursor.as_ref().map(|c| c.0.clone()),
         next_before_id: cursor.map(|c| c.1),
         exhausted,
@@ -454,4 +490,35 @@ pub fn companion_reset_conversation(
         crate::companion::session::wipe_transcript(&state.user_db, Some(&session_id))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod failure_marker_tests {
+    use super::*;
+
+    fn ep(id: &str, role: &str) -> episodic::Episode {
+        episodic::Episode {
+            id: id.into(),
+            session_id: "s".into(),
+            role: role.into(),
+            content: "hello".into(),
+            file_path: String::new(),
+            created_at: "2026-12-11T10:00:00+00:00".into(),
+        }
+    }
+
+    /// Only an operator message can carry the marker, and only when the
+    /// ledger said so; this is the one mapping both transcript reads use.
+    #[test]
+    fn only_a_user_message_with_a_ledger_row_is_marked() {
+        let mut failures = std::collections::HashMap::new();
+        failures.insert("u1".to_string(), "failed");
+        failures.insert("a1".to_string(), "failed");
+        let marked = to_message(ep("u1", "user"), &failures).expect("kept");
+        assert_eq!(marked.turn_failure.as_deref(), Some("failed"));
+        let clean = to_message(ep("u2", "user"), &failures).expect("kept");
+        assert_eq!(clean.turn_failure, None);
+        let assistant = to_message(ep("a1", "assistant"), &failures).expect("kept");
+        assert_eq!(assistant.turn_failure, None);
+    }
 }

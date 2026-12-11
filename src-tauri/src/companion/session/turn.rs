@@ -307,6 +307,13 @@ async fn send_turn_inner(
         }
     };
 
+    // From here a failure of this turn can be pinned under the operator's own
+    // message. Only a User turn has one (every other origin opens with a System
+    // row, which is never an operator-facing failure).
+    if matches!(origin, TurnOrigin::User) && !user_ep_id.is_empty() {
+        ledger.set_user_episode(&user_ep_id);
+    }
+
     if !suppress_chat {
         emit(
             app,
