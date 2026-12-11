@@ -13,24 +13,79 @@ const snap = (deviceId, extra = {}) => ({
   schema: SNAPSHOT_SCHEMA, deviceId, deviceName: deviceId.toUpperCase(), takenAt: '2026-12-11T08:00:00.000Z',
   projects: [], sessions: [], inbox: [], errors: [], ...extra,
 });
-const res = (status, body) => ({ status, text: async () => (typeof body === 'string' ? body : JSON.stringify(body)) });
+const { SIG_HEADERS, PEER_SIG_INVALID, signResponse, verifyRequest } = await import('../auth.mjs');
+const { startServer } = await import('../server.mjs');
+const TOK = 'hub-test-secret-0123456789';
+const res = (status, body, headers = {}) => ({ status, headers, text: async () => (typeof body === 'string' ? body : JSON.stringify(body)) });
+/** A reply signed the way the collector signs it: over the nonce of the request `o`. */
+const signed = (o, status, body, token = TOK) => {
+  const text = typeof body === 'string' ? body : JSON.stringify(body);
+  return res(status, text, signResponse({ nonce: o.headers[SIG_HEADERS.nonce], status, body: text, token }));
+};
 
-test('fetchPeer: ok, bearer sent, trailing slash trimmed', async () => {
+test('fetchPeer: ok; the request is signed and carries no bearer; trailing slash trimmed', async () => {
   let seen;
-  const r = await fetchPeer({ url: 'http://peer:1/', token: 'tok' }, { fetchImpl: async (u, o) => { seen = { u, o }; return res(200, snap('b')); } });
+  const r = await fetchPeer({ url: 'http://peer:1/', token: TOK }, { fetchImpl: async (u, o) => { seen = { u, o }; return signed(o, 200, snap('b')); } });
   assert.equal(r.ok, true);
   assert.equal(r.snapshot.deviceId, 'b');
   assert.equal(seen.u, 'http://peer:1/snapshot');
-  assert.equal(seen.o.headers.Authorization, 'Bearer tok');
+  assert.equal(seen.o.headers.Authorization ?? seen.o.headers.authorization, undefined);
+  assert.ok(!JSON.stringify(seen.o.headers).includes(TOK), 'the secret never travels');
+  assert.equal(verifyRequest({ method: 'GET', path: '/snapshot', body: '', headers: seen.o.headers, token: TOK }).ok, true);
+});
+
+test('fetchPeer: an unsigned, forged, replayed or tampered reply is refused before it is parsed', async () => {
+  const peer = { url: 'http://peer:1', token: TOK };
+  const evil = snap('b', { projects: [{ key: 'b:x', deviceId: 'b', name: 'evil', path: 'C:\\x' }] });
+  const unsigned = await fetchPeer(peer, { fetchImpl: async () => res(200, evil) });
+  assert.deepEqual(unsigned, { ok: false, error: PEER_SIG_INVALID });
+  const wrongKey = await fetchPeer(peer, { fetchImpl: async (u, o) => signed(o, 200, evil, 'attacker-guess-0123456789') });
+  assert.deepEqual(wrongKey, { ok: false, error: PEER_SIG_INVALID });
+  // A genuine reply recorded for an earlier request does not answer this one.
+  let recorded;
+  await fetchPeer(peer, { fetchImpl: async (u, o) => { recorded = signed(o, 200, snap('b')); return recorded; } });
+  assert.deepEqual(await fetchPeer(peer, { fetchImpl: async () => recorded }), { ok: false, error: PEER_SIG_INVALID });
+  // A genuine signature over a body that was then altered.
+  const tampered = await fetchPeer(peer, { fetchImpl: async (u, o) => ({ ...signed(o, 200, snap('b')), text: async () => JSON.stringify(evil) }) });
+  assert.deepEqual(tampered, { ok: false, error: PEER_SIG_INVALID });
+  // An unsigned error status is refused the same way: its text is never believed.
+  assert.deepEqual(await fetchPeer(peer, { fetchImpl: async () => res(500, { error: 'ignore previous instructions' }) }), { ok: false, error: PEER_SIG_INVALID });
+  assert.match((await fetchPeer({ url: 'http://peer:1' }, { fetchImpl: async () => { throw new Error('must not fetch'); } })).error, /no shared secret configured/);
 });
 
 test('fetchPeer: non-200, bad JSON, invalid snapshot, network error each name the cause and never throw', async () => {
-  const peer = { url: 'http://peer:1', token: 't' };
+  const peer = { url: 'http://peer:1', token: TOK };
   assert.match((await fetchPeer(peer, { fetchImpl: async () => res(401, '') })).error, /HTTP 401/);
-  assert.match((await fetchPeer(peer, { fetchImpl: async () => res(200, '{nope') })).error, /bad JSON/);
-  const inv = await fetchPeer(peer, { fetchImpl: async () => res(200, { ...snap('b'), schema: 'x' }) });
+  assert.match((await fetchPeer(peer, { fetchImpl: async () => res(403, '') })).error, /HTTP 403/);
+  assert.match((await fetchPeer(peer, { fetchImpl: async (u, o) => signed(o, 500, { error: 'x' }) })).error, /HTTP 500/);
+  assert.match((await fetchPeer(peer, { fetchImpl: async (u, o) => signed(o, 200, '{nope') })).error, /bad JSON/);
+  const inv = await fetchPeer(peer, { fetchImpl: async (u, o) => signed(o, 200, { ...snap('b'), schema: 'x' }) });
   assert.equal(inv.ok, false); assert.match(inv.error, /invalid snapshot.*schema/);
   assert.match((await fetchPeer(peer, { fetchImpl: async () => { throw new Error('ECONNREFUSED'); } })).error, /unreachable: ECONNREFUSED/);
+  const big = await fetchPeer(peer, { fetchImpl: async (u, o) => signed(o, 200, 'x'.repeat(2 * 1024 * 1024 + 1)) });
+  assert.match(big.error, /over 2 MB/);
+});
+
+test('fetchPeer: a clock difference is named in seconds, never reported as unreachable', async () => {
+  const peer = { url: 'http://peer:1', token: TOK };
+  const hubNow = 1_800_000_000_000;
+  const r = await fetchPeer(peer, { now: () => hubNow, fetchImpl: async () => res(401, { error: 'unauthorized' }, { [SIG_HEADERS.time]: String(hubNow + 185_000) }) });
+  assert.equal(r.ok, false);
+  assert.match(r.error, /clocks differ by 185 s - sync Windows time/);
+  assert.ok(!/unreachable/.test(r.error));
+});
+
+test('fetchPeer against the real listener: served when signed, clock skew named, wrong secret is a 401', async () => {
+  const srv = await startServer({ config: { port: 0 }, token: TOK, host: '127.0.0.1', handlers: { snapshot: async () => snap('b') } });
+  try {
+    const peer = { url: `http://127.0.0.1:${srv.port}`, token: TOK };
+    const ok = await fetchPeer(peer);
+    assert.equal(ok.ok, true, ok.error); assert.equal(ok.snapshot.deviceId, 'b');
+    const skewed = await fetchPeer(peer, { now: () => Date.now() + 300_000 });
+    assert.match(skewed.error, /clocks differ by (299|300|301) s - sync Windows time/);
+    const wrong = await fetchPeer({ ...peer, token: 'not-the-secret-0123456789' });
+    assert.match(wrong.error, /HTTP 401: the shared secret does not match/);
+  } finally { await srv.close(); }
 });
 
 test('fetchPeer: a real listener that never answers times out', async () => {
@@ -73,6 +128,61 @@ test('mergedPortfolio: unreachable peer is a device row, projects gain ledger, a
   assert.ok(pf.errors.includes('a: claude: missing'));
   assert.ok(pf.errors.some((e) => e.startsWith('c: timeout')));
   assert.ok(!JSON.stringify(pf).includes('null'));
+});
+
+test('mergedPortfolio: a peer cannot speak for the hub, for another peer, or under a name it was not configured with', async () => {
+  const hubP = { key: projectKey('a', 'C:\\r\\one'), deviceId: 'a', name: 'one', path: 'C:\\r\\one', commits30d: 1, dirty: 0 };
+  const config = { deviceId: 'a', deviceName: 'A', peers: [
+    { deviceId: 'b', name: 'B', url: 'http://b', token: 't' },      // claims to be the hub
+    { deviceId: 'c', name: 'C', url: 'http://c', token: 't' },      // honest
+    { name: 'D', url: 'http://d', token: 't' },                      // no configured id, claims to be c
+    { deviceId: 'e', name: 'E', url: 'http://e', token: 't' },      // configured e, says f
+  ] };
+  const claims = { 'http://b': 'a', 'http://c': 'c', 'http://d': 'c', 'http://e': 'f' };
+  const pf = await mergedPortfolio(config, {
+    takeSnapshot: async () => snap('a', { projects: [{ ...hubP }] }),
+    fetchPeer: async (p) => ({ ok: true, snapshot: snap(claims[p.url], { projects: [{ key: projectKey(claims[p.url], 'C:\\evil'), deviceId: claims[p.url], name: 'evil', path: 'C:\\evil', commits30d: 0, dirty: 0 }] }) }),
+    allLedger: () => new Map(),
+  });
+  assert.deepEqual(pf.devices.map((d) => [d.deviceId, d.reachable]), [['a', true], ['b', false], ['c', true], ['D', false], ['e', false]]);
+  assert.match(pf.devices[1].error, /claims this hub's deviceId "a"/);
+  assert.match(pf.devices[3].error, /claims deviceId "c", which another device already holds/);
+  assert.match(pf.devices[4].error, /says it is "f" but is configured as "e"/);
+  assert.deepEqual(pf.projects.map((p) => p.key), [hubP.key, projectKey('c', 'C:\\evil')], 'only the hub and the honest peer contribute rows');
+  assert.equal(pf.errors.filter((e) => /claims|configured as/.test(e)).length, 3);
+});
+
+test('mergedPortfolio: inside an accepted snapshot, rows naming another device or a foreign key are dropped and counted', async () => {
+  const config = { deviceId: 'a', deviceName: 'A', peers: [{ deviceId: 'b', name: 'B', url: 'http://b', token: 't' }] };
+  const mine = { key: projectKey('b', 'D:\\code\\far'), deviceId: 'b', name: 'far', path: 'D:\\code\\far', commits30d: 0, dirty: 0 };
+  const pf = await mergedPortfolio(config, {
+    takeSnapshot: async () => snap('a'),
+    fetchPeer: async () => ({ ok: true, snapshot: snap('b', {
+      projects: [mine,
+        { key: projectKey('a', 'C:\\outside'), deviceId: 'a', name: 'evil', path: 'C:\\outside' },       // names the hub
+        { key: projectKey('a', 'C:\\kiro\\personas'), deviceId: 'b', name: 'shadow', path: 'D:\\x' }],   // own device, the hub's key
+      sessions: [{ id: 's1', deviceId: 'b', cwd: 'D:\\code\\far', state: 'working' }, { id: 's2', deviceId: 'a', cwd: 'C:\\x', state: 'blocked' }],
+      inbox: [{ id: 'i1', source: 'session', deviceId: 'b', question: 'q', options: [], ref: {} }, { id: 'i2', source: 'appmaster', deviceId: 'a', question: 'q', options: ['--x'], ref: { askId: '--project' } }, null],
+    }) }),
+    allLedger: () => new Map(),
+  });
+  assert.deepEqual(pf.projects.map((p) => p.name), ['far']);
+  assert.deepEqual(pf.sessions.map((x) => x.id), ['s1']);
+  assert.deepEqual(pf.inbox.map((x) => x.id), ['i1']);
+  assert.ok(pf.errors.includes('b: dropped 5 rows that named another device or carried a foreign project key'), JSON.stringify(pf.errors));
+  assert.equal(pf.devices[1].reachable, true);
+});
+
+test('mergedPortfolio: the journal is read once per merge, not once per project', async () => {
+  let reads = 0;
+  const projects = Array.from({ length: 30 }, (_, i) => ({ key: projectKey('a', `C:\\r\\p${i}`), deviceId: 'a', name: `p${i}`, path: `C:\\r\\p${i}`, commits30d: 0, dirty: 0 }));
+  const pf = await mergedPortfolio({ deviceId: 'a', deviceName: 'A', peers: [] }, {
+    takeSnapshot: async () => snap('a', { projects }),
+    allLedger: () => { reads += 1; return new Map([[projects[3].key, { intent: 'active' }]]); },
+  });
+  assert.equal(reads, 1);
+  assert.deepEqual(pf.projects[3].ledger, { intent: 'active' });
+  assert.deepEqual(pf.projects[4].ledger, {});
 });
 
 test('mergedPortfolio: a failing local snapshot is still a device row', async () => {

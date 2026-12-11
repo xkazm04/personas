@@ -6,7 +6,7 @@ import path from 'node:path';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'partner-setup-test-'));
 process.env.PARTNER_HOME = path.join(root, 'partner');
-const { runSetup, mergeHook, hookPresent, registrations, mask } = await import('../setup.mjs');
+const { runSetup, mergeHook, hookPresent, registrations, mask, riskyAllows, peerTokenFilePath } = await import('../setup.mjs');
 const { configPath, tokenPath, journalPath } = await import('../contract.mjs');
 
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -108,9 +108,112 @@ test('collector writes role, roots and token, and prints the peer line the hub n
   assert.equal(cfg.role, 'collector');
   assert.deepEqual(cfg.roots, [path.join(home, 'kiro')]);
   assert.ok(fs.existsSync(tokenPath()));
-  assert.equal(r.next[0], `node scripts/partner/setup.mjs hub --peer http://192.168.1.20:17480 --peer-token ${'ab'.repeat(32)} --peer-name LAPTOP`);
+  assert.equal(r.next[0], `node scripts/partner/setup.mjs hub --peer http://192.168.1.20:17480 --peer-token ${'ab'.repeat(32)} --peer-name LAPTOP --peer-id laptop`);
   assert.ok(print.text().includes('collector.mjs\" serve'));
   assert.ok(print.text().includes('schtasks /Create'));
+  // The same secret in a file, its path printed beside the line that carries it.
+  assert.equal(fs.readFileSync(peerTokenFilePath(), 'utf8').trim(), 'ab'.repeat(32));
+  assert.ok(r.wrote.includes(peerTokenFilePath()));
+  assert.ok(print.text().includes(`the same secret is in ${peerTokenFilePath()}`));
+  assert.ok(print.text().includes('--peer-token-file'));
+  assert.ok(!print.text().includes('private addresses'), 'one address: nothing to choose');
+});
+
+test('collector with several private addresses lists them and says how to pin; --bind-host pins and must be private', async () => {
+  reset();
+  const home = fakeHome();
+  const print = capture();
+  const deps = { home, exec: spyExec(), print, randomBytes: fixedBytes, hostname: 'LAPTOP', repoRoot: 'C:\\repo', lanCandidates: ['192.168.1.20', '10.8.0.3', '169.254.7.7'] };
+  const r = await runSetup(['collector'], deps);
+  assert.ok(print.text().includes('This PC has 3 private addresses: 192.168.1.20, 10.8.0.3, 169.254.7.7'));
+  assert.ok(print.text().includes('the collector will listen on 192.168.1.20. To pin another one: node scripts/partner/setup.mjs collector --bind-host <address>'));
+  assert.ok(r.next[0].includes('--peer http://192.168.1.20:17480 '));
+  assert.equal(JSON.parse(fs.readFileSync(configPath(), 'utf8')).bindHost, undefined);
+  const print2 = capture();
+  const r2 = await runSetup(['collector', '--bind-host', '10.8.0.3'], { ...deps, print: print2 });
+  assert.equal(JSON.parse(fs.readFileSync(configPath(), 'utf8')).bindHost, '10.8.0.3');
+  assert.ok(r2.next[0].includes('--peer http://10.8.0.3:17480 '));
+  assert.ok(print2.text().includes('the collector is pinned to 10.8.0.3'));
+  await assert.rejects(runSetup(['collector', '--bind-host', '8.8.8.8'], deps), /not a private LAN address/);
+  await assert.rejects(runSetup(['collector', '--bind-host', '0.0.0.0'], deps), /not a private LAN address/);
+});
+
+test('hub --peer-token-file reads the secret from a file; a missing or empty file is an error', async () => {
+  reset();
+  const home = fakeHome();
+  const f = path.join(home, 'carried-token.txt');
+  fs.writeFileSync(f, '\uFEFFfilesecret0123456789\r\n');
+  const print = capture();
+  await runSetup(['hub', '--peer', 'http://192.168.1.20:17480', '--peer-token-file', f, '--peer-name', 'Laptop', '--peer-id', 'lap-1'],
+    { home, exec: spyExec(), print, randomBytes: fixedBytes, hostname: 'DESK', repoRoot: 'C:\\repo' });
+  assert.deepEqual(JSON.parse(fs.readFileSync(configPath(), 'utf8')).peers, [{ deviceId: 'lap-1', name: 'Laptop', url: 'http://192.168.1.20:17480', token: 'filesecret0123456789' }]);
+  assert.ok(!print.text().includes('filesecret0123456789'));
+  const d = { home, exec: spyExec(), print: capture(), randomBytes: fixedBytes, hostname: 'DESK', repoRoot: 'C:\\repo' };
+  await assert.rejects(runSetup(['hub', '--peer', 'http://10.0.0.2:1', '--peer-token-file', path.join(home, 'nope.txt')], d), /could not be read/);
+  fs.writeFileSync(f, '  \n');
+  await assert.rejects(runSetup(['hub', '--peer', 'http://10.0.0.2:1', '--peer-token-file', f], d), /is empty/);
+  await assert.rejects(runSetup(['hub', '--peer', 'http://10.0.0.2:1'], d), /needs --peer-token-file/);
+});
+
+test('hub --apply refuses a hooks.Stop that is not a list, and aborts when settings.json changes under it', async () => {
+  reset();
+  const home = fakeHome();
+  const settingsPath = path.join(home, '.claude', 'settings.json');
+  fs.mkdirSync(path.dirname(settingsPath));
+  const d = { home, exec: spyExec(), randomBytes: fixedBytes, hostname: 'DESK', repoRoot: 'C:\\repo' };
+  for (const odd of [{ hooks: { Stop: { hooks: [{ type: 'command', command: 'node keep.mjs' }] } } }, { hooks: { Stop: 'node keep.mjs' } }, { hooks: 'x' }, ['not', 'an', 'object']]) {
+    const raw = JSON.stringify(odd, null, 2);
+    fs.writeFileSync(settingsPath, raw);
+    const print = capture();
+    const r = await runSetup(['hub', '--apply'], { ...d, print });
+    assert.equal(fs.readFileSync(settingsPath, 'utf8'), raw, 'untouched');
+    assert.ok(!fs.existsSync(`${settingsPath}.bak`));
+    assert.ok(r.next.some((n) => n.includes('speak.mjs')), 'the hook to add by hand is handed back');
+    assert.ok(print.text().includes('not touched. Add the hook by hand:') && print.text().includes('"async": true'));
+  }
+  // Another program rewrites settings.json between the read and the rename: its write wins.
+  fs.writeFileSync(settingsPath, JSON.stringify({ model: 'opus' }));
+  const theirs = JSON.stringify({ model: 'sonnet', permissions: { allow: ['Bash(ls)'] } });
+  const print = capture();
+  const r = await runSetup(['hub', '--apply'], { ...d, print, beforeRename: () => fs.writeFileSync(settingsPath, theirs) });
+  assert.equal(fs.readFileSync(settingsPath, 'utf8'), theirs);
+  assert.ok(!r.wrote.includes(settingsPath));
+  assert.ok(print.text().includes('changed while setup was running'));
+  assert.deepEqual(fs.readdirSync(path.dirname(settingsPath)), ['settings.json'], 'no temp file and no backup left behind');
+});
+
+test('status WARNs when the acting tools are pre-allowed, exactly or by wildcard; it reads only', async () => {
+  assert.deepEqual(riskyAllows({ permissions: { allow: ['Bash(ls)', 'mcp__partner__portfolio_list', 'mcp__partner__inbox_list', 'mcp__other__*', 'Read'] } }), []);
+  for (const entry of ['mcp__partner__dispatch_start', 'mcp__partner__inbox_answer', 'mcp__partner', 'mcp__partner__*', 'mcp__*', '*', 'mcp__partner__inbox_*', ' mcp__partner__dispatch_start ']) {
+    assert.deepEqual(riskyAllows({ permissions: { allow: ['Read', entry] } }), [entry], entry);
+  }
+  assert.deepEqual(riskyAllows({}), []); assert.deepEqual(riskyAllows(null), []); assert.deepEqual(riskyAllows({ permissions: { allow: 'x' } }), []);
+
+  reset();
+  const home = fakeHome();
+  const repoRoot = path.join(home, 'repo');
+  fs.mkdirSync(path.join(repoRoot, '.claude'), { recursive: true });
+  fs.mkdirSync(path.join(home, '.claude'));
+  const user = JSON.stringify({ permissions: { allow: ['mcp__partner__*'] } });
+  const project = JSON.stringify({ permissions: { allow: ['mcp__partner__portfolio_list', 'mcp__partner__inbox_answer'], defaultMode: 'bypassPermissions' } });
+  fs.writeFileSync(path.join(home, '.claude', 'settings.json'), user);
+  fs.writeFileSync(path.join(repoRoot, '.claude', 'settings.local.json'), project);
+  const print = capture();
+  const r = await runSetup(['status'], { home, exec: spyExec(), print, repoRoot });
+  const warns = print.text().split('\n').filter((l) => l.startsWith('WARN '));
+  assert.equal(warns.length, 3, print.text());
+  assert.ok(warns[0].includes(path.join(home, '.claude', 'settings.json')) && warns[0].includes('"mcp__partner__*"'));
+  assert.ok(warns[1].includes('settings.local.json') && warns[1].includes('"mcp__partner__inbox_answer"'));
+  assert.ok(warns[2].includes('bypassPermissions'));
+  assert.deepEqual(r.wrote, []);
+  assert.equal(fs.readFileSync(path.join(home, '.claude', 'settings.json'), 'utf8'), user);
+  assert.equal(fs.readFileSync(path.join(repoRoot, '.claude', 'settings.local.json'), 'utf8'), project);
+  // Clean settings: no WARN, and it says so.
+  fs.writeFileSync(path.join(home, '.claude', 'settings.json'), '{}');
+  fs.rmSync(path.join(repoRoot, '.claude', 'settings.local.json'));
+  const clean = capture();
+  await runSetup(['status'], { home, exec: spyExec(), print: clean, repoRoot });
+  assert.ok(!clean.text().includes('WARN') && clean.text().includes('are not pre-allowed'));
 });
 
 test('status masks every token and reads registrations read-only', async () => {

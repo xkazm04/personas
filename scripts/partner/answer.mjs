@@ -5,6 +5,7 @@
 import path from 'node:path';
 import { loadConfig } from './contract.mjs';
 import { execFileP, postPeer, PERSONAS_ROOT, APPMASTER_CLI } from './dispatch.mjs';
+import { argSafe } from './auth.mjs';
 
 export const MASTER_CLI = () => path.join(PERSONAS_ROOT, '.claude', 'skills', 'master', 'master.mjs');
 /** The test-automation bridge master.mjs answers reviews through (scripts/test/bridge.mjs). */
@@ -12,7 +13,6 @@ export const BRIDGE_BASE = () => process.env.PERSONAS_BASE || 'http://127.0.0.1:
 export const OTHER_CHOICE = 'Other';
 export const APP_CLOSED_REVIEW = 'the Personas app must be open: answer it in Approvals';
 
-const argSafe = (s) => (String(s).startsWith('-') ? ` ${s}` : String(s));
 const tail = (r) => (r.stderr || r.stdout || r.error || '').trim().slice(0, 400);
 
 /**
@@ -33,9 +33,13 @@ export async function answerItem(item, { choice, notes = '' } = {}, deps = {}) {
         result = { ok: false, via: 'peer', detail: `no peer configured for device ${item.deviceId}: add it with node scripts/partner/setup.mjs hub --peer <url> --peer-token <token>` };
       } else {
         try {
-          result = await postPeer(peer, '/answer', { item, choice, notes }, deps);
+          // Only the id travels: the collector answers the row of that id in its OWN inbox, so
+          // nothing this side says about the item's options or ref can steer the answer.
+          result = await postPeer(peer, '/answer', { item: { id: item.id }, choice, notes }, deps);
         } catch (e) {
-          result = { ok: false, via: 'peer', detail: `${e?.message || e}. On ${peer.name ?? item.deviceId}, start the collector: node scripts/partner/collector.mjs serve` };
+          const why = e?.message || String(e);
+          const down = /unreachable|timed out/.test(why);
+          result = { ok: false, via: 'peer', detail: down ? `${why}. On ${peer.name ?? item.deviceId}, start the collector: node scripts/partner/collector.mjs serve` : why };
         }
       }
     }
@@ -73,7 +77,7 @@ export async function answerLocal(item, { choice, notes = '' } = {}, deps = {}) 
       }
       if (isOther && !text.trim()) return { ok: false, via: 'appmaster', detail: 'choice Other needs notes: say what you want instead' };
       if (!ref.askId) return { ok: false, via: 'appmaster', detail: 'the item carries no askId: answer it with node .claude/skills/appmaster/appmaster.mjs asks' };
-      const args = [deps.appmasterCli ?? APPMASTER_CLI(), 'answer', '--ask', String(ref.askId), '--choice', label ?? OTHER_CHOICE, '--notes', argSafe(text)];
+      const args = [deps.appmasterCli ?? APPMASTER_CLI(), 'answer', '--ask', argSafe(ref.askId), '--choice', argSafe(label ?? OTHER_CHOICE), '--notes', argSafe(text)];
       const r = await exec(process.execPath, args, { cwd: deps.personasRoot ?? PERSONAS_ROOT });
       if (r.code === 0) {
         let ask; try { ask = JSON.parse(r.stdout); } catch { ask = undefined; }
@@ -97,7 +101,7 @@ export async function answerLocal(item, { choice, notes = '' } = {}, deps = {}) 
       const base = deps.bridgeBase ?? BRIDGE_BASE();
       const up = await probe(`${base}/health`, deps.fetchImpl ?? globalThis.fetch);
       if (!up) return { ok: false, via: 'review', detail: APP_CLOSED_REVIEW, why: `no app bridge at ${base} (a test-automation build serves it)` };
-      const args = [deps.masterCli ?? MASTER_CLI(), 'answer', '--review', String(ref.reviewId), '--status', status, '--notes', argSafe(text)];
+      const args = [deps.masterCli ?? MASTER_CLI(), 'answer', '--review', argSafe(ref.reviewId), '--status', status, '--notes', argSafe(text)];
       const r = await exec(process.execPath, args, { cwd: deps.personasRoot ?? PERSONAS_ROOT, env: { ...process.env, PERSONAS_BASE: base } });
       if (r.code === 0) return { ok: true, via: 'review', detail: (r.stdout.trim() || `review ${ref.reviewId} ${status}`).slice(0, 400) };
       return { ok: false, via: 'review', detail: `${APP_CLOSED_REVIEW} (master.mjs answer failed: ${tail(r)})` };

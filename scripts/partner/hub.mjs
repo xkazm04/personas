@@ -1,47 +1,42 @@
 // The hub view: this PC merged with every reachable peer.
 // WP2. Every dependency is injectable so the tests never need a real collector, peer or ledger.
 
-import { validateSnapshot, normPath } from './contract.mjs';
+import { validateSnapshot, normPath, projectKey } from './contract.mjs';
+import { signedExchange } from './auth.mjs';
 
 const DAY_MS = 86_400_000;
 
-/** (peer, opts) => { ok: true, snapshot } | { ok: false, error }  // validates with validateSnapshot */
-export async function fetchPeer(peer, { fetchImpl = globalThis.fetch, timeoutMs = 20000 } = {}) {   // a cold collector scans ~11 s; warm it answers at once
+/**
+ * (peer, opts) => { ok: true, snapshot } | { ok: false, error }  // validates with validateSnapshot
+ * The request is signed and the reply's signature is verified over the exact bytes received
+ * BEFORE they are parsed: an unsigned or forged reply is `peer response signature invalid`.
+ */
+export async function fetchPeer(peer, { fetchImpl = globalThis.fetch, timeoutMs = 20000, now } = {}) {   // a cold collector scans ~11 s; warm it answers at once
   const url = `${String(peer?.url ?? '').replace(/\/+$/, '')}/snapshot`;
-  const ctrl = new AbortController();
-  let timedOut = false;
-  const timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, timeoutMs);
-  try {
-    let res;
-    try {
-      res = await fetchImpl(url, { headers: { Authorization: `Bearer ${peer?.token ?? ''}` }, signal: ctrl.signal });
-    } catch (e) {
-      return { ok: false, error: timedOut ? `timeout after ${timeoutMs} ms (${url})` : `unreachable: ${e?.message || e} (${url})` };
-    }
-    if (res.status !== 200) return { ok: false, error: `HTTP ${res.status} from ${url}` };
-    let text;
-    try { text = await res.text(); } catch (e) {
-      return { ok: false, error: timedOut ? `timeout after ${timeoutMs} ms reading ${url}` : `read failed: ${e?.message || e}` };
-    }
-    let body;
-    try { body = JSON.parse(text); } catch { return { ok: false, error: `bad JSON from ${url}` }; }
-    const problems = validateSnapshot(body);
-    if (problems.length) return { ok: false, error: `invalid snapshot from ${url}: ${problems.join('; ')}` };
-    return { ok: true, snapshot: body };
-  } finally {
-    clearTimeout(timer);
-  }
+  const r = await signedExchange(peer, { method: 'GET', route: '/snapshot', fetchImpl, timeoutMs, ...(now ? { now } : {}) });
+  if (!r.ok) return { ok: false, error: r.code === 'signature' ? r.error : `${r.error} (${url})` };
+  if (r.status !== 200) return { ok: false, error: `HTTP ${r.status} from ${url}` };
+  let body;
+  try { body = JSON.parse(r.text); } catch { return { ok: false, error: `bad JSON from ${url}` }; }
+  const problems = validateSnapshot(body);
+  if (problems.length) return { ok: false, error: `invalid snapshot from ${url}: ${problems.join('; ')}` };
+  return { ok: true, snapshot: body };
 }
 
 /**
  * (config, deps) => { devices: {deviceId, deviceName, reachable, takenAt?, error?}[], projects, sessions, inbox }
  * An unreachable peer is a device row with reachable:false, never missing. Each project gains
- * `ledger` = projectLedger(key). Extra: `errors[]` names every source that could not be read
- * (snapshot errors are prefixed with the device id).
+ * `ledger`. Extra: `errors[]` names every source that could not be read (snapshot errors are
+ * prefixed with the device id).
+ *
+ * A peer speaks for itself only. Its whole snapshot is refused (reachable:false, the error says
+ * why) when it claims this hub's deviceId, a deviceId another peer already holds, or one that
+ * differs from the deviceId configured for that peer. Inside an accepted snapshot a project,
+ * session or inbox row naming another device, and a project whose key is not the key of its own
+ * device and path, is dropped and counted in `errors`.
  */
 export async function mergedPortfolio(config, deps = {}) {
   const takeSnapshot = deps.takeSnapshot ?? (async (c) => (await import('./collector.mjs')).takeSnapshot(c));
-  const projectLedger = deps.projectLedger ?? (await import('./ledger.mjs')).projectLedger;
   const peerFetch = deps.fetchPeer ?? ((peer) => fetchPeer(peer, { fetchImpl: deps.fetchImpl, timeoutMs: deps.timeoutMs }));
   const peers = Array.isArray(config?.peers) ? config.peers : [];
 
@@ -53,24 +48,54 @@ export async function mergedPortfolio(config, deps = {}) {
   ]);
 
   const out = { devices: [], projects: [], sessions: [], inbox: [], errors: [] };
-  const add = (r, fallback, extra) => {
-    if (!r.ok) {
-      out.devices.push({ deviceId: fallback.deviceId, deviceName: fallback.deviceName, reachable: false, error: r.error, ...extra });
-      out.errors.push(`${fallback.deviceId}: ${r.error}`);
+  const taken = new Set();   // deviceIds already spoken for
+  const add = (r, fallback, extra, expectId) => {
+    let res = r;
+    if (res.ok && expectId !== undefined) {
+      const id = res.snapshot.deviceId;
+      const shown = JSON.stringify(String(id).slice(0, 80));
+      if (id === config?.deviceId) res = { ok: false, error: `the peer claims this hub's deviceId ${shown}: give each PC its own deviceId in its partner config` };
+      else if (taken.has(id)) res = { ok: false, error: `the peer claims deviceId ${shown}, which another device already holds` };
+      else if (expectId && id !== expectId) res = { ok: false, error: `the peer says it is ${shown} but is configured as ${JSON.stringify(expectId)}: fix the peer's deviceId in the hub config` };
+    }
+    if (!res.ok) {
+      out.devices.push({ deviceId: fallback.deviceId, deviceName: fallback.deviceName, reachable: false, error: res.error, ...extra });
+      out.errors.push(`${fallback.deviceId}: ${res.error}`);
       return;
     }
-    const s = r.snapshot;
+    const s = res.snapshot;
+    taken.add(s.deviceId);
+    let dropped = 0;
+    const own = (rows, extraTest = () => true) => (rows ?? []).filter((row) => {
+      const ok = !!row && typeof row === 'object' && row.deviceId === s.deviceId && extraTest(row);
+      if (!ok) dropped += 1;
+      return ok;
+    });
     out.devices.push({ deviceId: s.deviceId, deviceName: s.deviceName, reachable: true, takenAt: s.takenAt, ...extra, errors: s.errors ?? [] });
-    out.projects.push(...(s.projects ?? []));
-    out.sessions.push(...(s.sessions ?? []));
-    out.inbox.push(...(s.inbox ?? []));
+    out.projects.push(...own(s.projects, (p) => typeof p.path === 'string' && p.key === projectKey(s.deviceId, p.path)));
+    out.sessions.push(...own(s.sessions));
+    out.inbox.push(...own(s.inbox));
     for (const e of s.errors ?? []) out.errors.push(`${s.deviceId}: ${e}`);
+    if (dropped) out.errors.push(`${s.deviceId}: dropped ${dropped} row${dropped === 1 ? '' : 's'} that named another device or carried a foreign project key`);
   };
   add(local, { deviceId: config?.deviceId, deviceName: config?.deviceName }, { local: true });
-  peers.forEach((p, i) => add(remote[i], { deviceId: p.deviceId ?? p.name ?? p.url, deviceName: p.name ?? p.deviceId ?? p.url }, { url: p.url }));
+  if (config?.deviceId) taken.add(config.deviceId);
+  peers.forEach((p, i) => add(remote[i], { deviceId: p.deviceId ?? p.name ?? p.url, deviceName: p.name ?? p.deviceId ?? p.url }, { url: p.url }, p.deviceId ?? ''));
 
+  // One journal read per merge (allLedger), not one per project. `deps.projectLedger` is still
+  // honoured for callers that inject a per-key lookup.
+  let ledgerOfKey = deps.projectLedger;
+  if (!ledgerOfKey) {
+    try {
+      const map = (deps.allLedger ?? (await import('./ledger.mjs')).allLedger)() ?? new Map();
+      ledgerOfKey = (k) => map.get(k);
+    } catch (e) {
+      out.errors.push(`ledger: ${e?.message || e}`);
+      ledgerOfKey = () => ({});
+    }
+  }
   for (const p of out.projects) {
-    try { p.ledger = projectLedger(p.key) ?? {}; } catch (e) {
+    try { p.ledger = ledgerOfKey(p.key) ?? {}; } catch (e) {
       p.ledger = {};
       out.errors.push(`ledger ${p.key}: ${e?.message || e}`);
     }

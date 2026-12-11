@@ -122,6 +122,25 @@ test('a stale lock (> 10 s) is broken; a live one makes the claim wait then refu
   } finally { release(); }
 });
 
+test('breaking a stale lock leaves no renamed lock behind, and release never unlinks a lock that is not ours', () => {
+  const home = fresh();
+  fs.mkdirSync(home, { recursive: true });
+  const lock = `${journalPath()}.lock`;
+  fs.writeFileSync(lock, 'dead');
+  const old = new Date(Date.now() - 60_000);
+  fs.utimesSync(lock, old, old);
+  const release = acquireLock();
+  assert.deepEqual(fs.readdirSync(home).filter((f) => f.includes('.stale.')), [], 'the renamed stale lock was unlinked');
+  assert.match(fs.readFileSync(lock, 'utf8'), new RegExp(`^${process.pid} [0-9a-f]{12} `));
+  // Someone broke OUR lock as stale and took it: our release must leave theirs alone.
+  fs.writeFileSync(lock, '4242 abcdefabcdef 2026-12-11T00:00:00.000Z\n');
+  release();
+  assert.equal(fs.readFileSync(lock, 'utf8'), '4242 abcdefabcdef 2026-12-11T00:00:00.000Z\n');
+  fs.rmSync(lock);
+  const again = acquireLock(); again();
+  assert.ok(!fs.existsSync(lock), 'our own lock is still released');
+});
+
 /** Run one claim in a child process; resolves with its parsed stdout. Every child spins until the
  * same wall-clock instant, so the claims really overlap instead of trailing process start-up. */
 function childClaim(home, key, budget, startAt) {

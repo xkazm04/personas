@@ -10,7 +10,11 @@ import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { loadConfig, mintId, partnerSessionPath, readJson, speakStatePath, writeJson, PARTNER_HOME } from './contract.mjs';
 
-const PARTNER_MARKER = '<command-name>/partner</command-name>';
+// A typed /partner. Measured on this PC's transcripts (Claude Code 2.1.339-2.1.345, n=3 shapes): a
+// skill command is `<command-message>partner</command-message>\n<command-name>/partner</command-name>`,
+// a built-in puts <command-name> first. Either way the user's message STARTS with the marker; the
+// same text quoted anywhere else in a transcript (a tool result, a pasted file) is not a command.
+const PARTNER_COMMAND = /^\s*(?:<command-message>[^<]{0,80}<\/command-message>\s*)?<command-name>\/partner<\/command-name>/;
 const MARKER_LINES = 40;
 const MARKER_BYTES = 256 * 1024;
 const SYNTH_TIMEOUT_MS = 60_000;
@@ -147,28 +151,37 @@ export function enginePaths(config) {
   return { ...p, hasLexicon: fs.existsSync(p.lexicon), ...(missing ? { missing } : {}) };
 }
 
-/** Exactly the args the app passes (src-tauri/src/companion/tts/kokoro.rs). */
+/** The text argument of the engine: leading whitespace and dashes go, so a chunk never parses as an option. */
+export const synthText = (text) => String(text ?? '').replace(/^[\s\-\u2010-\u2015\u2212]+/, '');
+
+/** Exactly the args the app passes (src-tauri/src/companion/tts/kokoro.rs); the text is made option-safe. */
 export function synthArgs(paths, sid, outFile, text) {
   return [
     `--kokoro-model=${paths.model}`, `--kokoro-voices=${paths.voices}`,
     `--kokoro-tokens=${paths.tokens}`, `--kokoro-data-dir=${paths.dataDir}`,
     ...(paths.hasLexicon ? [`--kokoro-lexicon=${paths.lexicon}`] : []),
-    '--num-threads=2', `--sid=${sid}`, `--output-filename=${outFile}`, text,
+    '--num-threads=2', `--sid=${sid}`, `--output-filename=${outFile}`, synthText(text),
   ];
 }
 
+export const SPEAK_DIR_ENV = 'PARTNER_SPEAK_DIR';
+/** The part of a chain's temp dir that may sit in a command line: mkdtemp's own safe name, or ''. */
+const dirTag = (dir) => { const b = path.basename(String(dir ?? '')); return /^partner-speak-[A-Za-z0-9]+$/.test(b) ? b : ''; };
+
 /**
  * One long-lived PowerShell player per chain: it reads wav paths on stdin and plays each with
- * Media.SoundPlayer.PlaySync, printing `playing <n>` / `done <n>`. The chain's temp dir is in its
+ * Media.SoundPlayer.PlaySync, printing `playing <n>` / `done <n>`. The temp dir reaches it through
+ * the environment (`playerEnv`), read as $env:..., and is never written into the script text: a
+ * path is data, whatever quotes it holds. Only the dir's own name (letters and digits) is in the
  * command line, which is what the next speak checks before it may kill this pid.
  */
 export function playerArgs(dir) {
-  const q = (s) => s.replace(/'/g, "''");
   const script = [
-    `$d='${q(dir)}'`,
+    `$tag='${dirTag(dir)}'`,
+    `$d=$env:${SPEAK_DIR_ENV}`,
     '$n=0',
     'while(($l=[Console]::In.ReadLine()) -ne $null){',
-    ' if(-not $l.StartsWith($d)){continue}',
+    ' if([string]::IsNullOrEmpty($d) -or -not $l.StartsWith($d)){continue}',
     ' $p=New-Object Media.SoundPlayer $l; $p.Load(); $n++',
     " [Console]::Out.WriteLine('playing '+$n); [Console]::Out.Flush()",
     ' $p.PlaySync()',
@@ -177,6 +190,8 @@ export function playerArgs(dir) {
   ].join('; ').replace(/\{; /g, '{ ').replace(/; \}/g, ' }');
   return ['-NoProfile', '-NonInteractive', '-Command', script];
 }
+/** The environment the player is spawned with. */
+export const playerEnv = (dir, env = process.env) => ({ ...env, [SPEAK_DIR_ENV]: String(dir) });
 
 /** Groups sentences into synth chunks: a short first chunk (latency), then ~CHUNK_MAX each. */
 export function chunkSentences(sentences) {
@@ -215,14 +230,15 @@ function defaultCmdline(pid) {
 
 /**
  * Stops the previous chain: only the pid recorded in speakStatePath(), only after printing its
- * command line and confirming it contains the recorded temp dir.
+ * command line and confirming it contains the recorded temp dir's own name.
  */
 export async function stopPrevious({ cmdline = defaultCmdline, kill = (pid) => process.kill(pid) } = {}) {
   const prev = readJson(speakStatePath(), null);
   if (!prev?.pid || !prev?.dir) return { stopped: false };
   const line = await cmdline(prev.pid);
   log(`previous player pid ${prev.pid} cmdline: ${line || '(gone)'}`);
-  if (!line || !line.toLowerCase().includes(String(prev.dir).toLowerCase())) return { stopped: false };
+  const tag = dirTag(prev.dir);
+  if (!line || !tag || !line.toLowerCase().includes(tag.toLowerCase())) return { stopped: false };
   try { kill(prev.pid); log(`stopped previous player pid ${prev.pid}`); return { stopped: true }; } catch (e) {
     log(`could not stop pid ${prev.pid}: ${e?.message ?? e}`);
     return { stopped: false };
@@ -272,7 +288,7 @@ export async function speak(text, { config, exec = spawn, cmdline, kill, onEvent
   const worker = async () => {
     while (next < chunks.length) {
       const i = next++;
-      if (!current()) { ready[i].r(false); continue; }
+      if (!current() || !synthText(chunks[i])) { ready[i].r(false); continue; }
       const res = await runToExit(exec, paths.exe, synthArgs(paths, sid, wavs[i], chunks[i]), { timeoutMs: SYNTH_TIMEOUT_MS });
       const ok = res.code === 0 && fs.existsSync(wavs[i]);
       if (!ok) log(`synth chunk ${i + 1} failed (code ${res.code}): ${res.error ?? ''}`);
@@ -288,7 +304,7 @@ export async function speak(text, { config, exec = spawn, cmdline, kill, onEvent
   try {
     // The player starts now, beside the first synth, so its ~0.25 s PowerShell start-up is not
     // on the path to the first sound. It plays nothing until a wav path arrives on its stdin.
-    player = exec('powershell', playerArgs(dir), { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+    player = exec('powershell', playerArgs(dir), { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'], env: playerEnv(dir) });
     writeJson(speakStatePath(), { runId, dir, pid: player.pid, at: new Date().toISOString() });
     exited = new Promise((resolve) => {
       player.on('exit', () => resolve());
@@ -335,8 +351,19 @@ function transcriptHead(p) {
     fd = fs.openSync(p, 'r');
     const buf = Buffer.alloc(MARKER_BYTES);
     const n = fs.readSync(fd, buf, 0, MARKER_BYTES, 0);
-    return buf.subarray(0, n).toString('utf8').split('\n').slice(0, MARKER_LINES).join('\n');
-  } catch { return ''; } finally { if (fd !== undefined) try { fs.closeSync(fd); } catch { /* closed */ } }
+    return buf.subarray(0, n).toString('utf8').split('\n').slice(0, MARKER_LINES);
+  } catch { return []; } finally { if (fd !== undefined) try { fs.closeSync(fd); } catch { /* closed */ } }
+}
+
+/** Is this transcript line a message the user typed that starts with the /partner command? */
+export function isPartnerCommandLine(line) {
+  let o; try { o = JSON.parse(line); } catch { return false; }
+  if (o?.type !== 'user' || o.isSidechain === true || o.message?.role !== 'user') return false;
+  const c = o.message.content;
+  // A typed message is a string, or text blocks; a tool result is never a command.
+  const text = typeof c === 'string' ? c
+    : (Array.isArray(c) && c.length && c.every((b) => b?.type === 'text') ? String(c[0].text ?? '') : null);
+  return text !== null && PARTNER_COMMAND.test(text);
 }
 
 /** Is this Stop event from the partner session? Writes partnerSessionPath() when the marker proves it. */
@@ -344,7 +371,7 @@ export function isPartnerSession(input) {
   const sid = input?.session_id;
   if (!sid) return false;
   if (readJson(partnerSessionPath(), null)?.sessionId === sid) return true;
-  if (!input.transcript_path || !transcriptHead(input.transcript_path).includes(PARTNER_MARKER)) return false;
+  if (!input.transcript_path || !transcriptHead(input.transcript_path).some(isPartnerCommandLine)) return false;
   writeJson(partnerSessionPath(), { sessionId: sid, cwd: input.cwd, at: new Date().toISOString() });
   return true;
 }

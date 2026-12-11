@@ -4,14 +4,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  INBOX_SOURCES, PARTNER_HOME, Refusal, SNAPSHOT_SCHEMA, loadConfig, normPath, nowIso, tokenPath,
+  PARTNER_HOME, Refusal, SNAPSHOT_SCHEMA, loadConfig, normPath, nowIso, tokenPath,
 } from './contract.mjs';
+import { DISPATCH_CAP_MESSAGE, PROMPT_MAX, createRateCap, validateDispatchBody } from './auth.mjs';
 import { scanRepos as realScanRepos } from './scan.mjs';
 import { listSessions as realListSessions } from './sessions.mjs';
 import { collectInbox as realCollectInbox } from './asks.mjs';
 import { startServer } from './server.mjs';
 
-export const PROMPT_MAX = 8000;
+// The dispatch confinement lives in auth.mjs so the hub-local route (dispatch.mjs) applies the
+// very same check; it stays an export of this module.
+export { PROMPT_MAX, validateDispatchBody };
 const msg = (e) => String(e?.message ?? e).split('\n')[0];
 
 /** (config, deps) => Snapshot  // deps: { scanRepos, listSessions, collectInbox } for tests */
@@ -42,35 +45,20 @@ export async function takeSnapshot(config, deps = {}) {
 
 // ---------------------------------------------------------------- request validation (before any handler)
 
-function realDir(p) { try { return fs.realpathSync.native(p); } catch { return null; } }
-
-/** (body, config) => {path, prompt, name?}  // path must be a repo that is a configured root or its direct child */
-export function validateDispatchBody(body, config) {
-  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Refusal('body must be an object');
-  const { path: p, prompt, name } = body;
-  if (typeof prompt !== 'string' || !prompt.trim()) throw new Refusal('prompt must be a non-empty string');
-  if (prompt.length > PROMPT_MAX) throw new Refusal(`prompt is over ${PROMPT_MAX} characters`);
-  if (name !== undefined && (typeof name !== 'string' || name.length > 200)) throw new Refusal('name must be a string of at most 200 characters');
-  if (typeof p !== 'string' || !p.trim() || !path.isAbsolute(p)) throw new Refusal('path must be an absolute path');
-  const real = realDir(path.resolve(p));
-  if (!real || !fs.existsSync(path.join(real, '.git'))) throw new Refusal('path is not a git repo on this machine');
-  const roots = (config.roots ?? []).map((r) => realDir(path.resolve(String(r)))).filter(Boolean).map(normPath);
-  const inside = roots.includes(normPath(real)) || roots.includes(normPath(path.dirname(real)));
-  if (!inside) throw new Refusal('path is not a repo inside the configured roots');
-  return { path: real, prompt, ...(name ? { name } : {}) };
-}
-
-/** (body) => {item, choice, notes}  // shape only; the source's own door judges the content */
+/**
+ * (body) => {item: {id}, choice, notes}
+ * Only the item's id is taken from the caller. Its source, options and ref are whatever the caller
+ * says they are, so they are dropped here: the handler looks the id up in this PC's own inbox.
+ */
 export function validateAnswerBody(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Refusal('body must be an object');
   const { item, choice, notes = '' } = body;
-  if (!item || typeof item !== 'object' || typeof item.id !== 'string' || !INBOX_SOURCES.includes(item.source)) {
-    throw new Refusal('item must be an InboxItem');
+  if (!item || typeof item !== 'object' || typeof item.id !== 'string' || !item.id || item.id.length > 300) {
+    throw new Refusal('item.id must name an inbox item');
   }
-  if (!item.ref || typeof item.ref !== 'object') throw new Refusal('item.ref is required');
   if (typeof choice !== 'string' || !choice.trim() || choice.length > 2000) throw new Refusal('choice must be a non-empty string');
   if (typeof notes !== 'string' || notes.length > PROMPT_MAX) throw new Refusal(`notes must be a string of at most ${PROMPT_MAX} characters`);
-  return { item, choice, notes };
+  return { item: { id: item.id }, choice, notes };
 }
 
 /**
@@ -94,14 +82,49 @@ export function snapshotCache(take, maxAgeMs = 60_000) {
   };
 }
 
-/** The handler set `serve` mounts; deps override the lazy WP2 imports in tests. */
+/**
+ * The handler set `serve` mounts; deps override the lazy WP2 imports in tests.
+ * - dispatch: confined (validateDispatchBody), and at most DISPATCH_CAP per window per process -> 429
+ * - answer: the caller names an id; the row that is answered is this collector's OWN inbox row
+ */
 export function makeHandlers(config, deps = {}) {
-  const dispatch = deps.runLocalDispatch ?? ((b) => import('./dispatch.mjs').then((m) => m.runLocalDispatch(b)));
+  const dispatch = deps.runLocalDispatch ?? ((b) => import('./dispatch.mjs').then((m) => m.runLocalDispatch(b, { config })));
   const answer = deps.answerLocal ?? ((item, b) => import('./answer.mjs').then((m) => m.answerLocal(item, b)));
+  const snapshot = snapshotCache(() => takeSnapshot(config, deps.snapshotDeps), deps.cacheMs);
+  const cap = deps.dispatchCap ?? createRateCap({ now: deps.now });
   return {
-    snapshot: snapshotCache(() => takeSnapshot(config, deps.snapshotDeps), deps.cacheMs),
-    dispatch: (body) => dispatch(validateDispatchBody(body, config)),
-    answer: (body) => { const b = validateAnswerBody(body); return answer(b.item, b); },
+    snapshot,
+    dispatch: (body) => {
+      const b = validateDispatchBody(body, config);
+      if (!cap.take()) throw new Refusal(DISPATCH_CAP_MESSAGE, { status: 429 });
+      return dispatch(b);
+    },
+    answer: async (body) => {
+      const b = validateAnswerBody(body);
+      const own = ((await snapshot()).inbox ?? []).find((i) => i.id === b.item.id);
+      if (!own) throw new Refusal(`no inbox item ${b.item.id.slice(0, 80)} on this PC: it may already be answered`);
+      return answer(own, { choice: b.choice, notes: b.notes });
+    },
+  };
+}
+
+/**
+ * The collector.log writer. A 401/403 line is written at most once per `quietMs` (the next one
+ * says how many were held back), and a logged path is cut at 120 characters: a caller without
+ * the secret cannot grow the log.
+ * (write, opts) => ({method, path, status, ms}) => void
+ */
+export function makeRequestLogger(write, { now = () => Date.now(), quietMs = 10_000, pathMax = 120 } = {}) {
+  let lastRefusedAt = -Infinity; let held = 0;
+  return ({ method, path: p, status, ms }) => {
+    const t = now();
+    let note = '';
+    if (status === 401 || status === 403) {
+      if (t - lastRefusedAt < quietMs) { held += 1; return; }
+      lastRefusedAt = t;
+      if (held) { note = ` (+${held} refused requests not logged)`; held = 0; }
+    }
+    write(`${nowIso(new Date(t))} ${String(method).slice(0, 10)} ${String(p).slice(0, pathMax)} ${status} ${ms}ms${note}\n`);
   };
 }
 
@@ -121,7 +144,7 @@ async function serve() {
   handlers.snapshot().catch(() => {});   // warm the cache so the hub's first look is instant
   const srv = await startServer({
     config, token, handlers,
-    onRequest: ({ method, path: p, status, ms }) => fs.appendFileSync(logFile, `${nowIso()} ${method} ${p} ${status} ${ms}ms\n`),
+    onRequest: makeRequestLogger((line) => fs.appendFileSync(logFile, line)),
   });
   process.stdout.write(`partner collector ${config.deviceId} listening on ${srv.address}:${srv.port}\n`);
   const stop = () => srv.close().then(() => process.exit(0));

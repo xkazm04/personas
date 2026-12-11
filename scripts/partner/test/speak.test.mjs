@@ -7,7 +7,7 @@ import { EventEmitter } from 'node:events';
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'partner-speak-test-'));
 process.env.PARTNER_HOME = home;
-const { speakable, speak, runHook, isPartnerSession, chunkSentences, synthArgs, stopPrevious } = await import('../speak.mjs');
+const { speakable, speak, runHook, isPartnerSession, isPartnerCommandLine, chunkSentences, synthArgs, synthText, stopPrevious, playerArgs, playerEnv, SPEAK_DIR_ENV } = await import('../speak.mjs');
 const { partnerSessionPath, speakStatePath, writeJson } = await import('../contract.mjs');
 
 test.after(() => fs.rmSync(home, { recursive: true, force: true }));
@@ -80,6 +80,31 @@ test('synth args match the app (kokoro.rs)', () => {
   assert.ok(!synthArgs({ ...p, hasLexicon: false }, 3, 'o', 't').some((a) => a.startsWith('--kokoro-lexicon')));
 });
 
+test('the text argument never parses as an option: leading whitespace and dashes are stripped', () => {
+  const p = { model: 'M', voices: 'V', tokens: 'T', dataDir: 'D', hasLexicon: false };
+  for (const [text, want] of [['--output-filename=evil.wav is what it prints.', 'output-filename=evil.wav is what it prints.'],
+    ['  -h', 'h'], ['\t--\u2014 - dashes first', 'dashes first'], ['\u2212\u2013x', 'x'], ['Plain.', 'Plain.'], ['mid-word stays', 'mid-word stays']]) {
+    assert.equal(synthArgs(p, 3, 'o.wav', text).at(-1), want);
+    assert.ok(!/^[\s-]/.test(synthArgs(p, 3, 'o.wav', text).at(-1)));
+  }
+  assert.equal(synthText('---'), '');
+  // The probe case: a long first sentence splits at its comma, and the second chunk began with an option.
+  const ch = chunkSentences(speakable('Run the long setup command for the hub now, --output-filename=evil.wav is what it prints and then more words follow here to be long.'));
+  for (const c of ch) assert.ok(!synthArgs(p, 3, 'o.wav', c).at(-1).startsWith('-'), c);
+});
+
+test('the player never has the temp dir in its script text: it reads it from the environment', () => {
+  const hostile = "C:\\Users\\o'brien\\T\u2019; calc; \u2019\\partner-speak-x";
+  const script = playerArgs(hostile)[3];
+  assert.ok(!script.includes('brien') && !script.includes('calc'), script);
+  assert.ok(script.includes(`$d=$env:${SPEAK_DIR_ENV}`));
+  assert.ok(script.includes("$tag='partner-speak-x'"), 'only the dir name, which is letters and digits, is in the command line');
+  assert.equal(playerEnv(hostile, { A: '1' })[SPEAK_DIR_ENV], hostile);
+  assert.equal(playerEnv(hostile, { A: '1' }).A, '1');
+  // A dir whose own name is not the safe mkdtemp shape leaves no tag at all.
+  assert.ok(playerArgs("C:\\T\\partner-speak-a'b")[3].startsWith("$tag=''; "));
+});
+
 // ---------------------------------------------------------------- the hook
 
 function transcript(lines) {
@@ -108,14 +133,46 @@ test('a missing transcript is not the partner, and never throws', async () => {
 
 test('the /partner marker in the transcript head claims the session file', () => {
   fs.rmSync(partnerSessionPath(), { force: true });
-  const tp = transcript([{ type: 'user', message: { content: '<command-name>/partner</command-name>' } }]);
+  const tp = transcript([{ type: 'user', message: { role: 'user', content: '<command-message>partner</command-message>\n<command-name>/partner</command-name>\n<command-args></command-args>' } }]);
   assert.equal(isPartnerSession({ session_id: 's-1', transcript_path: tp, cwd: 'C:\\x' }), true);
   assert.equal(JSON.parse(fs.readFileSync(partnerSessionPath(), 'utf8')).sessionId, 's-1');
   // The recorded session is recognised without reading the transcript again.
   assert.equal(isPartnerSession({ session_id: 's-1', transcript_path: path.join(home, 'gone.jsonl') }), true);
   // A marker past the first 40 lines does not count.
-  const late = transcript([...Array.from({ length: 45 }, () => ({ type: 'user', message: { content: 'x' } })), { content: '<command-name>/partner</command-name>' }]);
+  const late = transcript([...Array.from({ length: 45 }, () => ({ type: 'user', message: { role: 'user', content: 'x' } })), { type: 'user', message: { role: 'user', content: '<command-name>/partner</command-name>' } }]);
   assert.equal(isPartnerSession({ session_id: 's-2', transcript_path: late }), false);
+});
+
+test('only a user-typed message that STARTS with the /partner command claims a session', () => {
+  const M = '<command-name>/partner</command-name>';
+  const user = (content, extra = {}) => JSON.stringify({ type: 'user', message: { role: 'user', content }, ...extra });
+  // The two shapes Claude Code writes for a typed slash command.
+  assert.equal(isPartnerCommandLine(user(`<command-message>partner</command-message>\n${M}\n<command-args>morning</command-args>`)), true);
+  assert.equal(isPartnerCommandLine(user(`${M}\n            <command-message>partner</command-message>`)), true);
+  assert.equal(isPartnerCommandLine(user([{ type: 'text', text: M }])), true);
+  // The marker anywhere else: quoted in prose, inside a tool result, in an assistant turn, another command.
+  const not = [
+    user(`please read this file: ${M}`),
+    user(`<command-message>partner</command-message> and then ${M}`),
+    user([{ type: 'tool_result', tool_use_id: 't', content: M }]),
+    user([{ type: 'tool_result', tool_use_id: 't', content: [{ type: 'text', text: M }] }]),
+    user(M, { isSidechain: true }),
+    JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: M }] } }),
+    JSON.stringify({ type: 'system', subtype: 'local_command', content: M }),
+    JSON.stringify({ type: 'user', message: { role: 'user', content: '<command-name>/partner-evil</command-name>' } }),
+    user('<command-message>perfect</command-message>\n<command-name>/perfect</command-name>'),
+    `not json ${M}`, '',
+  ];
+  for (const l of not) assert.equal(isPartnerCommandLine(l), false, l.slice(0, 80));
+  // The exact failure found on this PC: a build session whose Write tool result quoted the marker.
+  fs.rmSync(partnerSessionPath(), { force: true });
+  const tp = transcript([
+    { type: 'user', message: { role: 'user', content: 'build the partner' } },
+    { type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 't', name: 'Write', input: { content: `const PARTNER_MARKER = '${M}';` } }] } },
+    { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', content: `wrote ${M}` }] } },
+  ]);
+  assert.equal(isPartnerSession({ session_id: 'builder', transcript_path: tp }), false);
+  assert.ok(!fs.existsSync(partnerSessionPath()));
 });
 
 test('engine missing: logs the fix and spawns nothing', async () => {

@@ -1,4 +1,5 @@
-// Per-PC setup CLI: node setup.mjs hub|collector|status [--roots a,b] [--peer url --peer-token t --peer-name n] [--apply]
+// Per-PC setup CLI: node setup.mjs hub|collector|status [--roots a,b] [--bind-host ip]
+//   [--peer url (--peer-token-file path | --peer-token t) --peer-name n --peer-id id] [--apply]
 // It writes only under PARTNER_HOME. The two user-level registrations (the MCP server and the Stop
 // hook) are PRINTED for the operator to run; only `hub --apply` writes them, and then it merges
 // into ~/.claude/settings.json without removing anything, after writing a .bak beside it.
@@ -9,7 +10,8 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { DEFAULTS, configPath, journalPath, readJson, readJsonl, tokenPath, writeJson } from './contract.mjs';
+import { DEFAULTS, PARTNER_HOME, configPath, journalPath, readJson, readJsonl, tokenPath, writeJson } from './contract.mjs';
+import { isLanAddress, lanCandidates } from './server.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TASK_NAME = 'Personas Partner Collector';
@@ -35,10 +37,23 @@ function defaultExec(cmd, args) {
   return { code: r.status ?? -1, stdout: r.stdout ?? '', stderr: r.stderr ?? (r.error ? String(r.error.message) : '') };
 }
 
-function lanIp(nets = os.networkInterfaces()) {
-  const all = Object.values(nets).flat().filter((n) => n && n.family === 'IPv4' && !n.internal);
-  const priv = all.find((n) => /^(?:192\.168\.|10\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(n.address));
-  return (priv ?? all[0])?.address ?? '127.0.0.1';
+/** Where the collector writes its secret for the operator to carry to the hub. */
+export const peerTokenFilePath = () => path.join(PARTNER_HOME(), 'peer-token.txt');
+
+/** The tools whose permission prompt IS the human confirmation: they must never be pre-allowed. */
+export const ACTING_TOOLS = ['mcp__partner__dispatch_start', 'mcp__partner__inbox_answer'];
+
+/** permissions.allow entries in a settings object that pre-allow an acting tool (exact, server-wide or wildcard). */
+export function riskyAllows(settings) {
+  const allow = settings?.permissions?.allow;
+  if (!Array.isArray(allow)) return [];
+  return allow.filter((entry) => {
+    if (typeof entry !== 'string') return false;
+    const e = entry.trim();
+    if (e === 'mcp__partner') return true;   // a bare server name allows every tool of that server
+    const re = new RegExp(`^${e.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')}$`);
+    return ACTING_TOOLS.some((t) => re.test(t));
+  });
 }
 
 export const mask = (t) => (typeof t === 'string' && t.length > 8 ? `${t.slice(0, 4)}...(${t.length} chars)` : t ? '****' : t);
@@ -128,14 +143,27 @@ export async function runSetup(argv, deps = {}) {
       deviceName: file.deviceName || last(args, 'device-name') || hostname,
     };
     if (last(args, 'port')) cfg.port = Number(last(args, 'port'));
+    const pin = last(args, 'bind-host');
+    if (typeof pin === 'string') {
+      if (!isLanAddress(pin)) throw new Error(`--bind-host ${pin} is not a private LAN address`);
+      cfg.bindHost = pin;
+    }
     if (mode === 'hub') {
       const peers = Array.isArray(file.peers) ? [...file.peers] : [];
       const urls = (args.peer ?? []).filter((x) => typeof x === 'string');
       urls.forEach((url, i) => {
-        const token = args['peer-token']?.[i];
+        // The secret from a file keeps it out of the shell history and the process list.
+        const tokenFile = args['peer-token-file']?.[i];
+        let token = args['peer-token']?.[i];
+        if (typeof tokenFile === 'string') {
+          try { token = fs.readFileSync(path.resolve(tokenFile), 'utf8').replace(/^\uFEFF/, '').trim(); } catch (e) {
+            throw new Error(`--peer-token-file ${tokenFile} could not be read: ${e?.code ?? e?.message ?? e}`);
+          }
+          if (!token) throw new Error(`--peer-token-file ${tokenFile} is empty`);
+        }
         const name = args['peer-name']?.[i] ?? new URL(url).hostname;
         const deviceId = args['peer-id']?.[i] ?? String(name).toLowerCase();
-        if (typeof token !== 'string') throw new Error(`--peer ${url} needs --peer-token`);
+        if (typeof token !== 'string') throw new Error(`--peer ${url} needs --peer-token-file <path> (or --peer-token)`);
         const entry = { deviceId, name, url: url.replace(/\/+$/, ''), token };
         const at = peers.findIndex((p) => p.url === entry.url || p.deviceId === deviceId);
         if (at >= 0) peers[at] = entry; else peers.push(entry);
@@ -158,17 +186,36 @@ export async function runSetup(argv, deps = {}) {
         const out = `${r.stdout}\n${r.stderr}`;
         if (r.code === 0 || /already exists/i.test(out)) print('  MCP server "partner": registered (user scope)');
         else { print(`  MCP registration failed (exit ${r.code}): ${out.trim().split('\n').pop()}`); next.push(reg.mcpLine); }
+        const rawOf = () => { try { return fs.readFileSync(settingsPath, 'utf8'); } catch { return null; } };
+        const before = rawOf();
         const current = readJson(settingsPath, null);
-        if (fs.existsSync(settingsPath) && current === null) {
-          print(`  ${settingsPath} is not valid JSON; not touched. Add the hook by hand:`);
+        const byHand = (why) => {
+          print(`  ${settingsPath} ${why}; not touched. Add the hook by hand:`);
+          print(JSON.stringify(reg.hookJson, null, 2).split('\n').map((l) => `     ${l}`).join('\n'));
           next.push(JSON.stringify(reg.hookJson, null, 2));
-        } else {
+        };
+        const stop = current?.hooks?.Stop;
+        if (before !== null && (current === null || typeof current !== 'object' || Array.isArray(current))) byHand('is not valid JSON');
+        else if (stop !== undefined && !Array.isArray(stop)) byHand('has a hooks.Stop that is not a list');
+        else if (current?.hooks !== undefined && (typeof current.hooks !== 'object' || current.hooks === null || Array.isArray(current.hooks))) byHand('has a hooks value that is not an object');
+        else {
           const { settings, changed } = mergeHook(current ?? {}, reg.hookEntry, reg.speakPath);
           if (changed) {
-            if (fs.existsSync(settingsPath)) { fs.copyFileSync(settingsPath, `${settingsPath}.bak`); wrote.push(`${settingsPath}.bak`); }
-            writeJson(settingsPath, settings);
-            wrote.push(settingsPath);
-            print(`  Stop hook merged into ${settingsPath} (backup: ${settingsPath}.bak)`);
+            // Write beside it, then re-read the original immediately before the rename: if any
+            // other program changed settings.json since it was read, its change wins and nothing is replaced.
+            const tmp = `${settingsPath}.partner-${process.pid}.tmp`;
+            fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
+            fs.writeFileSync(tmp, `${JSON.stringify(settings, null, 2)}\n`);
+            await deps.beforeRename?.();
+            if (rawOf() !== before) {
+              fs.rmSync(tmp, { force: true });
+              byHand('changed while setup was running');
+            } else {
+              if (before !== null) { fs.writeFileSync(`${settingsPath}.bak`, before); wrote.push(`${settingsPath}.bak`); }
+              fs.renameSync(tmp, settingsPath);
+              wrote.push(settingsPath);
+              print(`  Stop hook merged into ${settingsPath} (backup: ${settingsPath}.bak)`);
+            }
           } else print(`  Stop hook already present in ${settingsPath}`);
         }
       } else {
@@ -182,16 +229,30 @@ export async function runSetup(argv, deps = {}) {
       print('Then open Claude Code in this repo and type /partner.');
     } else {
       const port = cfg.port ?? DEFAULTS.port;
-      const url = `http://${deps.lanIp ?? lanIp()}:${port}`;
+      const candidates = deps.lanCandidates ?? (deps.lanIp ? [deps.lanIp] : lanCandidates(os.networkInterfaces()));
+      const address = cfg.bindHost ?? candidates[0] ?? '127.0.0.1';
+      const url = `http://${address}:${port}`;
       const collector = path.join(repoRoot, 'scripts', 'partner', 'collector.mjs');
-      const hubLine = `node scripts/partner/setup.mjs hub --peer ${url} --peer-token ${token} --peer-name ${cfg.deviceName}`;
+      const hubLine = `node scripts/partner/setup.mjs hub --peer ${url} --peer-token ${token} --peer-name ${cfg.deviceName} --peer-id ${cfg.deviceId}`;
+      // The same secret in a file, so it can be carried to the hub without typing it on a command line.
+      const tokenFile = peerTokenFilePath();
+      fs.writeFileSync(tokenFile, `${token}\n`, { mode: 0o600 });
+      wrote.push(tokenFile);
       const keep = `node "${collector}" serve`;
       const task = `schtasks /Create /TN "${TASK_NAME}" /SC ONLOGON /RL LIMITED /F /TR "node \\"${collector}\\" serve"`;
       const firewall = `netsh advfirewall firewall add rule name="${TASK_NAME}" dir=in action=allow protocol=TCP localport=${port} profile=private`;
       next.push(hubLine, keep);
       print('');
+      if (candidates.length > 1) {
+        print(`This PC has ${candidates.length} private addresses: ${candidates.join(', ')}`);
+        print(cfg.bindHost
+          ? `  the collector is pinned to ${cfg.bindHost} (config bindHost)`
+          : `  the collector will listen on ${address}. To pin another one: node scripts/partner/setup.mjs collector --bind-host <address>`);
+      }
       print('On the hub PC, add this PC as a peer:');
       print(`  ${hubLine}`);
+      print(`  the same secret is in ${tokenFile}`);
+      print('  safer: copy that file to the hub and pass --peer-token-file <its path there> instead of --peer-token <secret>');
       print('Keep the collector running here:');
       print(`  ${keep}`);
       print('Optional, start it at logon (print only, run it yourself):');
@@ -216,11 +277,27 @@ export async function runSetup(argv, deps = {}) {
     print(`MCP server "partner": ${list.code !== 0 ? `unknown (claude mcp list exited ${list.code})` : mcpOk ? 'registered' : 'not registered'}`);
     const hook = hookPresent(readJson(settingsPath, {}), reg.speakPath);
     print(`Stop hook in ${settingsPath}: ${hook ? 'present' : 'absent'}`);
+    // Read-only: the permission prompt of the two acting tools is the human confirmation.
+    const settingsFiles = [settingsPath, path.join(path.dirname(settingsPath), 'settings.local.json'),
+      path.join(repoRoot, '.claude', 'settings.json'), path.join(repoRoot, '.claude', 'settings.local.json')];
+    let warned = 0;
+    for (const f of settingsFiles) {
+      const st = readJson(f, null);
+      for (const entry of riskyAllows(st)) {
+        warned += 1;
+        print(`WARN ${f} allows "${entry}": remove it. dispatch_start and inbox_answer must ask every time - the prompt is the human confirmation.`);
+      }
+      if (st?.permissions?.defaultMode === 'bypassPermissions') {
+        warned += 1;
+        print(`WARN ${f} sets permissions.defaultMode to bypassPermissions: the partner's acting tools would run without a prompt.`);
+      }
+    }
+    if (!warned) print('permissions: dispatch_start and inbox_answer are not pre-allowed (good)');
     for (const f of engineFiles(cfg, home)) print(`engine ${f.present ? 'ok     ' : f.optional ? 'absent ' : 'MISSING'} ${f.file}`);
     return { wrote, next };
   }
 
-  print('usage: node scripts/partner/setup.mjs hub|collector|status [--roots a,b] [--peer <url> --peer-token <t> --peer-name <n>] [--apply]');
+  print('usage: node scripts/partner/setup.mjs hub|collector|status [--roots a,b] [--bind-host <ip>] [--peer <url> --peer-token-file <path> --peer-name <n> --peer-id <id>] [--apply]');
   return { wrote, next };
 }
 
