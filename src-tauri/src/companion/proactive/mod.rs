@@ -788,15 +788,15 @@ mod tests {
     #[test]
     fn expired_goal_nudge_is_not_recreated_inside_the_cooling_period() {
         let put = |pool: &UserDbPool, id: &str, status: &str, ago: &str| {
-            pool.get()
-                .unwrap()
-                .execute(
+            let write = || -> Result<usize, AppError> {
+                Ok(pool.get()?.execute(
                     "INSERT INTO companion_proactive_message
                      (id, trigger_kind, trigger_ref, message, status, created_at)
                      VALUES (?1, 'dev_goal_stalled', 'g1', 'old', ?2, datetime('now', ?3))",
                     params![id, status, ago],
-                )
-                .unwrap();
+                )?)
+            };
+            write().unwrap();
         };
         let n = nudge("dev_goal_stalled", "g1");
 

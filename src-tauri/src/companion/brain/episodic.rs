@@ -295,10 +295,7 @@ fn purge_nodes_inner(
             &format!("DELETE FROM companion_embedding WHERE node_id IN ({marks})"),
             args.as_slice(),
         );
-        tx.execute(
-            &format!("DELETE FROM companion_fts WHERE node_id IN ({marks})"),
-            args.as_slice(),
-        )?;
+        delete_fts_rows(&tx, &format!("node_id IN ({marks})"), args.as_slice())?;
         if side_tables {
             // Best-effort: each table exists in the real schema, and a missing
             // one must not roll back the primary purge.
@@ -322,16 +319,27 @@ fn purge_nodes_inner(
     Ok(removed)
 }
 
+/// The one statement that deletes keyword-index rows by hand: both the purge
+/// and the orphan sweep go through it, so the mirror's delete side has a single
+/// door (the insert side is [`index_episode`]).
+fn delete_fts_rows(
+    conn: &rusqlite::Connection,
+    predicate: &str,
+    args: &[&dyn rusqlite::ToSql],
+) -> Result<usize, rusqlite::Error> {
+    conn.execute(
+        &format!("DELETE FROM companion_fts WHERE {predicate}"),
+        args,
+    )
+}
+
 /// Delete `companion_fts` rows whose node no longer exists. Returns how many.
 ///
 /// One-off repair for what the old delete paths left behind; also a standing
 /// guard against any future writer that forgets the mirror on delete.
 pub fn sweep_orphan_fts_rows(pool: &UserDbPool) -> Result<usize, AppError> {
     let conn = pool.get()?;
-    let n = conn.execute(
-        "DELETE FROM companion_fts WHERE node_id NOT IN (SELECT id FROM companion_node)",
-        [],
-    )?;
+    let n = delete_fts_rows(&conn, "node_id NOT IN (SELECT id FROM companion_node)", &[])?;
     Ok(n)
 }
 
@@ -1873,13 +1881,13 @@ mod forgetting_tests {
 
     /// Fail-before: only the node row went; the full body stayed in the index.
     #[test]
-    fn purge_nodes_removes_node_and_keyword_row_together() {
+    fn purge_nodes_removes_node_and_keyword_row_together() -> Result<(), AppError> {
         let _home = TestHome::new("ep_purge");
-        let pool = crate::db::init_test_user_db().unwrap();
+        let pool = crate::db::init_test_user_db()?;
         let keep = append_episode(&pool, "default", EpisodeRole::User, "keep me").unwrap();
         let gone = append_episode(&pool, "default", EpisodeRole::User, "forget me").unwrap();
 
-        let conn = pool.get().unwrap();
+        let conn = pool.get()?;
         assert_eq!(purge_nodes(&conn, std::slice::from_ref(&gone)).unwrap(), 1);
         assert_eq!(
             count(
@@ -1904,21 +1912,35 @@ mod forgetting_tests {
             1,
             "a sibling is untouched"
         );
+        Ok(())
     }
 
     #[test]
-    fn the_sweep_removes_only_rows_with_no_node() {
+    fn the_sweep_removes_only_rows_with_no_node() -> Result<(), AppError> {
         let _home = TestHome::new("ep_sweep");
         let pool = crate::db::init_test_user_db().unwrap();
         let live = append_episode(&pool, "default", EpisodeRole::User, "alive").unwrap();
         {
-            let conn = pool.get().unwrap();
+            // Ghosts: index rows whose node was deleted behind the index's back.
+            let conn = pool.get()?;
             for i in 0..3 {
-                conn.execute(
-                    "INSERT INTO companion_fts (node_id, body, tags) VALUES (?1, 'dead text', '')",
-                    params![format!("ep_ghost{i}")],
+                let id = format!("ep_ghost{i}");
+                index_episode(
+                    &conn,
+                    &id,
+                    "default",
+                    "user",
+                    "2026-01-01T00:00:00Z",
+                    "x.md",
+                    "h",
+                    "dead text",
+                    "dead text",
+                    3,
+                    false,
                 )
                 .unwrap();
+                conn.execute("DELETE FROM companion_node WHERE id = ?1", params![id])
+                    .unwrap();
             }
         }
         assert_eq!(sweep_orphan_fts_rows(&pool).unwrap(), 3);
@@ -1930,6 +1952,7 @@ mod forgetting_tests {
             ),
             1
         );
+        Ok(())
     }
 
     /// The scoped archive moves one conversation's files and leaves the other's.

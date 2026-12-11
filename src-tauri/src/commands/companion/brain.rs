@@ -467,7 +467,10 @@ pub async fn companion_seed_identity(
     let llm = crate::companion::brain::sleep_cycle::MeteredLegs { pool: &pool };
     let (report, created) = identity_seed::seed_identity(&pool, &llm).await?;
     if let Some(created) = created {
-        if let Err(e) = app.emit(crate::companion::session::APPROVALS_EVENT, vec![created]) {
+        if let Err(e) = app.emit(
+            crate::engine::event_registry::event_name::COMPANION_APPROVALS,
+            vec![created],
+        ) {
             tracing::warn!(error = %e, "identity seed: approvals event emit failed");
         }
     }

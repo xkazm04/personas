@@ -704,7 +704,7 @@ pub fn recover_interrupted_approvals(user_db: &crate::db::UserDbPool) -> Result<
     // refused at act-time and hidden from the list, so they say so in the
     // table instead of staying `pending` forever. A failed sweep never fails
     // recovery.
-    match expire_stale_approvals(user_db) {
+    match expire_stale_approvals(&conn) {
         Ok(n) if n > 0 => tracing::info!(expired = n, "approvals: expired stale pending rows"),
         Err(e) => tracing::warn!(error = %e, "approvals: expiry sweep failed"),
         _ => {}
@@ -716,8 +716,7 @@ pub fn recover_interrupted_approvals(user_db: &crate::db::UserDbPool) -> Result<
 /// `pending` row older than the consent-freshness window. Idempotent: an
 /// already-expired row is not `pending`, so a second run changes nothing.
 /// Existing resolved rows are never touched. Returns the rows expired.
-pub fn expire_stale_approvals(user_db: &crate::db::UserDbPool) -> Result<usize, AppError> {
-    let conn = user_db.get()?;
+pub fn expire_stale_approvals(conn: &rusqlite::Connection) -> Result<usize, AppError> {
     let patch = decision_patch(
         DECIDER_SWEEP,
         Some("pending beyond the consent-freshness window"),
@@ -861,9 +860,8 @@ mod tests {
     }
 
     fn row(pool: &crate::db::UserDbPool, id: &str) -> (String, Option<String>, serde_json::Value) {
-        pool.get()
-            .unwrap()
-            .query_row(
+        let read = || -> Result<_, AppError> {
+            Ok(pool.get()?.query_row(
                 "SELECT status, resolved_at, payload FROM companion_approval WHERE id = ?1",
                 params![id],
                 |r| {
@@ -874,18 +872,19 @@ mod tests {
                         serde_json::from_str(&payload).unwrap(),
                     ))
                 },
-            )
-            .unwrap()
+            )?)
+        };
+        read().unwrap()
     }
 
     fn age(pool: &crate::db::UserDbPool, id: &str, modifier: &str) {
-        pool.get()
-            .unwrap()
-            .execute(
+        let write = || -> Result<usize, AppError> {
+            Ok(pool.get()?.execute(
                 "UPDATE companion_approval SET created_at = datetime('now', ?2) WHERE id = ?1",
                 params![id, modifier],
-            )
-            .unwrap();
+            )?)
+        };
+        write().unwrap();
     }
 
     #[test]
@@ -958,7 +957,7 @@ mod tests {
         )?;
         let before_done = row(&pool, "appr_done");
 
-        assert_eq!(expire_stale_approvals(&pool)?, 1);
+        assert_eq!(expire_stale_approvals(&*pool.get()?)?, 1);
         let (status, resolved_at, payload) = row(&pool, "appr_stale");
         assert_eq!(status, "expired");
         assert!(resolved_at.is_some());
@@ -973,7 +972,7 @@ mod tests {
 
         // Second run: nothing left to expire, and the expired row is stable.
         let again = row(&pool, "appr_stale");
-        assert_eq!(expire_stale_approvals(&pool)?, 0);
+        assert_eq!(expire_stale_approvals(&*pool.get()?)?, 0);
         assert_eq!(row(&pool, "appr_stale"), again);
         // An expired row is not listed and cannot be claimed.
         assert!(listed(&pool, "appr_stale")?.is_none());

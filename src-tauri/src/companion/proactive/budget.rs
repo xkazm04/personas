@@ -173,13 +173,13 @@ fn fade_cap(conn: &rusqlite::Connection, kind: &str) -> Option<u32> {
            AND (status IN ('engaged', 'dismissed') OR (status = 'expired' AND delivered_at IS NOT NULL))
          ORDER BY datetime(COALESCE(delivered_at, created_at)) DESC LIMIT ?2";
     let mut stmt = conn.prepare(sql).ok()?;
-    let statuses: Vec<String> = stmt
+    let rows = stmt
         .query_map(params![kind, FADE_RECENT_OUTCOMES], |r| {
             r.get::<_, String>(0)
         })
-        .ok()?
-        .filter_map(Result::ok)
-        .collect();
+        .ok()?;
+    let statuses: Vec<String> =
+        crate::db::repos::utils::collect_rows(rows, "companion_proactive_message::fade_cap");
     if (statuses.len() as i64) < FADE_RECENT_OUTCOMES || statuses.iter().any(|s| s != "expired") {
         return None;
     }

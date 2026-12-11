@@ -765,9 +765,9 @@ mod tests {
 
     /// Fail-before: the UPDATE arm touched 0 rows for a node with no mirror.
     #[test]
-    fn put_fts_row_creates_a_missing_row_and_replaces_an_existing_one() {
-        let pool = crate::db::init_test_user_db().unwrap();
-        let conn = pool.get().unwrap();
+    fn put_fts_row_creates_a_missing_row_and_replaces_an_existing_one() -> Result<(), AppError> {
+        let pool = crate::db::init_test_user_db()?;
+        let conn = pool.get()?;
         put_fts_row(&conn, "doc_a", "first body", "a.md#x").unwrap();
         assert_eq!(fts_count(&pool, "doc_a"), 1, "created from nothing");
         put_fts_row(&conn, "doc_a", "second body", "a.md#x").unwrap();
@@ -780,15 +780,17 @@ mod tests {
             )
             .unwrap();
         assert_eq!(body, "second body");
+        Ok(())
     }
 
     #[test]
-    fn ensure_fts_row_writes_only_when_absent() {
-        let pool = crate::db::init_test_user_db().unwrap();
-        let conn = pool.get().unwrap();
+    fn ensure_fts_row_writes_only_when_absent() -> Result<(), AppError> {
+        let pool = crate::db::init_test_user_db()?;
+        let conn = pool.get()?;
         assert!(ensure_fts_row(&conn, "doc_b", "body", "b.md#x").unwrap());
         assert!(!ensure_fts_row(&conn, "doc_b", "other", "b.md#x").unwrap());
         assert_eq!(fts_count(&pool, "doc_b"), 1);
+        Ok(())
     }
 
     /// The lite-build repair: a node with no keyword row gets one, a second

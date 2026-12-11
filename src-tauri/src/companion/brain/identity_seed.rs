@@ -124,11 +124,8 @@ pub async fn seed_identity(
         std::fs::read_to_string(crate::companion::disk::brain_root()?.join("identity.md"))
             .map_err(|e| AppError::Validation(format!("identity.md is not readable: {e}")))?;
     let sections = allowed_sections(&identity);
-    if sections.is_empty() {
-        return Err(AppError::Validation(
-            "identity.md has no `# ... / ## ...` sections to add under".into(),
-        ));
-    }
+    // identity.md needs `# ... / ## ...` sections to add under.
+    personas_core::validation::require_at_least_one("identity.md sections", &sections)?;
 
     let (considered, facts) = select_facts(pool)?;
     report.facts_considered = considered as u32;
@@ -373,7 +370,7 @@ fn insert_approval(
     fact_ids: &[String],
     rationale: &str,
 ) -> Result<CreatedApproval, AppError> {
-    let id = format!("appr_{}", crate::companion::util::short_id(12));
+    let id = format!("appr_{}", uuid::Uuid::new_v4());
     let params_v = serde_json::json!({ "diffs": diffs, "sourceFactIds": fact_ids });
     let payload = serde_json::json!({
         "action": "update_identity",
@@ -435,18 +432,20 @@ mod tests {
 
     /// Rows against the production schema (never a hand-built table).
     fn add_fact(pool: &UserDbPool, id: &str, scope: &str, key: &str, value: &str) {
-        let conn = pool.get().unwrap();
-        conn.execute(
-            "INSERT INTO companion_node (id, kind, file_path, content_hash, importance, body_excerpt)
-             VALUES (?1, 'fact', 'x.md', 'h', 3, ?2)",
-            params![id, value],
-        )
-        .unwrap();
-        conn.execute(
-            "INSERT INTO companion_fact (id, scope, fact_key, confidence) VALUES (?1, ?2, ?3, 0.9)",
-            params![id, scope, key],
-        )
-        .unwrap();
+        let insert = || -> Result<(), AppError> {
+            let conn = pool.get()?;
+            conn.execute(
+                "INSERT INTO companion_node (id, kind, file_path, content_hash, importance, body_excerpt)
+                 VALUES (?1, 'fact', 'x.md', 'h', 3, ?2)",
+                params![id, value],
+            )?;
+            conn.execute(
+                "INSERT INTO companion_fact (id, scope, fact_key, confidence) VALUES (?1, ?2, ?3, 0.9)",
+                params![id, scope, key],
+            )?;
+            Ok(())
+        };
+        insert().unwrap();
     }
 
     fn two_facts(pool: &UserDbPool) {
@@ -468,14 +467,14 @@ mod tests {
     }
 
     fn pending_count(pool: &UserDbPool) -> i64 {
-        pool.get()
-            .unwrap()
-            .query_row(
+        let count = || -> Result<i64, AppError> {
+            Ok(pool.get()?.query_row(
                 "SELECT COUNT(*) FROM companion_approval WHERE status = 'pending'",
                 [],
                 |r| r.get(0),
-            )
-            .unwrap()
+            )?)
+        };
+        count().unwrap()
     }
 
     #[tokio::test]
@@ -502,18 +501,14 @@ mod tests {
 
         // The stored payload has the dispatcher's shape and validates through
         // the executor's own parse + apply.
-        let payload: serde_json::Value = serde_json::from_str(
-            &pool
-                .get()
-                .unwrap()
-                .query_row(
-                    "SELECT payload FROM companion_approval WHERE id = ?1",
-                    params![created.id],
-                    |r| r.get::<_, String>(0),
-                )
-                .unwrap(),
-        )
-        .unwrap();
+        let stored = || -> Result<String, AppError> {
+            Ok(pool.get()?.query_row(
+                "SELECT payload FROM companion_approval WHERE id = ?1",
+                params![created.id],
+                |r| r.get::<_, String>(0),
+            )?)
+        };
+        let payload: serde_json::Value = serde_json::from_str(&stored().unwrap()).unwrap();
         assert_eq!(payload["action"], "update_identity");
         let arr = payload["params"]["diffs"].as_array().unwrap();
         assert_eq!(arr.len(), 2);

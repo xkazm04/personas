@@ -234,8 +234,15 @@ pub async fn auto_resolve_if_allowed(
     // they wrap, below. The rule is not restated: `athena_grant_holds_in` is
     // the one definition, fed by the live registry snapshot.
     if MULTI_TARGET_FLEET_ACTIONS.contains(&approval.action.as_str()) {
-        let params_value: serde_json::Value =
-            serde_json::from_str(&approval.params_json).unwrap_or(serde_json::Value::Null);
+        let params_value: serde_json::Value = serde_json::from_str(&approval.params_json)
+            .unwrap_or_else(|e| {
+                tracing::warn!(
+                    action = %approval.action,
+                    error = %e,
+                    "autopilot: multi-target params_json is not valid JSON; grant check sees null"
+                );
+                serde_json::Value::Null
+            });
         let sessions = crate::commands::fleet::registry::registry().list_dto();
         if multi_target_grant_withheld(&approval.action, &params_value, &sessions, &|op_id| {
             crate::companion::orchestration::operative_memory::memory().op_active_sessions(op_id)
