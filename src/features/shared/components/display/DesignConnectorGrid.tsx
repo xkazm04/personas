@@ -188,7 +188,7 @@ function EventsTriggersSection({ designResult }: { designResult: AgentIR }) {
 // ============================================================================
 
 function MessagesNotificationsSection({ designResult }: { designResult: AgentIR }) {
-  const { t } = useTranslation();
+  const { t, tx } = useTranslation();
   const channels = Array.isArray(designResult.suggested_notification_channels) ? designResult.suggested_notification_channels : [];
 
   if (channels.length === 0) return null;
@@ -214,7 +214,7 @@ function MessagesNotificationsSection({ designResult }: { designResult: AgentIR 
                 {channel.required_connector && (
                   <span className="inline-flex items-center gap-1 mt-2 px-2 py-0.5 typo-body rounded-full bg-primary/8 text-foreground border border-primary/10">
                     <Plug className="w-2.5 h-2.5" />
-                    {t.shared.requires_connector.replace('{connector}', channel.required_connector)}
+                    {tx(t.shared.requires_connector, { connector: channel.required_connector })}
                   </span>
                 )}
               </div>

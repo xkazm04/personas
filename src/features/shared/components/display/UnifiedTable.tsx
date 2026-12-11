@@ -425,7 +425,7 @@ function ColumnHeader<T>({
           type="button"
           onClick={() => onSort(col.key)}
           className={`p-0.5 rounded transition-colors ${isSorted ? 'text-primary' : 'text-foreground hover:text-muted-foreground/60'}`}
-          title={t.shared.sort_by.replace('{label}', col.label)}
+          title={tx(t.shared.sort_by, { label: col.label })}
           // The name carries the sort state, as SortableHeader's does: the
           // arrow glyph alone tells a screen reader nothing.
           aria-label={isSorted
@@ -449,7 +449,7 @@ function ColumnHeader<T>({
             aria-haspopup="true"
             aria-expanded={showFilter}
             className={`p-0.5 rounded transition-colors ${isFiltered ? 'text-primary' : 'text-foreground hover:text-muted-foreground/60'}`}
-            title={t.shared.filter_label.replace('{label}', col.label)}
+            title={tx(t.shared.filter_label, { label: col.label })}
           >
             <Filter className="w-3.5 h-3.5" />
           </button>
@@ -499,7 +499,7 @@ function ColumnHeader<T>({
               type="button"
               onClick={() => { setShowSearch(true); setShowFilter(false); }}
               className={`p-0.5 rounded transition-colors ${isSearched ? 'text-primary' : 'text-foreground hover:text-muted-foreground/60'}`}
-              title={t.shared.search_label.replace('{label}', col.label)}
+              title={tx(t.shared.search_label, { label: col.label })}
             >
               <Search className="w-3.5 h-3.5" />
             </button>
