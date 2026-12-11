@@ -22687,6 +22687,9 @@ export type Translations = {
     table_card_fixed: string;
     table_card_fixed_text: string;
     approval_interrupted: string;
+    turn_failed: string;
+    turn_interrupted: string;
+    approved_failed_dismiss: string;
   };
   media_studio: {
     title: string;

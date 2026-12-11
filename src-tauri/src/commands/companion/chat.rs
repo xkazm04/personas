@@ -470,8 +470,9 @@ pub async fn companion_interrupt_turn(
 ///
 /// Always clears the persistent Claude CLI session id so the next turn
 /// starts a fresh server-side session. If `wipe_transcript` is true, also
-/// clears the SQL/FTS/vec0 indexes — Athena starts blank. Markdown
-/// episodes on disk are preserved either way (no-data-loss principle).
+/// removes the conversation's SQL, FTS and vec0 rows in one transaction and
+/// moves that conversation's markdown to `episodes-archive-<ts>/` (archived,
+/// not deleted), so a reconcile cannot resurrect it. Athena starts blank.
 #[tauri::command]
 pub fn companion_reset_conversation(
     state: State<'_, Arc<AppState>>,

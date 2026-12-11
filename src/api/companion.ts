@@ -1057,6 +1057,11 @@ export interface CompanionMessage {
   role: string;
   content: string;
   createdAt: string;
+  /**
+   * Set by the backend on a USER message whose turn errored (`failed`) or was
+   * cut off by a restart (`interrupted`). Absent on every other row.
+   */
+  turnFailure?: 'failed' | 'interrupted' | null;
 }
 
 export async function companionListRecentMessages(

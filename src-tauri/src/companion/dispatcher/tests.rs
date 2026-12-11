@@ -2493,14 +2493,14 @@ fn proposal_notes(pool: &UserDbPool, session: &str) -> Vec<String> {
 }
 
 fn approval_rows(pool: &UserDbPool, session: &str) -> i64 {
-    pool.get()
-        .expect("conn")
-        .query_row(
+    let count = || -> Result<i64, crate::error::AppError> {
+        Ok(pool.get()?.query_row(
             "SELECT COUNT(*) FROM companion_approval WHERE session_id = ?1",
             [session],
             |r| r.get(0),
-        )
-        .expect("count")
+        )?)
+    };
+    count().expect("count")
 }
 
 #[test]

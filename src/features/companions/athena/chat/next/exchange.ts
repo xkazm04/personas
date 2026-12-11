@@ -26,10 +26,11 @@ export type TurnFailure = 'failed' | 'interrupted';
 
 /**
  * The backend stamps `turnFailure` on a USER message whose turn failed (the
- * turn ledger) or was cut off by a restart (boot detection). Declared here as
- * an intersection until `CompanionMessage` in `@/api/companion` carries it.
+ * turn ledger) or was cut off by a restart (boot detection). The field lives on
+ * `CompanionMessage` in `@/api/companion`; this name is kept for the callers
+ * that read a transcript row.
  */
-export type TranscriptMessage = CompanionMessage & { turnFailure?: TurnFailure | null };
+export type TranscriptMessage = CompanionMessage;
 
 export interface Turn {
   id: string;
