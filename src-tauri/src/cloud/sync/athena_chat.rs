@@ -543,6 +543,9 @@ mod tests {
     }
 
     fn pass(pool: &DbPool, user: &UserDbPool, cloud: &FakeCloud) -> ChatPassReport {
+        // The pass resolves the brain folder; test builds refuse the real home,
+        // so each pass runs inside a throwaway one (no episode file is read).
+        let _home = crate::companion::brain::test_home::TestHome::new("cloud_sync_athena_chat");
         block_on(run_pass(pool, user, cloud, "dev-1")).unwrap()
     }
 

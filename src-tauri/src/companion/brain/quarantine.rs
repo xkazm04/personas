@@ -249,7 +249,7 @@ fn matches_whole_file(text: &str, fixtures: &[&str]) -> bool {
 fn matches_body(text: &str, bodies: &[&str]) -> bool {
     let body = util::body_after_frontmatter(&text.replace("\r\n", "\n"));
     let body = body.trim();
-    bodies.iter().any(|b| body == *b)
+    bodies.contains(&body)
 }
 
 fn is_all_x_user_episode(text: &str) -> bool {
