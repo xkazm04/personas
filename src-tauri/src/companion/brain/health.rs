@@ -1123,7 +1123,14 @@ mod tests {
         assert_eq!(st.status, StageStatus::Degraded);
         assert!(st.detail.contains("doctrine 0/10"), "{}", st.detail);
         assert!(!st.detail.contains("episode"), "episodes are covered");
-        assert_eq!(cause_code(&report), Some("keyword_coverage_partial"));
+        // An `ml` build with no model on the machine reports the embedder first;
+        // the keyword stage above is still the one under test.
+        let first = if cfg!(feature = "ml") {
+            "embedder_unavailable"
+        } else {
+            "keyword_coverage_partial"
+        };
+        assert_eq!(cause_code(&report), Some(first));
     }
 
     #[test]

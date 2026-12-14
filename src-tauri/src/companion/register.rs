@@ -866,6 +866,7 @@ mod tests {
     #[test]
     fn register_reflection_files_the_proposal_as_one_adjust_register_approval(
     ) -> Result<(), AppError> {
+        let _home = crate::companion::brain::test_home::TestHome::new("register_reflection_files");
         let user_db = pool()?;
         let sys_db = crate::db::init_test_db()?;
         seed_read_reports(&user_db)?;
@@ -897,6 +898,7 @@ mod tests {
 
     #[test]
     fn register_reflection_runs_at_most_once_a_week() -> Result<(), AppError> {
+        let _home = crate::companion::brain::test_home::TestHome::new("register_reflection_weekly");
         use crate::db::repos::core::settings;
         use crate::db::settings_keys as keys;
         let user_db = pool()?;
@@ -929,6 +931,8 @@ mod tests {
 
     #[test]
     fn register_reflection_skips_while_one_is_pending() -> Result<(), AppError> {
+        let _home =
+            crate::companion::brain::test_home::TestHome::new("register_reflection_pending");
         use crate::db::repos::core::settings;
         use crate::db::settings_keys as keys;
         let user_db = pool()?;
@@ -970,6 +974,8 @@ mod tests {
     /// block the next reflection from filing.
     #[test]
     fn register_reflection_is_not_blocked_by_an_expired_proposal() -> Result<(), AppError> {
+        let _home =
+            crate::companion::brain::test_home::TestHome::new("register_reflection_expired");
         use crate::db::repos::core::settings;
         use crate::db::settings_keys as keys;
         for (status, created) in [

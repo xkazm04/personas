@@ -572,6 +572,7 @@ fn standup_fixture() -> (
 /// (project name and the chosen text), and strips the op line.
 #[test]
 fn standup_decide_patches_the_drafts_card() {
+    let _home = crate::companion::brain::test_home::TestHome::new("standup_decide_patches");
     let (user, sys, s) = standup_fixture();
     let item_id = s.plan.items[0].id.clone();
     let op = format!(

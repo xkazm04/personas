@@ -1024,6 +1024,10 @@ rl.on('close', () => process.exit(0));
     /// machine (the composer reads the core and identity from disk).
     #[tokio::test]
     async fn stable_prefix_matches_the_real_composer() {
+        // Hold a throwaway home for the whole test: without one the root check
+        // below passed only when another test's home happened to be set, and
+        // the composer then failed the moment that test dropped it.
+        let _home = crate::companion::brain::test_home::TestHome::new("warm_split");
         if crate::companion::disk::brain_root().is_err() {
             eprintln!("no brain root here; skipping the composer split check");
             return;
