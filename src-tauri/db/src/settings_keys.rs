@@ -24,14 +24,26 @@
 // Exact keys
 // =============================================================================
 
-/// Ollama Cloud API key (free tier models like Qwen3, GLM-5, Kimi K2.5).
+/// RETIRED: the Ollama Cloud API key lives in the OS keyring now
+/// (`personas_engine::provider_secrets`), and [`validate_key`] refuses this key
+/// on every repo door (see [`RETIRED_SECRET_KEYS`]). The name remains only
+/// for the boot-time move of the legacy row and for one remaining reader
+/// (`src/engine/runner/mod.rs`, the llm_delegate wiring) that must switch to
+/// `provider_secrets::load`; delete this constant once it has.
 pub const OLLAMA_API_KEY: &str = "ollama_api_key";
 
 /// LiteLLM proxy base URL (e.g., `http://localhost:4000`).
 pub const LITELLM_BASE_URL: &str = "litellm_base_url";
 
-/// LiteLLM proxy master authentication key (`sk-...`).
-pub const LITELLM_MASTER_KEY: &str = "litellm_master_key";
+/// RETIRED row name of the LiteLLM master key, which lives in the OS keyring
+/// now (`personas_engine::provider_secrets`). Kept only so the boot-time move
+/// can find and delete the legacy plain row; refused by [`validate_key`].
+pub const LEGACY_LITELLM_MASTER_KEY_ROW: &str = "litellm_master_key";
+
+/// Keys that used to hold a provider secret in plain text and are now refused
+/// by [`validate_key`]: the secret moved to the OS keyring, so no settings door
+/// may write it back here or read it out to the renderer.
+pub const RETIRED_SECRET_KEYS: &[&str] = &[OLLAMA_API_KEY, LEGACY_LITELLM_MASTER_KEY_ROW];
 
 /// Remote HTTP engine (Phase 1 split): Qwen/DashScope OpenAI-compatible base URL.
 /// Default applied in `engine::http_engine` when unset.
@@ -175,13 +187,6 @@ pub const AUTO_OPTIMIZE_PREFIX: &str = "auto_optimize:";
 /// Value: JSON `{"enabled":true,"interval_hours":6,"error_threshold":30}`.
 /// When enabled, periodic health checks run and send notifications on degradation.
 pub const HEALTH_WATCH_PREFIX: &str = "health_watch:";
-
-/// Performance digest configuration (JSON-encoded DigestConfig).
-/// Controls cadence (daily/weekly), enabled state, and notification channels.
-pub const PERFORMANCE_DIGEST: &str = "performance_digest";
-
-/// ISO 8601 timestamp of the last performance digest delivery.
-pub const PERFORMANCE_DIGEST_LAST: &str = "performance_digest_last";
 
 /// Multi-plan Claude login auto-rotate policy (JSON-encoded ClaudeAutoRotateConfig:
 /// `{"enabled":false,"thresholdPct":80,"cooldownSecs":300}`). Read by the
@@ -1372,9 +1377,9 @@ pub const FLEET_COMPANION_DEVICES: &str = "fleet_companion_devices";
 /// read from the `KP_AUTOMATION_TOKEN` environment variable, because
 /// `app_settings.value` is plain `TEXT NOT NULL` with no encryption hook on the
 /// write path — which is exactly the condition the `settings-key-holding-secret`
-/// census rule names, and the three keys it already counts (`OLLAMA_API_KEY`,
-/// `LITELLM_MASTER_KEY`, `BROWSER_BRIDGE_PAIRING_TOKEN`) are the debt it exists
-/// to stop growing.
+/// census rule names. Of the three keys it counted, the two BYOM provider keys
+/// moved to the OS keyring (2026-12-08, [`RETIRED_SECRET_KEYS`]);
+/// `BROWSER_BRIDGE_PAIRING_TOKEN` is the debt that remains.
 pub const KP_BASE_URL: &str = "kp_base_url";
 /// Default for [`KP_BASE_URL`] — none. An unset key means "this install has no
 /// kp to ask", and the hire refuses rather than guessing a localhost port.
@@ -1496,12 +1501,10 @@ const ALLOWED_KEYS: &[&str] = &[
     KP_GIG_PERSONA_POLICY,
     EXECUTIONS_FTS_STALE,
     MIGRATION_E31_NOTES_ADOPT_MILESTONES,
-    OLLAMA_API_KEY,
     DELEGATE_MODEL,
     ATHENA_WAKE_WINDOW_MINUTES,
     DELEGATE_BASE_URL,
     LITELLM_BASE_URL,
-    LITELLM_MASTER_KEY,
     QWEN_BASE_URL,
     QWEN_MODEL,
     QWEN_CONNECTOR_TOOLS,
@@ -1519,8 +1522,6 @@ const ALLOWED_KEYS: &[&str] = &[
     SCHEDULE_EXECUTIONS_PER_PERSONA_HOUR,
     GLOBAL_MODEL_PROFILE,
     FILE_WATCHER_DEBOUNCE_MS,
-    PERFORMANCE_DIGEST,
-    PERFORMANCE_DIGEST_LAST,
     CLAUDE_ACCOUNTS_AUTO_ROTATE,
     CLAUDE_ACCOUNTS_LAST_ROTATION,
     CREDENTIAL_HEALTHCHECK_LAST,
@@ -1684,6 +1685,12 @@ fn is_valid_prefix_suffix(suffix: &str) -> bool {
 /// well-formed prefix key (`prefix:<non-empty persona_id>`).
 /// Returns `Err` with a descriptive message otherwise.
 pub fn validate_key(key: &str) -> Result<(), String> {
+    if RETIRED_SECRET_KEYS.contains(&key) {
+        return Err(format!(
+            "settings key '{key}' is retired: the provider key lives in the OS keyring now \
+             (set_byom_provider_key / get_byom_provider_key_status)"
+        ));
+    }
     if ALLOWED_KEYS.contains(&key) {
         return Ok(());
     }
@@ -2096,7 +2103,6 @@ pub fn validate_value(key: &str, value: &str) -> Result<(), String> {
         QUALITY_GATE_CONFIG => {
             validate_json_as::<crate::quality_gate::QualityGateConfig>(key, value)
         }
-        PERFORMANCE_DIGEST => validate_json_as::<personas_core::digest_config::DigestConfig>(key, value),
         GLOBAL_MODEL_PROFILE => {
             validate_json_as::<personas_core::types::ModelProfile>(key, value)
         }
@@ -2295,7 +2301,6 @@ const AUDIT_EXCLUDED_KEYS: &[&str] = &[
     COMPANION_EXEC_REVIEW_RETRY,
     COMPANION_MSG_TRIAGE_CURSOR,
     // "last ran / last fired" timestamps.
-    PERFORMANCE_DIGEST_LAST,
     CLAUDE_ACCOUNTS_LAST_ROTATION,
     HEALTH_DIGEST_LAST_RUN,
     CREDENTIAL_HEALTHCHECK_LAST,
@@ -2384,7 +2389,7 @@ pub fn audit_category(key: &str) -> Option<&'static str> {
 
     let category = match key {
         // Secrets / credentials.
-        OLLAMA_API_KEY | LITELLM_MASTER_KEY | BROWSER_BRIDGE_PAIRING_TOKEN => "api_keys",
+        BROWSER_BRIDGE_PAIRING_TOKEN => "api_keys",
         // The management API's containment boundary.
         MANAGEMENT_HTTP_PROJECT_ROOTS | KP_GIG_PERSONA_POLICY => "security",
         // Engine wiring: which CLI/remote engine, routing, capabilities, concurrency.
@@ -2436,7 +2441,6 @@ pub fn audit_category(key: &str) -> Option<&'static str> {
         // Notification / digest preferences.
         NOTIFICATION_PREFS
         | GITLAB_PIPELINE_NOTIFICATION_PREFS
-        | PERFORMANCE_DIGEST
         | HEALTH_DIGEST_ENABLED => "notifications",
         // Quality gates.
         QUALITY_GATE_CONFIG => "quality_gates",
@@ -3111,7 +3115,6 @@ mod tests {
             BYOM_POLICY,
             MODEL_ROUTING_RULES,
             QUALITY_GATE_CONFIG,
-            PERFORMANCE_DIGEST,
             GLOBAL_MODEL_PROFILE,
             OBSIDIAN_BRAIN_CONFIG,
             OBSIDIAN_MIRROR_CONFIG,
@@ -3145,11 +3148,6 @@ mod tests {
         assert!(validate_value(
             QUALITY_GATE_CONFIG,
             r#"{"memoryRules":[],"memoryRejectCategories":[],"reviewRules":[]}"#
-        )
-        .is_ok());
-        assert!(validate_value(
-            PERFORMANCE_DIGEST,
-            r#"{"enabled":false,"cadence":"weekly"}"#
         )
         .is_ok());
         // All-optional-field structs accept an empty object.
@@ -3205,7 +3203,6 @@ mod tests {
         assert_eq!(audit_category(COMPANION_EXEC_REVIEW_CURSOR), None);
         assert_eq!(audit_category(COMPANION_MSG_TRIAGE_CURSOR), None);
         assert_eq!(audit_category(COMPANION_EXEC_REVIEW_RETRY), None);
-        assert_eq!(audit_category(PERFORMANCE_DIGEST_LAST), None);
         assert_eq!(audit_category(HEALTH_DIGEST_LAST_RUN), None);
         assert_eq!(audit_category(CREDENTIAL_HEALTHCHECK_LAST), None);
         assert_eq!(audit_category(COMPANION_DAILY_ROLLUP_LAST), None);
@@ -3243,8 +3240,19 @@ mod tests {
     }
 
     #[test]
+    fn retired_secret_keys_are_refused() {
+        for key in RETIRED_SECRET_KEYS {
+            let err = validate_key(key).expect_err("a retired secret key must be refused");
+            assert!(err.contains("keyring"), "{err}");
+        }
+    }
+
+    #[test]
     fn audit_category_maps_user_facing_keys() {
-        assert_eq!(audit_category(OLLAMA_API_KEY), Some("api_keys"));
+        assert_eq!(
+            audit_category(BROWSER_BRIDGE_PAIRING_TOKEN),
+            Some("api_keys")
+        );
         assert_eq!(audit_category(CLI_ENGINE), Some("engine"));
         assert_eq!(audit_category(MAX_PARALLEL_EXECUTIONS), Some("engine"));
         assert_eq!(audit_category(MONTHLY_COST_CEILING_USD), Some("limits"));

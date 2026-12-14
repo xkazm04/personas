@@ -1604,7 +1604,8 @@
     "live_step_paused": "paused",
     "live_event_channel": "channel",
     "orphan_unassigned": "Unassigned",
-    "orphan_unknown_persona": "Unknown persona"
+    "orphan_unknown_persona": "Unknown persona",
+    "dc_approval_interrupted": "Interrupted, may already have run"
   },
   "common": {
     "unknown_error": "Unknown error",
@@ -2739,7 +2740,9 @@
     "palette_section_automations": "Automations",
     "palette_section_navigation": "Navigation",
     "palette_agent_updated": "Agent updated",
-    "palette_update_failed": "Failed to update agent"
+    "palette_update_failed": "Failed to update agent",
+    "cli_unverified_title": "Could not check the Claude CLI",
+    "cli_unverified_detail": "The check did not finish, so Personas cannot tell whether the CLI is ready. Try again."
   },
   "sidebar": {
     "home": "Home",
@@ -3841,7 +3844,10 @@
       "what_changed_tool_calls": "Tool calls: {from} -> {to}",
       "what_changed_model": "Model changed: {from} -> {to}",
       "what_changed_none": "No significant differences detected",
-      "replay_capped": "Showing the first {count} lines of this run's log. Longer output is not replayed."
+      "replay_capped": "Showing the first {count} lines of this run's log. Longer output is not replayed.",
+      "log_line_ceiling": "This log is longer than {count} lines. Only the first {count} are shown and copied.",
+      "log_tail_window": "Showing the last {shown} of {total} lines. Copy includes every line.",
+      "log_show_earlier": "Show earlier lines"
     },
     "lab": {
       "vr_title": "Versions & Ratings",
@@ -4247,7 +4253,10 @@
       "notify_mode_breed": "Breed",
       "notify_mode_evolve": "Evolution",
       "notify_mode_versions": "Versions",
-      "notify_mode_regression": "Regression"
+      "notify_mode_regression": "Regression",
+      "vr_load_failed": "Couldn't load this agent's versions.",
+      "arena_champion_tied": "Tied, no standing champion",
+      "arena_champion_tied_record": "{count} models tied at {wins} of {total} judged matches won · {runs} runs logged"
     },
     "design": {
       "select_agent": "Select an agent to start design analysis",
@@ -4452,7 +4461,7 @@
       "st_swap_alt": "Set up an alternative",
       "st_unlinked_warn": "{count} connector(s) missing credentials -- execution blocked",
       "st_unlinked_hint": "Link or create credentials for all connectors to enable execution.",
-      "st_unhealthy_warn": "{count} connector(s) failed healthcheck -- execution may fail at runtime",
+      "st_unhealthy_warn": "{count} connector(s) failed healthcheck. Runs are blocked until the credential passes a re-test or is re-linked.",
       "st_unhealthy_hint": "Re-test or re-link credentials for failing connectors.",
       "st_required": "{count} connector(s) required",
       "st_healthy": "{count} healthy",
@@ -5196,7 +5205,11 @@
       "notification_attention_more": "{names} +{count} more",
       "panel_never_run": "No digest has run this session. Run one to see which agents need attention.",
       "panel_summary": "Score {score}/100 · {issues} · {agents}",
-      "panel_more_issues": "{first} (+{count} more)"
+      "panel_more_issues": "{first} (+{count} more)",
+      "notification_undetermined_one": "{count} check could not run",
+      "notification_undetermined_other": "{count} checks could not run",
+      "notification_body_unchecked": "Score: {score}/100 · No issues found, but {undetermined}",
+      "notification_body_with_undetermined": "{body} · {undetermined}"
     },
     "health_score": {
       "healthy": "Healthy",
@@ -6737,7 +6750,10 @@
     "lcx9_last_measured": "Measured {time}",
     "lcx9_goal_label": "Goal",
     "lcx9_no_steps": "No steps yet",
-    "lcx9_open_one": "1 open item"
+    "lcx9_open_one": "1 open item",
+    "sweep_outcome_reviewed": "{count} reviewed",
+    "sweep_outcome_failed": "{count} failed: {names}",
+    "sweep_outcome_stopped": "stopped after two failures in a row, {count} not reviewed"
   },
   "vault": {
     "workspace_connect": "Workspace Connect",
@@ -7047,7 +7063,8 @@
         "field_database_name_help": "Default database to connect to",
         "schema_spec_section": "Data Schema (Optional)",
         "schema_spec_placeholder": "Describe your database schema, paste SQL CREATE statements, or write table documentation...\n\nExample:\n- users: id, email, name, created_at\n- orders: id, user_id (FK), total, status (pending|paid|shipped)",
-        "auto_explore_label": "Auto-explore schema on first use (let AI discover tables and relationships)"
+        "auto_explore_label": "Auto-explore schema on first use (let AI discover tables and relationships)",
+        "subtype_convex_no_healthcheck": "Convex has no deploy-key check we can run without a paid plan. Save the credentials and verify them by running a query."
       }
     },
     "body": {
@@ -7306,7 +7323,11 @@
       "delete_query_title": "Delete saved query?",
       "delete_query_body": "\"{title}\" and its query text will be removed. This action cannot be undone.",
       "filtered_count": "{matched} of {total}",
-      "rename_failed": "Could not rename credential. The old name is still saved."
+      "rename_failed": "Could not rename credential. The old name is still saved.",
+      "table_count_more": "{count}+ tables",
+      "key_count_more": "{count}+ keys",
+      "database_count_more": "{count}+ databases",
+      "filter_drain_capped": "Searched the first {count} tables only. Refine the filter to narrow it."
     },
     "dependencies": {
       "simulate_revocation": "Simulate Revocation",
@@ -7574,7 +7595,8 @@
       "extract_filter_all": "All types",
       "extract_export_csv": "Export CSV",
       "extract_export_json": "Export JSON",
-      "oauth_context_lost": "OAuth finished but context was lost. Please retry."
+      "oauth_context_lost": "OAuth finished but context was lost. Please retry.",
+      "extract_partial_failure": "{failed} of {total} documents could not be extracted."
     },
     "manager": {
       "title": "Credentials",
@@ -7754,7 +7776,10 @@
       "countdown_due_now": "Due now",
       "countdown_days_hours": "{days}d {hours}h",
       "countdown_hours_minutes": "{hours}h {minutes}m",
-      "countdown_minutes": "{minutes}m"
+      "countdown_minutes": "{minutes}m",
+      "auto_rotate_on_anomaly": "Rotate automatically on anomalies",
+      "auto_rotate_on_anomaly_hint": "Off: an anomaly only notifies you.",
+      "auto_rotate_on_anomaly_failed": "Could not change automatic rotation: {error}"
     },
     "event_config": {
       "event_triggers": "Event Triggers",
@@ -9483,7 +9508,12 @@
         "open_incident": "Open incident",
         "trail_handled_total": "handled without you",
         "trail_most_recent": "most recent",
-        "trail_sources": "sources"
+        "trail_sources": "sources",
+        "col_outcome": "Outcome",
+        "outcome_needs_human": "Needs you",
+        "outcome_moot": "Nothing to resume",
+        "outcome_unrecorded": "Not recorded",
+        "open_continuation_run": "Open the continuation run"
       },
       "kpi_autonomous": "Autonomous"
     },
@@ -9861,7 +9891,15 @@
       "backlog_execute_accepted": "Execute accepted",
       "backlog_execute_none": "No accepted items to execute.",
       "backlog_execute_queued": "Queued {count} tasks on the Run Desk.",
-      "view_report": "View report"
+      "view_report": "View report",
+      "delete_all_confirm_body_all_agents": "This permanently deletes all {count} reviews across all agents, whatever the current filter shows. This cannot be undone.",
+      "delete_all_done": "Deleted {count} reviews",
+      "reply_hint_attached": "Enter to send, Shift+Enter for a new line. Your replies are attached to your approve or reject decision.",
+      "caught_up_title": "All caught up",
+      "caught_up_subtitle": "Nothing is waiting for your decision.",
+      "no_match_title": "No {filter} reviews match",
+      "no_match_subtitle": "Try another filter or agent, or clear the filters.",
+      "clear_filters": "Clear filters"
     },
     "cockpit": {
       "title_default": "Cockpit",
@@ -10156,7 +10194,8 @@
       "range_today": "Today",
       "range_yesterday": "Yesterday",
       "range_days_ago": "{days} Days Ago",
-      "reports_badge": "Reports"
+      "reports_badge": "Reports",
+      "tool_performance_capped": "The busiest {count} tools; quieter tools in this window are not shown"
     },
     "llm_spend": {
       "section_title": "Headless LLM Spend",
@@ -10173,7 +10212,8 @@
       "source_evaluator": "Evaluators",
       "source_design": "Design",
       "source_kpi": "KPI",
-      "source_recipe": "Recipes"
+      "source_recipe": "Recipes",
+      "unpriced_calls": "{count} calls without a reported cost are not in the total"
     },
     "athena": {
       "section_title": "Athena",
@@ -10643,7 +10683,9 @@
       "installation_failed": "Installation failed",
       "try_manually": "Try running manually:",
       "retry": "Retry",
-      "official_page": "Official page"
+      "official_page": "Official page",
+      "cancel": "Cancel",
+      "cancelled": "Install cancelled"
     },
     "section_card": {
       "checking": "Checking {section}...",
@@ -11395,7 +11437,12 @@
       "attachments_cleaned": "Screenshots removed after the decision",
       "attachment_missing": "File no longer available",
       "attachment_open": "Open {name}",
-      "linked_report_unavailable": "That report is no longer available"
+      "linked_report_unavailable": "That report is no longer available",
+      "feedback_reply_heading": "Agent's reply",
+      "feedback_reply_running": "The agent is working on a reply to your feedback.",
+      "feedback_reply_none_yet": "No reply has been recorded for this feedback yet.",
+      "feedback_reply_failed": "The agent could not reply to your feedback.",
+      "feedback_reply_failed_status": "The run ended as {status}."
     },
     "vault_activity": {
       "title": "Vault Activity",
@@ -12052,7 +12099,10 @@
       "row_actions_label": "Row actions",
       "view_details": "View Details",
       "rebuild": "Rebuild",
-      "delete_template": "Delete template"
+      "delete_template": "Delete template",
+      "delete_confirm_title": "Delete \"{name}\"?",
+      "delete_confirm_title_unnamed": "Delete this template?",
+      "delete_confirm_body": "This template is removed for good. Personas already adopted from it are not affected."
     },
     "connector_readiness": {
       "click_to_add": "click to add credential",
@@ -13184,7 +13234,8 @@
       "tpl_desc_clipboard": "Monitor clipboard content",
       "tpl_desc_app_focus": "Monitor foreground app changes",
       "tpl_desc_composite": "Multi-condition trigger with time window",
-      "unknown_persona": "Unknown persona"
+      "unknown_persona": "Unknown persona",
+      "commit_blocked_duplicate": "This route already exists"
     },
     "subscription_list": {
       "active": "Active",
@@ -13958,7 +14009,23 @@
     "add_persona_ungrouped": "Ungrouped",
     "live_status_skipped": "Skipped",
     "webhooks_load_failed": "Couldn't load webhook triggers",
-    "webhooks_load_failed_desc": "The list could not be read, so an empty one here would be misleading. Your triggers are not gone - try again."
+    "webhooks_load_failed_desc": "The list could not be read, so an empty one here would be misleading. Your triggers are not gone - try again.",
+    "replay_unavailable_not_kept": "This request was not accepted, so its body was not kept. It cannot be replayed or copied.",
+    "author_gate": {
+      "label": "Who can wake it",
+      "help": "A signed GitHub or GitLab delivery runs this agent only if its author is allowed here. Deliveries that name no author are not affected.",
+      "mode_owner": "Owner only",
+      "mode_listed": "Listed people",
+      "mode_anyone": "Anyone",
+      "logins_placeholder": "GitHub or GitLab logins, comma-separated",
+      "listed_empty": "Nobody can wake it: add at least one login, or choose Owner only.",
+      "save": "Save",
+      "not_run": "not run"
+    },
+    "test_outcome_waiting": "Published. Waiting for the event bus to decide.",
+    "test_outcome_ran": "A listener was started for this event.",
+    "test_outcome_not_ran": "Nothing ran for this event.",
+    "test_outcome_none": "No outcome reported yet. It may still be processing; check Live Stream."
   },
   "remote_approval": {
     "title": "Remote run request",
@@ -14571,7 +14638,10 @@
       "policy_toast_reset_failed": "Failed to reset policy",
       "policy_load_corrupt_fallback": "BYOM policy could not be loaded - the stored JSON may be corrupt.",
       "policy_changed_section": "BYOM Policy",
-      "sparkline_daily": "daily"
+      "sparkline_daily": "daily",
+      "audit_load_failed": "The audit log could not be loaded.",
+      "audit_latest_count": "Showing the latest {count} entries.",
+      "audit_loading": "Loading audit entries"
     },
     "admin": {
       "title": "Admin",
@@ -15703,7 +15773,8 @@
     "dark_themes": "Dark Themes",
     "light_themes": "Light Themes",
     "approve_failed": "Could not approve {name}. You can approve it later from Connectors.",
-    "execution_ended": "Execution {status}"
+    "execution_ended": "Execution {status}",
+    "approve_no_manifest": "No connector for this app yet, so nothing was approved."
   },
   "system_health": {
     "install_all": "Install All Dependencies",
@@ -16418,7 +16489,9 @@
     "_comment_adopted_params_failed_toast": "Warning toast when adoption succeeded but the parameter sync call failed outright, so the capability has no editable settings at all.",
     "adopted_params_failed_toast": "Adopted \"{title}\", but its settings could not be created",
     "_comment_removed_params_failed_toast": "Warning toast when removal succeeded but the parameter re-sync failed, so the detached capability's lines are still in the prompt.",
-    "removed_params_failed_toast": "Removed \"{title}\", but its settings could not be cleaned up"
+    "removed_params_failed_toast": "Removed \"{title}\", but its settings could not be cleaned up",
+    "adopted_charter_failed_toast": "Adopted \"{title}\", but it could not be added to the agent's responsibilities, so its runs will not see it",
+    "removed_charter_failed_toast": "Removed \"{title}\", but its responsibility could not be retired"
   },
   "explore": {
     "adopt_not_found": "{name} is not in the template gallery yet.",
@@ -16551,7 +16624,9 @@
       "retrying": "Retrying",
       "skipped": "Skipped",
       "dead_letter": "Dead letter",
-      "discarded": "Discarded"
+      "discarded": "Discarded",
+      "delivered": "Delivered",
+      "completed": "Completed"
     },
     "automation": {
       "pending": "Pending",
@@ -17264,7 +17339,8 @@
       "process_resume_failed": "Could not resume. No transcript for that folder?",
       "tab_sessions": "Sessions",
       "tab_activity": "Activity",
-      "tab_settings": "Settings"
+      "tab_settings": "Settings",
+      "hooks_check_failed": "Could not check the hooks"
     },
     "title": "Plugins",
     "subtitle": "Extend your workspace with plugins. Toggle to show or hide from the sidebar.",
@@ -18819,7 +18895,8 @@
       "improve_why_ai_none": "No automated PR / team pipeline wired.",
       "improve_why_skills_yes": "Reusable skills present in .claude/skills.",
       "improve_why_skills_none": "No reusable skills installed.",
-      "improve_why_selfverify": "Self-verify reflects the precommit policy + detected build tooling."
+      "improve_why_selfverify": "Self-verify reflects the precommit policy + detected build tooling.",
+      "skills_pipeline_coverage_unreadable": "Coverage could not be read, so nothing is pre-selected."
     },
     "doc_signing": {
       "sign_heading": "Sign a Document",
@@ -20192,7 +20269,9 @@
       "practice_default": "Default",
       "practice_step_count": "{count} steps",
       "practice_team_marks": "Highlighted steps are added or stricter in Team.",
-      "practice_ask_athena": "Ask Athena to change it"
+      "practice_ask_athena": "Ask Athena to change it",
+      "standards_scan_failed": "The scan failed: {reason}",
+      "standards_scan_failed_previous": "The results below are from the previous scan."
     },
     "dev_runner": {
       "self_healing": "Self-Healing",
@@ -21935,6 +22014,15 @@
         "item": "item",
         "on_card": "On the card",
         "your_pick": "your pick"
+      },
+      "arm_confirm": {
+        "title": "Arm revision {n}?",
+        "plan": "{directions} directions and {runs} runs tonight.",
+        "proposed": "{n} cards are still proposed and stay off tonight.",
+        "all_decided": "Every card is decided.",
+        "effect": "Arming updates charters, queues the runs and lets the autopilot approve delegated worker requests. It cannot be undone.",
+        "nothing": "Nothing is decided yet, so there is nothing to arm.",
+        "confirm": "Arm"
       }
     },
     "tab_setup": "Setup",
@@ -22591,7 +22679,11 @@
     "table_card_pace_set": "Pace: adjusted",
     "table_card_pending": "{item}: not yet",
     "table_card_fixed": "Fixed by her character:",
-    "table_card_fixed_text": "direct, warm, gives real opinions, and says so when she does not know."
+    "table_card_fixed_text": "direct, warm, gives real opinions, and says so when she does not know.",
+    "approval_interrupted": "This approval was interrupted while its action was running, so the action may already have taken effect. Approving again runs it again.",
+    "turn_failed": "This message got no reply because something went wrong.",
+    "turn_interrupted": "This message was cut off when the app stopped.",
+    "approved_failed_dismiss": "Dismiss"
   },
   "media_studio": {
     "title": "Media Studio",
@@ -26937,7 +27029,9 @@
     "description_editor_hint": "Ctrl+B for bold · start a line with “- ” for a list",
     "decompose_brief": "Decompose brief",
     "decompose_brief_tooltip": "Ask Athena to read this milestone’s brief and propose the goals it names. Nothing is created until you confirm her card.",
-    "decompose_brief_no_brief": "This milestone has no brief yet. Write what shipping it means, then decompose that."
+    "decompose_brief_no_brief": "This milestone has no brief yet. Write what shipping it means, then decompose that.",
+    "forecast_overdue": "{days}d past this project's usual cycle",
+    "cover_overdue": "{days}d overdue"
   },
   "studio": {
     "reload_preview": "Reload preview",
@@ -27455,7 +27549,31 @@
       "open_failed": "Could not open this site",
       "save_failed": "Could not save this site",
       "pattern_chip": "pattern",
-      "remove_body": "{origin} will be removed, along with this site's overrides and its credential binding."
+      "remove_body": "{origin} will be removed, along with this site's overrides and its credential binding.",
+      "action_report": "Report",
+      "report_title": "Scan report",
+      "report_close": "Close the report",
+      "report_failed_reason": "Why the scan failed",
+      "report_kept_previous": "The rescan failed. These findings are kept from the previous scan.",
+      "report_probe_only": "Probe only, not a model scan",
+      "report_transport": "Page tools",
+      "report_transport_native": "Native WebMCP",
+      "report_transport_polyfill": "WebMCP polyfill",
+      "report_transport_none": "None declared",
+      "report_operable": "Operable elements",
+      "report_login_form": "Sign-in form",
+      "report_login_found": "Found",
+      "report_login_none": "Not found",
+      "report_blockers": "Blockers",
+      "report_blocker_captcha": "Captcha",
+      "report_blocker_login_wall": "Login wall",
+      "report_blocker_csp": "Page security blocks the tool bridge",
+      "report_notes": "Notes",
+      "report_none": "None",
+      "report_page_tools": "Declared page tools",
+      "report_class_read": "Read",
+      "report_class_auto": "Runs without asking",
+      "report_class_gated": "Asks first"
     },
     "servers": {
       "title": "Server control",

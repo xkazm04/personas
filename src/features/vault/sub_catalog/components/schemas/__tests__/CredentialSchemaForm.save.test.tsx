@@ -93,6 +93,42 @@ describe('CredentialSchemaForm save', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
+  it('keeps MCP env var values out of the unencrypted connector definition metadata', async () => {
+    // A deep proxy stands in for the translation bundle: only the schema's
+    // functions are exercised, never its prose.
+    const fakeT: Record<string, unknown> = new Proxy({}, { get: () => fakeT });
+    const { getMcpSchema } = await import('../schemaConfigs');
+    const mcp = getMcpSchema(fakeT as never);
+    const onComplete = vi.fn();
+    render(
+      <CredentialSchemaForm
+        config={{
+          ...config,
+          serviceTypePrefix: 'mcp',
+          subTypeMetadataKey: 'connection_type',
+          buildExtraMetadata: mcp.buildExtraMetadata,
+          buildExtraCredData: mcp.buildExtraCredData,
+        }}
+        onBack={() => {}}
+        onComplete={onComplete}
+        nameOverride="Files"
+        initialExtras={{ env_vars: [{ key: 'FOO', value: 'secret-value-123' }] }}
+        showHeader={false}
+      />,
+    );
+    fireEvent.click(screen.getByText('save'));
+    await waitFor(() => expect(onComplete).toHaveBeenCalledTimes(1));
+
+    const definition = store.createConnectorDefinition.mock.calls[0]![0] as { metadata: string };
+    expect(definition.metadata).not.toContain('secret-value-123');
+    expect(JSON.parse(definition.metadata)).toMatchObject({ env_var_keys: ['FOO'] });
+    expect(JSON.parse(definition.metadata)).not.toHaveProperty('env_vars');
+
+    // The sealed credential field still carries the full map the runtime spawns from.
+    const credential = store.createCredential.mock.calls[0]![0] as { data: Record<string, string> };
+    expect(JSON.parse(credential.data.env_vars!)).toEqual({ FOO: 'secret-value-123' });
+  });
+
   it('rolls the connector back and shows the backend reason when the credential write is refused', async () => {
     store.createCredential.mockRejectedValue({ error: 'A credential with this name already exists', kind: 'Validation' });
     const onComplete = renderForm();

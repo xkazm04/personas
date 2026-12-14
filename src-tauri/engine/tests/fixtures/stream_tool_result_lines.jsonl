@@ -1,0 +1,10 @@
+# Captured Claude CLI stream-json `user` lines carrying a `tool_result` block, taken
+# verbatim from real execution logs (%APPDATA%\com.personas.desktop\logs). Only the
+# session id is edited: the log writer redacts it to an invalid `"session_id: [secret]"`
+# token, so it is restored as a zeroed id. Every other byte is as the CLI sent it.
+# Line 1 (2026-10-13): a failed call, `"is_error":true`.
+# Line 2 (2026-09-14): a Bash success, `"is_error":false`.
+# Line 3 (2026-09-14): an MCP success, `is_error` ABSENT, which must read as false.
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"<tool_use_error>Error: No such tool available: raise_incident</tool_use_error>","is_error":true,"tool_use_id":"toolu_01VHndxqAqm7CWUJKw2Nnrbc"}]},"parent_tool_use_id":null,"session_id":"00000000-0000-0000-0000-000000000000","uuid":"edc01c14-a6a4-44ab-add6-885e8f67e210","timestamp":"2026-10-13T08:00:17.962Z","tool_use_result":"Error: No such tool available: raise_incident"}
+{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_017SyhnhzhUqLgJuEuZ6VYGg","type":"tool_result","content":"=== -2 lint ===\nexit=0\n=== -3 lint ===\nexit=0","is_error":false}]},"parent_tool_use_id":null,"session_id":"00000000-0000-0000-0000-000000000000","uuid":"30f811e1-4cf0-4b17-a538-a610f200cee2","timestamp":"2026-09-14T15:15:51.149Z","tool_use_result":{"stdout":"=== -2 lint ===\nexit=0\n=== -3 lint ===\nexit=0","stderr":"","interrupted":false,"isImage":false,"noOutputExpected":false}}
+{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_018dF9xuxgUq8BgBt9hyT6v3","type":"tool_result","content":[{"type":"text","text":"[]"}]}]},"parent_tool_use_id":null,"session_id":"00000000-0000-0000-0000-000000000000","uuid":"71ac57e2-fc64-4498-9dfc-a01b6f33d396","timestamp":"2026-09-14T18:59:02.719Z","tool_use_result":[{"type":"text","text":"[]"}]}

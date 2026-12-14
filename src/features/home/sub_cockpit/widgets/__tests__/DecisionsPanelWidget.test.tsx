@@ -22,6 +22,7 @@ const roster = {
   errors: {} as Record<string, string>,
   loading: false,
   decide: vi.fn(async () => undefined),
+  refresh: vi.fn(),
 };
 const useDecisionRoster = vi.fn((_options: unknown) => roster);
 
@@ -29,6 +30,7 @@ vi.mock('@/features/decision-center/useDecisionRoster', () => ({
   useDecisionRoster: (options: unknown) => useDecisionRoster(options),
 }));
 
+import en from '@/i18n/locales/en.json';
 import { DecisionsPanelWidget } from '../DecisionsPanelWidget';
 
 const c = DEFAULT_DECISION_COPY;
@@ -97,5 +99,32 @@ describe('DecisionsPanelWidget', () => {
     render(<DecisionsPanelWidget />);
 
     expect(screen.queryByText(/nothing waiting/i)).toBeNull();
+  });
+
+  it('names a dark source beside the rows it does have, with a retry', () => {
+    roster.errors = { approvals: 'x' };
+
+    render(<DecisionsPanelWidget />);
+
+    const notice = screen.getByTestId('cockpit-decisions-partial');
+    expect(notice.textContent).toContain(en.monitor.dc_consumers_load_failed);
+    // The rows it has are still shown, and the head count is still the lanes' total.
+    expect(screen.getByText(incident.title)).toBeTruthy();
+    expect(screen.getByTestId('cockpit-widget-decisions_panel').textContent).toContain('9');
+    fireEvent.click(screen.getByTestId('cockpit-decisions-partial-retry'));
+    expect(roster.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows no notice when every source answered', () => {
+    render(<DecisionsPanelWidget />);
+    expect(screen.queryByTestId('cockpit-decisions-partial')).toBeNull();
+  });
+
+  it('keeps the empty title, not the notice, when every source failed and there are no rows', () => {
+    roster.items = [];
+    roster.errors = { approvals: 'x', incidents: 'y' };
+    render(<DecisionsPanelWidget />);
+    expect(screen.queryByTestId('cockpit-decisions-partial')).toBeNull();
+    expect(screen.getByText(en.monitor.dc_consumers_load_failed)).toBeTruthy();
   });
 });

@@ -478,7 +478,11 @@ export type LegacyEditorTab = "prompt" | "connectors" | "health" | "life";
 export type OverviewTab = "home" | "incidents" | "observability" | "executions" | "manual-review" | "messages" | "events" | "timeline" | "memories" | "memory-graph";
 export type TemplateTab = "n8n" | "generated" | "explore" | "recipes" | "presets";
 export type CloudTab = "cloud" | "gitlab" | "unified";
-export type SettingsTab = "account" | "appearance" | "notifications" | "radio" | "engine" | "byom" | "portability" | "network" | "devices" | "admin" | "api-keys" | "history" | "limits";
+/** Every Settings tab id this build knows. The `SettingsTab` union derives
+ *  from it, so the rehydrate membership guard (systemStore) and the type
+ *  cannot drift apart. */
+export const SETTINGS_TABS = ["account", "appearance", "notifications", "radio", "engine", "byom", "portability", "network", "devices", "admin", "api-keys", "history", "limits"] as const;
+export type SettingsTab = (typeof SETTINGS_TABS)[number];
 /** Approvals' three decision modes — also the deep-link target for handoffs
  *  that want to land the user on a specific Approvals tab. */
 export type ApprovalsMode = "reviews" | "backlog";

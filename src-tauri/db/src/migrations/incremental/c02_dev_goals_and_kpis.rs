@@ -20,7 +20,7 @@ pub(super) fn run(conn: &Connection) -> Result<(), AppError> {
         )?;
     }
 
-    legacy_table_alignment(conn);
+    legacy_table_alignment(conn)?;
 
     // Reconcile the two clashing `dev_ideas.category` vocabularies into the
     // single canonical `IdeaCategory` enum. Idempotent — every reboot is a
@@ -60,7 +60,7 @@ pub(super) fn run(conn: &Connection) -> Result<(), AppError> {
         CREATE INDEX IF NOT EXISTS idx_lab_tool_calls_tool ON lab_tool_calls(tool_name);"
     )?;
     backfill_lab_tool_calls(conn)?;
-    drop_legacy_tool_calls_columns(conn);
+    drop_legacy_tool_calls_columns(conn)?;
 
     // FK hygiene: retrofit ON DELETE CASCADE / SET NULL onto child tables
     // that were originally created without REFERENCES clauses. Each table

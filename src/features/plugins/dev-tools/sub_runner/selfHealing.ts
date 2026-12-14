@@ -41,12 +41,68 @@ const FAILURE_PATTERNS: { pattern: RegExp; result: FailurePattern }[] = [
   { pattern: /permission|access.*denied|forbidden|unauthorized/i, result: { type: 'permission', labelKey: 'fp_permission_label', actionKey: 'fp_permission_action', icon: Shield, color: 'red', autoFixable: false } },
 ];
 
+/**
+ * Classify a failure from what it DIED of: `task.error` only.
+ *
+ * The title and description used to be searched beside the error, so a task
+ * titled "Fix the failing test in auth" that died on a permission error or a
+ * timeout classified `test_failure` -> auto-fixable and was retried unattended,
+ * though permission and timeout are the two patterns this table marks
+ * not auto-fixable. A task with no error text is `unknown` (not auto-fixable).
+ */
 export function analyzeFailure(task: DevTask): FailurePattern {
-  const searchText = [task.error ?? '', task.description ?? '', task.title].join(' ');
-  for (const { pattern, result } of FAILURE_PATTERNS) {
-    if (pattern.test(searchText)) return result;
+  const searchText = task.error ?? '';
+  if (searchText.trim()) {
+    for (const { pattern, result } of FAILURE_PATTERNS) {
+      if (pattern.test(searchText)) return result;
+    }
   }
   return { type: 'unknown', labelKey: 'fp_unknown_label', actionKey: 'fp_unknown_action', icon: AlertTriangle, color: 'primary', autoFixable: false };
+}
+
+/**
+ * The most re-attempts one task's lineage may receive from the heal paths
+ * (manual Heal, Heal all, Auto-heal). This is the SAFETY PROPERTY of the
+ * Auto-heal switch: an unattended retry loop must terminate.
+ */
+export const MAX_HEAL_RETRIES = 3;
+
+/**
+ * Retries already spent on this row's lineage, read from the PERSISTED counter
+ * (`attempt` is 1 for an original task, `parent.attempt + 1` per retry).
+ *
+ * The cap used to be counted per row id in session state, but every retry
+ * mints a NEW row, so a failed child had no attempt record and was healed
+ * again, and so was its child: the lineage was unbounded for as long as
+ * something drained the queue.
+ */
+export function lineageRetries(task: DevTask): number {
+  const attempt = Number.isFinite(task.attempt) && task.attempt >= 1 ? task.attempt : 1;
+  return attempt - 1;
+}
+
+/** True when the lineage has used every retry the heal paths may give it. */
+export function isPastRetryCeiling(task: DevTask): boolean {
+  return lineageRetries(task) >= MAX_HEAL_RETRIES;
+}
+
+/**
+ * True when this failed row has already been retried: some row in `known`
+ * names it as its parent. The retry lives on as the child (queued, running,
+ * failed, ...); healing the parent again would fork a second lineage.
+ */
+export function hasRetryChild(task: DevTask, known: readonly DevTask[]): boolean {
+  return known.some((tk) => tk.parent_task_id === task.id);
+}
+
+/**
+ * The one predicate every heal path asks: may this failed row be retried?
+ * Auto-fixable, inside the lineage ceiling, and not already retried.
+ */
+export function canHeal(failure: AnalyzedFailure, known: readonly DevTask[]): boolean {
+  if (!failure.pattern.autoFixable) return false;
+  if (isPastRetryCeiling(failure.task)) return false;
+  return !hasRetryChild(failure.task, known);
 }
 
 export interface HealingAttempt {
@@ -83,23 +139,22 @@ export function failureEventKey(task: DevTask): string {
  * it asserted a behaviour the code did not have, which is worse than not
  * offering it. This is that behaviour, stated as a rule so it can be gated.
  *
+ * @param known every task row the caller has loaded (failed or not), so a
+ *   failed row whose retry child is already present is not healed twice.
  * @param dispatched failure-event keys this session already auto-healed. The
  *   caller owns it (a ref), so toggling the switch off and on does not re-fire
  *   for failures the operator has already seen retried.
  */
 export function selectAutoHealTargets(
   failures: readonly AnalyzedFailure[],
-  attempts: readonly HealingAttempt[],
+  known: readonly DevTask[],
   dispatched: ReadonlySet<string>,
 ): AnalyzedFailure[] {
   return failures.filter((f) => {
-    if (!f.pattern.autoFixable) return false;
     if (dispatched.has(failureEventKey(f.task))) return false;
-    // The max-retries ceiling is the manual path's, and auto-heal must not be a
-    // way around it: past the cap the operator gets the toast, not a fourth run.
-    const attempt = attempts.find((a) => a.taskId === f.task.id);
-    if (attempt && attempt.retryCount >= attempt.maxRetries) return false;
-    return true;
+    // The ceiling is the lineage's (`attempt`), not this row's session record:
+    // a retry is a new row, so a per-row count never binds.
+    return canHeal(f, known);
   });
 }
 

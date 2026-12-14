@@ -37,12 +37,12 @@ export interface CoverRoadmapVM {
    * own cut-to-ship history. Null below the evidence bar (see shipVelocity),
    * so the cover shows a date only when the rows actually support one.
    */
-  forecast: { date: string; late: boolean } | null;
+  forecast: { date: string; late: boolean; overdue: boolean; overdueDays: number } | null;
 }
 
 /** dev_milestones rows → the cover's minimized view model. Ordered by
  *  order_index so the pips read left-to-right as the plan was cut. */
-export function buildCoverRoadmap(rows: DevMilestone[]): CoverRoadmapVM {
+export function buildCoverRoadmap(rows: DevMilestone[], now: Date = new Date()): CoverRoadmapVM {
   const ordered = [...rows].sort((a, b) => a.orderIndex - b.orderIndex);
   const steps: CoverRoadmapStep[] = ordered.map((m) => ({
     id: m.id,
@@ -50,7 +50,7 @@ export function buildCoverRoadmap(rows: DevMilestone[]): CoverRoadmapVM {
     status: (m.status === 'shipped' || m.status === 'active' ? m.status : 'planned') as CoverMilestoneStatus,
   }));
   const nextRow = ordered.find((m) => m.status === 'active') ?? ordered.find((m) => m.status !== 'shipped') ?? null;
-  const velocity = deriveShipVelocity(rows);
+  const velocity = deriveShipVelocity(rows, now);
   const f = velocity?.forecast;
   return {
     steps,
@@ -62,7 +62,7 @@ export function buildCoverRoadmap(rows: DevMilestone[]): CoverRoadmapVM {
         status: nextRow.status === 'active' ? 'active' : 'planned',
       }
       : null,
-    forecast: f && nextRow && f.milestoneId === nextRow.id ? { date: f.date, late: f.late } : null,
+    forecast: f && nextRow && f.milestoneId === nextRow.id ? { date: f.date, late: f.late, overdue: f.overdue, overdueDays: f.overdueDays } : null,
   };
 }
 
@@ -122,10 +122,12 @@ export function CoverRoadmap({ roadmap, projectName, onOpenShip }: {
         {roadmap.next && roadmap.forecast && (
           <span
             className="typo-data-lg shrink-0"
-            style={{ color: roadmap.forecast.late ? INK.amber : INK.teal }}
-            data-testid="cover-roadmap-forecast"
+            style={{ color: roadmap.forecast.late || roadmap.forecast.overdue ? INK.amber : INK.teal }}
+            data-testid={roadmap.forecast.overdue ? 'cover-roadmap-overdue' : 'cover-roadmap-forecast'}
           >
-            {tx(t.ship.cover_forecast, { date: roadmap.forecast.date })}
+            {roadmap.forecast.overdue
+              ? tx(t.ship.cover_overdue, { days: roadmap.forecast.overdueDays })
+              : tx(t.ship.cover_forecast, { date: roadmap.forecast.date })}
           </span>
         )}
       </span>

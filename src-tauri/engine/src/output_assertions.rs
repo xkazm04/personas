@@ -9,6 +9,7 @@ use std::time::Instant;
 use regex::Regex;
 use serde::Deserialize;
 
+use personas_core::error::AppError;
 use personas_db::models::{
     AssertionFailureAction, AssertionResult, AssertionSeverity, AssertionType,
     ExecutionAssertionSummary, OutputAssertion,
@@ -395,41 +396,83 @@ fn eval_length(config_json: &str, output: &str) -> (bool, String, Option<String>
 /// Evaluate all enabled assertions for a persona against the given output.
 /// Persists results to the database and updates assertion counters.
 /// Returns the summary including individual results.
+///
+/// If the assertion list cannot be loaded (retried once), the summary says so
+/// in `not_evaluated` instead of reading like "no assertions configured": the
+/// caller keeps the run's status, but must not present it as checked.
 pub fn evaluate_assertions(
     pool: &DbPool,
     execution_id: &str,
     persona_id: &str,
     output: &str,
 ) -> ExecutionAssertionSummary {
+    evaluate_assertions_with(
+        pool,
+        execution_id,
+        persona_id,
+        output,
+        personas_db::repos::execution::assertions::list_enabled_by_persona,
+    )
+}
+
+/// An all-zero summary: no assertion was evaluated. `not_evaluated` says
+/// whether that is because there were none (`None`) or because they could not
+/// be loaded (`Some(reason)`).
+fn empty_summary(execution_id: &str, not_evaluated: Option<String>) -> ExecutionAssertionSummary {
+    ExecutionAssertionSummary {
+        execution_id: execution_id.to_string(),
+        total: 0,
+        passed: 0,
+        failed: 0,
+        critical_failures: 0,
+        first_critical_failure: None,
+        not_evaluated,
+        results: vec![],
+    }
+}
+
+/// [`evaluate_assertions`] with the assertion loader passed in, so the
+/// load-failure branch is testable without breaking a real database.
+fn evaluate_assertions_with(
+    pool: &DbPool,
+    execution_id: &str,
+    persona_id: &str,
+    output: &str,
+    load: impl Fn(&DbPool, &str) -> Result<Vec<OutputAssertion>, AppError>,
+) -> ExecutionAssertionSummary {
     use personas_db::repos::execution::assertions as repo;
 
-    // Load enabled assertions for this persona
-    let assertions = match repo::list_enabled_by_persona(pool, persona_id) {
+    // Load enabled assertions for this persona. One retry: the usual cause is
+    // pool or lock contention, which a second attempt often clears.
+    let loaded = match load(pool, persona_id) {
+        Ok(a) => Ok(a),
+        Err(first) => {
+            tracing::warn!(
+                persona_id,
+                "Failed to load assertions, retrying once: {}",
+                first
+            );
+            load(pool, persona_id)
+        }
+    };
+    let assertions = match loaded {
         Ok(a) => a,
         Err(e) => {
-            tracing::warn!(persona_id, "Failed to load assertions: {}", e);
-            return ExecutionAssertionSummary {
-                execution_id: execution_id.to_string(),
-                total: 0,
-                passed: 0,
-                failed: 0,
-                critical_failures: 0,
-                first_critical_failure: None,
-                results: vec![],
-            };
+            tracing::error!(
+                execution_id,
+                persona_id,
+                "Output assertions NOT evaluated: the assertion list could not be loaded: {}",
+                e
+            );
+            return empty_summary(
+                execution_id,
+                Some(format!("assertions could not be loaded: {e}")),
+            );
         }
     };
 
     if assertions.is_empty() {
-        return ExecutionAssertionSummary {
-            execution_id: execution_id.to_string(),
-            total: 0,
-            passed: 0,
-            failed: 0,
-            critical_failures: 0,
-            first_critical_failure: None,
-            results: vec![],
-        };
+        return empty_summary(execution_id, None);
     }
 
     let mut results = Vec::with_capacity(assertions.len());
@@ -510,6 +553,7 @@ pub fn evaluate_assertions(
         failed: failed_count,
         critical_failures,
         first_critical_failure,
+        not_evaluated: None,
         results,
     }
 }
@@ -766,5 +810,129 @@ mod tests {
 
         let result2 = evaluate_one(&a, "Short");
         assert!(!result2.passed);
+    }
+
+    /// A persona and one execution to hang assertion results on.
+    fn seed_run(pool: &DbPool) -> Result<(String, String), AppError> {
+        let persona = personas_db::repos::core::personas::create(
+            pool,
+            personas_db::models::CreatePersonaInput {
+                name: "Assertion Agent".into(),
+                system_prompt: "You are a test agent.".into(),
+                project_id: None,
+                description: None,
+                structured_prompt: None,
+                icon: None,
+                color: None,
+                enabled: Some(true),
+                max_concurrent: None,
+                timeout_ms: None,
+                model_profile: None,
+                max_budget_usd: None,
+                max_turns: None,
+                design_context: None,
+                notification_channels: None,
+                lifecycle: None,
+            },
+        )?;
+        let exec = personas_db::repos::execution::executions::create(
+            pool,
+            &persona.id,
+            None,
+            None,
+            None,
+            None,
+        )?;
+        Ok((persona.id, exec.id))
+    }
+
+    /// An assertion list that could not be loaded is NOT the same as "none
+    /// configured": the summary carries the reason, so the run is not read as
+    /// checked. Both loads fail, so the retry gave up.
+    #[test]
+    fn an_unloadable_assertion_list_reads_as_not_evaluated() -> Result<(), AppError> {
+        let pool = personas_db::init_test_db()?;
+        let (persona_id, exec_id) = seed_run(&pool)?;
+        let attempts = std::cell::Cell::new(0);
+        let failed = evaluate_assertions_with(&pool, &exec_id, &persona_id, "output", |_, _| {
+            attempts.set(attempts.get() + 1);
+            Err(AppError::Internal("database is locked".into()))
+        });
+        assert_eq!(attempts.get(), 2, "one load and one retry");
+        assert_eq!(failed.total, 0);
+        let reason = failed.not_evaluated.as_deref().unwrap_or_default();
+        assert!(reason.contains("database is locked"), "reason: {reason}");
+
+        // No assertions configured: the same zeros, but evaluated.
+        let none = evaluate_assertions(&pool, &exec_id, &persona_id, "output");
+        assert_eq!(none.total, 0);
+        assert_eq!(none.not_evaluated, None);
+        Ok(())
+    }
+
+    /// A load that fails once and then succeeds evaluates normally.
+    #[test]
+    fn a_transient_load_failure_is_retried_once() -> Result<(), AppError> {
+        use personas_db::repos::execution::assertions as repo;
+        let pool = personas_db::init_test_db()?;
+        let (persona_id, exec_id) = seed_run(&pool)?;
+        repo::create(
+            &pool,
+            &persona_id,
+            "Mentions done",
+            None,
+            AssertionType::Contains,
+            r#"{"phrases":["done"]}"#,
+            AssertionSeverity::Warning,
+            AssertionFailureAction::Log,
+        )?;
+        let attempts = std::cell::Cell::new(0);
+        let summary =
+            evaluate_assertions_with(&pool, &exec_id, &persona_id, "all done", |p, id| {
+                attempts.set(attempts.get() + 1);
+                if attempts.get() == 1 {
+                    Err(AppError::Internal("database is locked".into()))
+                } else {
+                    repo::list_enabled_by_persona(p, id)
+                }
+            });
+        assert_eq!(attempts.get(), 2);
+        assert_eq!(summary.not_evaluated, None);
+        assert_eq!((summary.total, summary.passed), (1, 1));
+        Ok(())
+    }
+
+    /// The branch the downgrade hangs on: a failing CRITICAL assertion is
+    /// counted, and its explanation is what the run will report.
+    #[test]
+    fn a_failing_critical_assertion_counts_as_a_critical_failure() -> Result<(), AppError> {
+        use personas_db::repos::execution::assertions as repo;
+        let pool = personas_db::init_test_db()?;
+        let (persona_id, exec_id) = seed_run(&pool)?;
+        repo::create(
+            &pool,
+            &persona_id,
+            "Baseline blocker detection",
+            None,
+            AssertionType::NotContains,
+            r#"{"patterns":["credentials are not configured"]}"#,
+            AssertionSeverity::Critical,
+            AssertionFailureAction::Log,
+        )?;
+        let summary = evaluate_assertions(
+            &pool,
+            &exec_id,
+            &persona_id,
+            "I could not start: credentials are not configured.",
+        );
+        assert_eq!(summary.not_evaluated, None);
+        assert_eq!((summary.total, summary.failed), (1, 1));
+        assert_eq!(summary.critical_failures, 1);
+        assert!(summary
+            .first_critical_failure
+            .as_deref()
+            .unwrap_or_default()
+            .starts_with("Baseline blocker detection:"));
+        Ok(())
     }
 }

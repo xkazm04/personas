@@ -70,6 +70,10 @@ pub(super) fn shard(
         commands::infrastructure::qwen_engine::set_qwen_credentials,
         commands::infrastructure::qwen_engine::get_qwen_status,
         commands::infrastructure::qwen_engine::clear_qwen_credentials,
+        // Infrastructure -- BYOM provider keys (Ollama, LiteLLM) in the OS keyring
+        commands::infrastructure::provider_keys::set_byom_provider_key,
+        commands::infrastructure::provider_keys::clear_byom_provider_key,
+        commands::infrastructure::provider_keys::get_byom_provider_key_status,
         // Infrastructure -- BYOM (Bring Your Own Model)
         commands::infrastructure::byom::get_byom_policy,
         commands::infrastructure::byom::set_byom_policy,

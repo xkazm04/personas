@@ -586,7 +586,7 @@ pub(crate) async fn auto_resolve_remote_instruct(
             )
         }
     };
-    finalize_approval(&state, &approval.id, status_text)?;
+    finalize_approval_as(&state, &approval.id, status_text, DECIDER_AUTOPILOT)?;
     log_action_episode(&state, &action, &log).await;
     Ok(true)
 }

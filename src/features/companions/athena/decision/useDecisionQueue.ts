@@ -128,6 +128,9 @@ function messageAttentionToDecision(message: ProactiveMessage): PendingDecision 
             await markReportRead(message.triggerRef);
           } catch (err) {
             silentCatch('companion/decision:message-mark-read')(err);
+            // Propagate, as dismiss does: engaging after a failed write would
+            // clear the decision as resolved while the message stays unread.
+            throw err;
           }
         }
         await engage();

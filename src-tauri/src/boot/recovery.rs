@@ -109,12 +109,16 @@ pub fn recover_interrupted_work(
     }
     st.checkpoint("lab_run_recovery");
 
-    // Reset companion approvals left `running` by a crash back to
-    // `pending` so the user's un-run consent decision resurfaces (still
-    // consent-freshness gated) instead of silently vanishing.
+    // Re-surface companion approvals left `running` by a crash, marked
+    // interrupted: the action may already have taken effect, so the card
+    // says so and a second Approve is a visible re-run, never a fresh
+    // request. Still consent-freshness gated.
     match commands::companion::approvals::recover_interrupted_approvals(user_db_pool) {
         Ok(n) if n > 0 => {
-            tracing::info!("Startup: reset {} interrupted approval(s) to pending", n)
+            tracing::info!(
+                "Startup: re-surfaced {} interrupted approval(s), marked interrupted",
+                n
+            )
         }
         Err(e) => tracing::warn!("Failed to recover interrupted approvals: {}", e),
         _ => {}

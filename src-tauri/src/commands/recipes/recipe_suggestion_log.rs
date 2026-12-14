@@ -1,15 +1,16 @@
 //! Stage D Phase 4 — IPC surface for recipe-suggestion telemetry.
 //!
-//! Three commands:
-//! - `log_recipe_suggestion_event` — fire-and-forget append
-//! - `get_recipe_suggestion_stats` — windowed aggregate for the Phase 5 gate
-//! - `list_recipe_suggestion_events` — debug surface; usually unused
+//! One command: `log_recipe_suggestion_event`, a fire-and-forget append.
+//! The read side (`compute_stats`, `list_recent` in
+//! `db::repos::resources::recipe_suggestions`) has no IPC door: the
+//! `get_recipe_suggestion_stats` and `list_recipe_suggestion_events` commands
+//! were retired 2026-12-08 with no caller.
 
 use std::sync::Arc;
 
 use tauri::State;
 
-use crate::db::models::{RecipeSuggestionEvent, RecipeSuggestionEventType, RecipeSuggestionStats};
+use crate::db::models::RecipeSuggestionEventType;
 use crate::db::repos::resources::recipe_suggestions as repo;
 use crate::error::AppError;
 use crate::ipc_auth::require_auth;
@@ -32,30 +33,4 @@ pub async fn log_recipe_suggestion_event(
         )));
     }
     repo::log_event(&state.db, &recipe_id, event_type, score)
-}
-
-/// Window defaults to `repo::DEFAULT_SAMPLE_WINDOW` (50). Callers can pass
-/// a smaller value to inspect short-term behavior or a larger one for a
-/// stability check; the underlying SQL clamps via `LIMIT`, so unsanitized
-/// callers can't OOM us.
-#[tauri::command]
-pub async fn get_recipe_suggestion_stats(
-    state: State<'_, Arc<AppState>>,
-    window: Option<i64>,
-) -> Result<RecipeSuggestionStats, AppError> {
-    require_auth(&state).await?;
-    let window = window
-        .filter(|w| *w > 0)
-        .unwrap_or(repo::DEFAULT_SAMPLE_WINDOW);
-    repo::compute_stats(&state.db, window)
-}
-
-#[tauri::command]
-pub async fn list_recipe_suggestion_events(
-    state: State<'_, Arc<AppState>>,
-    limit: Option<i64>,
-) -> Result<Vec<RecipeSuggestionEvent>, AppError> {
-    require_auth(&state).await?;
-    let limit = limit.filter(|l| *l > 0).unwrap_or(100).min(1000);
-    repo::list_recent(&state.db, limit)
 }

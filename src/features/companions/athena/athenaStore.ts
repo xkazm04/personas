@@ -236,6 +236,22 @@ interface AthenaStore {
   clearUnreadReplies: () => void;
 
   setState: (state: AthenaPanelState) => void;
+  /**
+   * An explicit "show me this thread" request is waiting for the chat frame.
+   * `setState('open')` only opens the panel, which in Fusion rests on the
+   * capsule; a frame that keeps the conversation sheet in its own state
+   * consumes this to raise the sheet. Not persisted; cleared on any close.
+   */
+  chatSheetRequested: boolean;
+  /**
+   * Open the panel ON a conversation: focus `id` (when given), open the panel
+   * and ask the frame to show the conversation itself rather than its resting
+   * capsule. For app-initiated "talk it through" moves; a plain orb tap stays
+   * on `setState('open')`.
+   */
+  openConversation: (id?: string | null) => void;
+  /** The frame took the request (see `chatSheetRequested`). */
+  clearChatSheetRequest: () => void;
   setBrainPath: (path: string | null) => void;
   setInitError: (error: string | null) => void;
   setInitialized: (value: boolean) => void;
@@ -894,7 +910,18 @@ export const useAthenaStore = create<AthenaStore>()(
   // Opening the chat IS reading it, so the badge clears HERE — one place —
   // rather than at each of the several points a reply can land.
   setState: (state) =>
-    set(state === 'open' ? { state, unreadReplies: 0, unreadPreview: null } : { state }),
+    set(
+      state === 'open'
+        ? { state, unreadReplies: 0, unreadPreview: null }
+        : { state, chatSheetRequested: false },
+    ),
+  chatSheetRequested: false,
+  openConversation: (id) => {
+    if (id) get().setActiveConversationId(id);
+    get().setState('open');
+    set({ chatSheetRequested: true });
+  },
+  clearChatSheetRequest: () => set({ chatSheetRequested: false }),
   setBrainPath: (brainPath) => set({ brainPath }),
   setInitError: (initError) => set({ initError }),
   setInitialized: (initialized) => set({ initialized }),

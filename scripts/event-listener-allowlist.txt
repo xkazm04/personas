@@ -54,8 +54,6 @@ SCHEMA_PROPOSAL_STATUS  # JOB-STREAM PAIR (credentials/schema_proposal.rs:37); s
 TEMPLATE_ADOPT_OUTPUT  # JOB-STREAM PAIR (design/template_adopt.rs:78); only reference is the CLI stream e2e fixture, which is a test
 TEMPLATE_ADOPT_STATUS  # JOB-STREAM PAIR (design/template_adopt.rs:77); only reference is the CLI stream e2e fixture, which is a test
 TEMPLATE_GENERATE_STATUS  # JOB-STREAM PAIR (design/template_adopt.rs:1327); the gallery listens to TEMPLATE_GENERATE_OUTPUT but never to the status half
-TWIN_STUDIO_OUTPUT  # JOB-STREAM PAIR (infrastructure/twin.rs:1334); the studio panel is driven by TWIN_STUDIO_PROGRESS / TWIN_STUDIO_COMPLETE
-TWIN_STUDIO_STATUS  # JOB-STREAM PAIR (infrastructure/twin.rs:1333); the studio panel is driven by TWIN_STUDIO_PROGRESS / TWIN_STUDIO_COMPLETE
 USE_CASE_SCAN_OUTPUT  # JOB-STREAM PAIR (infrastructure/use_case_scan.rs:42); no use-case-scan progress surface exists
 USE_CASE_SCAN_STATUS  # JOB-STREAM PAIR (infrastructure/use_case_scan.rs:41); no use-case-scan progress surface exists
 
@@ -74,8 +72,6 @@ USE_CASE_SCAN_COMPLETE  # SUPERSEDED (infrastructure/use_case_scan.rs:301); comp
 DESIGN_REVIEW_OUTPUT  # NO SURFACE (design/reviews.rs:2487); per-test-case streaming lines; the design-review panel renders the persisted run, not the stream
 EXECUTION_REVIEW_REQUEST  # NO SURFACE (cloud/runner.rs:137); cloud-poll review requests; the manual-review list reads the DB rows the same poll writes
 EXECUTIONS_SILENT_DETECTED  # NO SURFACE (engine/background/executions.rs:90); heartbeat-sweep result; Monitor infers staleness from the execution rows themselves. Strong wiring candidate once Monitor has a place for a sweep banner.
-PIPELINE_APPROVAL_NEEDED  # NO SURFACE (engine/pipeline_executor.rs:930); the pipeline UI polls the process registry for armed approvals instead
-PIPELINE_CYCLE_WARNING  # NO SURFACE (commands/teams/teams.rs:277); the refusal is also returned as an error from the same command, which IS surfaced
 SUBSCRIPTION_CRASHED  # NO SURFACE (engine/subscription/runner.rs:171); a panicking subscription tick has no health surface yet. Strong wiring candidate.
 
 EXECUTION_FILE_CHANGE  # NO SURFACE since 1ab7e17d9 (2026-09-03): its only listener, hooks/execution/useFileChanges.ts, had zero consumers and was deleted; the runner emit (engine/runner/mod.rs:2507) is kept as the file-change signal for a future run-detail surface. Wiring candidate.

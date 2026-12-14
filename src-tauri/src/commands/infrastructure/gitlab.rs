@@ -372,8 +372,10 @@ pub async fn gitlab_deploy_persona(
 
 /// Revoke provisioned credentials from a GitLab project.
 ///
-/// Accepts a list of CI/CD variable keys to delete. This is called during
-/// undeploy to clean up secrets that were previously provisioned.
+/// Accepts a list of CI/CD variable keys to delete. `gitlab_undeploy_agent`
+/// does NOT call this: it removes only the variables it can prove it
+/// provisioned for the undeployed agent (`revoke_provisioned_variables`).
+/// This command deletes whatever keys the caller names.
 #[tauri::command]
 #[requires(cloud)]
 pub async fn gitlab_revoke_credentials(
@@ -541,7 +543,15 @@ pub async fn gitlab_deployment_status(
     }
 }
 
-/// Remove a deployed Duo Agent from a project.
+/// Remove a deployed Duo Agent from a project, and the CI/CD variables this
+/// app provisioned for it.
+///
+/// The agent is deleted first. Then every variable a deploy of this agent's
+/// persona provisioned is removed, unless it cannot be proven to be this
+/// app's for this agent, or another live deployment in the same project still
+/// needs it (see [`revoke_provisioned_variables`]). If anything provisioned
+/// is left behind, the call fails with a message naming the keys, so the
+/// undeploy never reports plain success over secrets still in the project.
 #[tauri::command]
 #[requires(cloud)]
 pub async fn gitlab_undeploy_agent(
@@ -556,7 +566,284 @@ pub async fn gitlab_undeploy_agent(
         agent_id = %agent_id,
         "Undeployed Duo Agent"
     );
-    Ok(())
+    let report = revoke_provisioned_variables(&state, &client, project_id, &agent_id).await;
+    match report.left_behind_message() {
+        None => Ok(()),
+        Some(msg) => Err(AppError::GitLab(msg)),
+    }
+}
+
+/// What GitLab holds for one candidate key, as far as the undeploy could tell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RemoteVariable {
+    /// The project has no variable with this key.
+    Absent,
+    /// The project's variable, with its value.
+    Value(String),
+    /// Present, but GitLab does not return its value (hidden).
+    Hidden,
+    /// The lookup failed; nothing is known.
+    LookupFailed,
+}
+
+/// The undeploy's decision for each key a deploy of this persona provisions.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct RevokePlan {
+    /// GitLab holds exactly the value this app provisions: remove it.
+    delete: Vec<String>,
+    /// Another live deployment in the project provisions the same key: keep.
+    shared: Vec<String>,
+    /// Present, but not provably this app's value (changed in GitLab after the
+    /// deploy, rotated in the vault, hidden, or unreadable): left and reported.
+    unverified: Vec<String>,
+}
+
+/// Decide, per candidate `(key, value)`, whether undeploy may delete it.
+///
+/// Provenance rule: a key is this app's to delete only when (1) a deploy of
+/// THIS agent's persona recorded provisioning (checked by the caller from
+/// `deployment_history`), (2) the key is one that deploy derives from the
+/// persona's tools (`<CONNECTOR>_<FIELD>`), and (3) GitLab's current value is
+/// byte-equal to the vault value the deploy pushes. A key a user created by
+/// hand with the same name but another value fails (3) and is never deleted.
+/// A key any other live deployment in the project derives is kept.
+fn plan_revocation(
+    candidates: &[(String, String)],
+    remote: &std::collections::HashMap<String, RemoteVariable>,
+    needed_elsewhere: &std::collections::HashSet<String>,
+) -> RevokePlan {
+    let mut plan = RevokePlan::default();
+    for (key, value) in candidates {
+        let state = remote.get(key).unwrap_or(&RemoteVariable::LookupFailed);
+        if *state == RemoteVariable::Absent {
+            continue;
+        }
+        if needed_elsewhere.contains(key) {
+            plan.shared.push(key.clone());
+            continue;
+        }
+        match state {
+            RemoteVariable::Value(v) if v == value => plan.delete.push(key.clone()),
+            _ => plan.unverified.push(key.clone()),
+        }
+    }
+    plan
+}
+
+/// What the undeploy did about the variables it provisioned.
+#[derive(Debug, Default)]
+struct RevokeReport {
+    removed: Vec<String>,
+    /// Deletes GitLab refused.
+    failed: Vec<String>,
+    /// Present but not provably this app's (see [`RevokePlan::unverified`]).
+    unverified: Vec<String>,
+    /// Provisioned at deploy time (by the recorded count) but no longer
+    /// derivable from the persona's current tools, so not identifiable.
+    unidentified: u32,
+    /// The local deployment record could not be read, so nothing was checked.
+    unchecked: bool,
+}
+
+impl RevokeReport {
+    /// `None` when nothing this app provisioned is known to remain.
+    ///
+    /// Worded to stay clear of `translateGitLabError`'s substring rules (it
+    /// rewrites any message containing e.g. "resolve" or "timeout").
+    fn left_behind_message(&self) -> Option<String> {
+        let mut keys: Vec<&str> = self
+            .failed
+            .iter()
+            .chain(self.unverified.iter())
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        keys.dedup();
+        if self.unchecked {
+            return Some(
+                "The agent was removed, but its deployment record could not be read, so CI/CD \
+                 variables provisioned for it were not checked. Review them in GitLab under \
+                 Settings > CI/CD > Variables."
+                    .to_string(),
+            );
+        }
+        if keys.is_empty() && self.unidentified == 0 {
+            return None;
+        }
+        let mut msg = String::from("The agent was removed, but ");
+        if !keys.is_empty() {
+            msg.push_str(&format!(
+                "{} CI/CD variable(s) provisioned for it are still in the project: {}.",
+                keys.len(),
+                keys.join(", ")
+            ));
+            if self.unidentified > 0 {
+                msg.push_str(" Also, ");
+            }
+        }
+        if self.unidentified > 0 {
+            msg.push_str(&format!(
+                "{} provisioned variable(s) could not be identified from the agent's current tools.",
+                self.unidentified
+            ));
+        }
+        msg.push_str(" Remove them in GitLab under Settings > CI/CD > Variables.");
+        Some(msg)
+    }
+}
+
+/// Personas with a deployment still live in the project after `removed_agent`
+/// was deleted: a remaining Duo agent recorded in history, or a persona whose
+/// newest deploy there is the AGENTS.md fallback (file-based, never undeployed
+/// by this path). `live_agents = None` (the probe failed) counts every persona
+/// in the history as live, so a failed probe can only keep more, never delete more.
+fn live_personas(
+    history: &[GitLabDeploymentRecord],
+    live_agents: Option<&[GitLabAgent]>,
+    removed_agent: &str,
+) -> std::collections::HashSet<String> {
+    let mut live = std::collections::HashSet::new();
+    let mut newest_seen = std::collections::HashSet::new();
+    // `history` is newest first.
+    for h in history.iter().filter(|h| h.target == "gitlab") {
+        if newest_seen.insert(h.persona_id.clone()) && h.method == "agents_md" {
+            live.insert(h.persona_id.clone());
+        }
+        match live_agents {
+            None => {
+                if h.agent_id.as_deref() != Some(removed_agent) {
+                    live.insert(h.persona_id.clone());
+                }
+            }
+            Some(agents) => {
+                if let Some(aid) = h.agent_id.as_deref() {
+                    if aid != removed_agent && agents.iter().any(|a| a.id == aid) {
+                        live.insert(h.persona_id.clone());
+                    }
+                }
+            }
+        }
+    }
+    live
+}
+
+/// Remove the CI/CD variables a deploy of `agent_id`'s persona provisioned
+/// into `project_id`, and nothing else. Which variables those are is proven,
+/// not assumed: see [`plan_revocation`]. An agent this app has no history row
+/// for, or whose persona never provisioned into this project, revokes nothing.
+async fn revoke_provisioned_variables(
+    state: &AppState,
+    client: &GitLabClient,
+    project_id: i64,
+    agent_id: &str,
+) -> RevokeReport {
+    use gitlab::converter::{resolve_gitlab_variables, VariablePurpose};
+    let mut report = RevokeReport::default();
+
+    let history = match deployment_history::list_by_project(&state.db, project_id, 500) {
+        Ok(h) => h,
+        Err(e) => {
+            tracing::warn!(project_id, error = %e, "undeploy: deployment history unreadable; provisioned variables not checked");
+            report.unchecked = true;
+            return report;
+        }
+    };
+    let Some(persona_id) = history
+        .iter()
+        .find(|h| h.target == "gitlab" && h.agent_id.as_deref() == Some(agent_id))
+        .map(|h| h.persona_id.clone())
+    else {
+        // No record that this app deployed this agent: nothing it provisioned.
+        return report;
+    };
+    // Newest provisioning deploy of this persona into this project.
+    let Some(recorded) = history
+        .iter()
+        .find(|h| {
+            h.target == "gitlab" && h.persona_id == persona_id && h.credentials_provisioned > 0
+        })
+        .map(|h| h.credentials_provisioned)
+    else {
+        return report;
+    };
+
+    let own_tools = match tools::get_tools_for_persona(&state.db, &persona_id) {
+        Ok(t) => t,
+        Err(e) => {
+            tracing::warn!(persona_id = %persona_id, error = %e, "undeploy: persona tools unreadable");
+            report.unidentified = recorded;
+            return report;
+        }
+    };
+    let own = resolve_gitlab_variables(&state.db, &own_tools, VariablePurpose::VerifyForRevoke);
+    let candidates: Vec<(String, String)> = own
+        .variables
+        .iter()
+        .map(|v| (v.key.clone(), v.value.clone()))
+        .collect();
+    report.unidentified = recorded.saturating_sub(candidates.len() as u32);
+
+    // Keys some other live deployment in this project still needs.
+    let live_agents = client.list_duo_agents(project_id).await.ok();
+    let live = live_personas(&history, live_agents.as_deref(), agent_id);
+    let mut needed_elsewhere = std::collections::HashSet::new();
+    for other in &live {
+        if *other == persona_id {
+            // The same persona is still deployed here another way: every key
+            // it provisions is still in use.
+            needed_elsewhere.extend(candidates.iter().map(|(k, _)| k.clone()));
+            continue;
+        }
+        let provisioned_here = history.iter().any(|h| {
+            h.target == "gitlab" && h.persona_id == *other && h.credentials_provisioned > 0
+        });
+        if !provisioned_here {
+            continue;
+        }
+        match tools::get_tools_for_persona(&state.db, other) {
+            Ok(t) => needed_elsewhere.extend(
+                resolve_gitlab_variables(&state.db, &t, VariablePurpose::VerifyForRevoke)
+                    .variables
+                    .into_iter()
+                    .map(|v| v.key),
+            ),
+            // Unknown needs: keep every candidate rather than guess.
+            Err(_) => needed_elsewhere.extend(candidates.iter().map(|(k, _)| k.clone())),
+        }
+    }
+
+    let mut remote = std::collections::HashMap::new();
+    for (key, _) in &candidates {
+        let found = match client.get_variable_value(project_id, key).await {
+            Ok(None) => RemoteVariable::Absent,
+            Ok(Some(Some(v))) => RemoteVariable::Value(v),
+            Ok(Some(None)) => RemoteVariable::Hidden,
+            Err(e) => {
+                tracing::warn!(project_id, key = %key, error = %e, "undeploy: variable lookup failed");
+                RemoteVariable::LookupFailed
+            }
+        };
+        remote.insert(key.clone(), found);
+    }
+
+    let plan = plan_revocation(&candidates, &remote, &needed_elsewhere);
+    for key in &plan.shared {
+        tracing::info!(project_id, key = %key, "undeploy: CI/CD variable kept, another live deployment uses it");
+    }
+    for key in plan.delete {
+        match client.delete_variable(project_id, &key).await {
+            Ok(()) => {
+                tracing::info!(project_id, key = %key, "undeploy: revoked CI/CD variable");
+                report.removed.push(key);
+            }
+            Err(e) => {
+                tracing::warn!(project_id, key = %key, error = %e, "undeploy: failed to revoke CI/CD variable");
+                report.failed.push(key);
+            }
+        }
+    }
+    report.unverified = plan.unverified;
+    report
 }
 
 // ---------------------------------------------------------------------------
@@ -1362,6 +1649,175 @@ pub async fn gitlab_rollback_from_history(
 mod tests {
     use super::*;
     use crate::gitlab::converter::format_system_prompt_section;
+
+    use std::collections::{HashMap, HashSet};
+
+    fn cands(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    fn remote(pairs: &[(&str, RemoteVariable)]) -> HashMap<String, RemoteVariable> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.clone()))
+            .collect()
+    }
+
+    /// Undeploying an agent whose deploy provisioned N variables deletes N.
+    #[test]
+    fn undeploy_plans_one_delete_per_provisioned_variable() {
+        let c = cands(&[
+            ("GITHUB_TOKEN", "ghp_secret1"),
+            ("SLACK_BOT_TOKEN", "xoxb-2222"),
+        ]);
+        let r = remote(&[
+            ("GITHUB_TOKEN", RemoteVariable::Value("ghp_secret1".into())),
+            ("SLACK_BOT_TOKEN", RemoteVariable::Value("xoxb-2222".into())),
+        ]);
+        let plan = plan_revocation(&c, &r, &HashSet::new());
+        assert_eq!(plan.delete, vec!["GITHUB_TOKEN", "SLACK_BOT_TOKEN"]);
+        assert!(plan.shared.is_empty() && plan.unverified.is_empty());
+    }
+
+    /// A key another live deployment in the project provisions is kept.
+    #[test]
+    fn undeploy_keeps_a_variable_another_live_deployment_needs() {
+        let c = cands(&[
+            ("GITHUB_TOKEN", "ghp_secret1"),
+            ("SLACK_BOT_TOKEN", "xoxb-2222"),
+        ]);
+        let r = remote(&[
+            ("GITHUB_TOKEN", RemoteVariable::Value("ghp_secret1".into())),
+            ("SLACK_BOT_TOKEN", RemoteVariable::Value("xoxb-2222".into())),
+        ]);
+        let needed: HashSet<String> = ["GITHUB_TOKEN".to_string()].into();
+        let plan = plan_revocation(&c, &r, &needed);
+        assert_eq!(plan.delete, vec!["SLACK_BOT_TOKEN"]);
+        assert_eq!(plan.shared, vec!["GITHUB_TOKEN"]);
+    }
+
+    /// Never delete what is not provably ours: a same-named variable with
+    /// another value (a user's own), a hidden one, or one the lookup could
+    /// not read is left and reported; an absent one is nothing to do.
+    #[test]
+    fn undeploy_never_deletes_a_variable_it_cannot_prove_it_provisioned() {
+        let c = cands(&[
+            ("A_KEY", "vault-a"),
+            ("B_KEY", "vault-b"),
+            ("C_KEY", "vault-c"),
+            ("D_KEY", "vault-d"),
+        ]);
+        let r = remote(&[
+            ("A_KEY", RemoteVariable::Value("users-own-value".into())),
+            ("B_KEY", RemoteVariable::Hidden),
+            ("C_KEY", RemoteVariable::LookupFailed),
+            ("D_KEY", RemoteVariable::Absent),
+        ]);
+        let plan = plan_revocation(&c, &r, &HashSet::new());
+        assert!(plan.delete.is_empty(), "{plan:?}");
+        assert_eq!(plan.unverified, vec!["A_KEY", "B_KEY", "C_KEY"]);
+    }
+
+    #[test]
+    fn a_failed_revoke_is_reported_with_its_key_names() {
+        let report = RevokeReport {
+            removed: vec!["OK_KEY".into()],
+            failed: vec!["GITHUB_TOKEN".into()],
+            unverified: vec!["SLACK_BOT_TOKEN".into()],
+            unidentified: 1,
+            unchecked: false,
+        };
+        let msg = report.left_behind_message().expect("not plain success");
+        assert!(
+            msg.contains("GITHUB_TOKEN") && msg.contains("SLACK_BOT_TOKEN"),
+            "{msg}"
+        );
+        assert!(!msg.contains("OK_KEY"), "{msg}");
+        assert!(
+            msg.contains("1 provisioned variable(s) could not be identified"),
+            "{msg}"
+        );
+        // `translateGitLabError` rewrites messages containing these substrings.
+        let lower = msg.to_lowercase();
+        for banned in [
+            "resolve",
+            "timeout",
+            "timed out",
+            "not connected",
+            "dns",
+            "keyring",
+            "forbidden",
+            "unauthorized",
+        ] {
+            assert!(!lower.contains(banned), "{banned} in {msg}");
+        }
+    }
+
+    #[test]
+    fn a_clean_revoke_is_plain_success() {
+        let report = RevokeReport {
+            removed: vec!["OK_KEY".into()],
+            ..Default::default()
+        };
+        assert!(report.left_behind_message().is_none());
+    }
+
+    fn rec(persona: &str, method: &str, agent: Option<&str>) -> GitLabDeploymentRecord {
+        GitLabDeploymentRecord {
+            id: format!("{persona}-{method}"),
+            persona_id: persona.into(),
+            persona_name: persona.into(),
+            project_id: 7,
+            method: method.into(),
+            credentials_provisioned: 1,
+            deploy_result: "success".into(),
+            agent_id: agent.map(String::from),
+            web_url: None,
+            snapshot_prompt: None,
+            rolled_back_from: None,
+            target: "gitlab".into(),
+            created_at: "2026-12-08T00:00:00Z".into(),
+        }
+    }
+
+    fn agent(id: &str) -> GitLabAgent {
+        GitLabAgent {
+            id: id.into(),
+            name: id.into(),
+            description: None,
+            created_at: None,
+            web_url: None,
+        }
+    }
+
+    #[test]
+    fn live_personas_counts_remaining_agents_and_file_based_deploys_only() {
+        let history = vec![
+            rec("p-undeployed", "api", Some("agent-1")),
+            rec("p-live", "api", Some("agent-2")),
+            rec("p-gone", "api", Some("agent-3")),
+            rec("p-file", "agents_md", None),
+        ];
+        let agents = vec![agent("agent-2")];
+        let live = live_personas(&history, Some(&agents), "agent-1");
+        let expected: HashSet<String> = ["p-live".to_string(), "p-file".to_string()].into();
+        assert_eq!(live, expected);
+    }
+
+    /// A failed live probe can only keep more, never delete more.
+    #[test]
+    fn live_personas_without_a_probe_keeps_every_other_persona() {
+        let history = vec![
+            rec("p-undeployed", "api", Some("agent-1")),
+            rec("p-gone", "api", Some("agent-3")),
+        ];
+        let live = live_personas(&history, None, "agent-1");
+        let expected: HashSet<String> = ["p-gone".to_string()].into();
+        assert_eq!(live, expected);
+    }
 
     fn wrap_section(section: &str) -> String {
         // Embed the System Prompt section in a realistic AGENTS.md skeleton so

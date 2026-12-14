@@ -19,6 +19,11 @@ pub struct CredentialRotationPolicy {
     pub next_rotation_at: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+    /// Whether an anomaly classification (`PreemptiveRotation` /
+    /// `RotateThenAlert`) may rotate this credential unattended. OFF by
+    /// default: without this opt-in an anomaly only notifies.
+    #[serde(default)]
+    pub auto_rotate_on_anomaly: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -35,6 +40,11 @@ pub struct CreateRotationPolicyInput {
 pub struct UpdateRotationPolicyInput {
     pub enabled: Option<bool>,
     pub rotation_interval_days: Option<i32>,
+    /// Opt this policy in to (or out of) anomaly-driven automatic rotation.
+    /// Absent leaves it unchanged.
+    #[serde(default)]
+    #[ts(optional)]
+    pub auto_rotate_on_anomaly: Option<bool>,
 }
 
 // ============================================================================

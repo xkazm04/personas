@@ -17,6 +17,8 @@ export interface UiState {
   dossier: boolean;
   rules: boolean;
   keys: boolean;
+  /** The go-gate's confirm is open: G opened it, Enter arms, Escape cancels. */
+  confirmArm: boolean;
   zoom: Zoom;
 }
 
@@ -29,7 +31,12 @@ export type Intent =
   | { type: 'arm' }
   | { type: 'amend' };
 
-export const INITIAL_UI: UiState = { sel: 0, typing: null, decide: false, dossier: false, rules: false, keys: false, zoom: 'today' };
+export const INITIAL_UI: UiState = { sel: 0, typing: null, decide: false, dossier: false, rules: false, keys: false, confirmArm: false, zoom: 'today' };
+
+/** A plan with nothing decided has nothing to arm (the confirm says so). */
+export function canArm(view: StandupView): boolean {
+  return view.life === 'decide' && view.plannedDirections > 0;
+}
 
 /** A row still waiting for the operator's call. */
 export function isOpen(row: RowView): boolean {
@@ -57,6 +64,14 @@ export function reduceKey(ui: UiState, key: string, view: StandupView): Result {
   const keep = (next: Partial<UiState>, intent: Intent | null = null): Result => ({ ui: { ...ui, ...next }, intent });
   // A modal sheet owns the keyboard (BaseModal closes itself on Escape); only "?" toggles the legend.
   if (ui.rules || ui.keys) return key === '?' && ui.keys ? keep({ keys: false }) : keep({});
+  // Arming is the one irreversible press on the page, so G only opens the
+  // confirm; Enter in it arms (when something is decided), Escape cancels, and
+  // every other key is swallowed while it is up.
+  if (ui.confirmArm) {
+    if (key === 'Escape') return keep({ confirmArm: false });
+    if (key === 'Enter') return canArm(view) ? keep({ confirmArm: false }, { type: 'arm' }) : keep({ confirmArm: false });
+    return keep({});
+  }
   const row = view.rows[ui.sel];
   const k = key.length === 1 ? key.toLowerCase() : key;
   switch (k) {
@@ -71,7 +86,7 @@ export function reduceKey(ui: UiState, key: string, view: StandupView): Result {
     case 'ArrowLeft': return keep({ dossier: false });
     case 'z': return keep({ zoom: ui.zoom === 'today' ? '12d' : 'today' });
     case 'r': return view.id ? keep({ rules: true }) : keep({});
-    case 'g': return view.life === 'decide' ? keep({}, { type: 'arm' }) : keep({});
+    case 'g': return view.life === 'decide' ? keep({ confirmArm: true, decide: false, dossier: false, typing: null }) : keep({});
     case 'n': return view.life === 'armed' || view.life === 'return' ? keep({}, { type: 'amend' }) : keep({});
     case 't': return row?.itemId && row.state !== 'refused' ? keep({}, { type: 'talk', row }) : keep({});
   }

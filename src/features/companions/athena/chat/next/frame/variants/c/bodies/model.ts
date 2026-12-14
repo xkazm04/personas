@@ -152,7 +152,9 @@ export function useApprovalModel(approval: PendingApproval): CardModel {
     refreshTranscript();
   }, []);
   const a = useApprovalCard(approval, onResolved);
-  const low = actionRisk(approval.action) === 'low';
+  // An interrupted approval may already have run: never recommend the re-run.
+  const interrupted = Boolean(approval.interruptedAt);
+  const low = actionRisk(approval.action) === 'low' && !interrupted;
   const label = actionLabel(t, approval.action);
   return {
     eyebrow: S.eyebrowApproval(label),
@@ -160,13 +162,20 @@ export function useApprovalModel(approval: PendingApproval): CardModel {
     context: null,
     details: { label: tc.action_params, code: a.prettyParams },
     recommendation: { label: S.riskRead, text: low ? S.lowRisk : S.elevatedRisk, revealed: true, composing: null, failed: null, reveal: null },
-    choices: [
+    // After a failed run the row is resolved: Approve / Reject can only error.
+    choices: a.failedOutcome
+      ? [{ key: 'dismiss', label: tc.approved_failed_dismiss, tone: 'primary', recommended: false, busy: false, run: a.dismiss, testId: 'spread-approval-dismiss' }]
+      : [
       { key: 'approve', label: tc.approve, tone: 'primary', recommended: low, busy: a.busy === 'approve', run: a.approve, testId: 'spread-approve' },
       { key: 'reject', label: tc.reject, tone: 'danger', recommended: false, busy: a.busy === 'reject', run: a.reject, testId: 'spread-reject' },
     ],
     field: null,
     error: a.error,
-    warning: a.failedOutcome ? tc.approved_failed.replace('{message}', a.failedOutcome) : null,
+    warning: a.failedOutcome
+      ? tc.approved_failed.replace('{message}', a.failedOutcome)
+      : interrupted
+        ? tc.approval_interrupted
+        : null,
     deferrals: [],
     waiting: 0,
     busy: a.busy !== null,

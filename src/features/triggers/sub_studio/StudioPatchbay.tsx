@@ -72,7 +72,12 @@ export function StudioPatchbay() {
   useEffect(() => { void fetchTeams(); }, [fetchTeams]);
 
   const routing = useRoutingState({ personas, teams });
-  const c = useStudioComposer(routing.reload);
+  // Decoded committed routes; a draft equal to one is blocked as a duplicate.
+  const liveRoutes = useMemo(
+    () => routing.rows.flatMap((row) => row.connections.flatMap((conn) => (conn.route ? [conn.route] : []))),
+    [routing.rows],
+  );
+  const c = useStudioComposer(routing.reload, liveRoutes);
   const { t, tx, st } = c;
   const enter = useRevealTracker('studio-cables');
   // Self-Wiring Fabric: mined ghost cables — accepting one commits a real
@@ -194,7 +199,7 @@ export function StudioPatchbay() {
 
           {/* Draft cables (pending, unsaved) */}
           {c.draft.links.map((link) => {
-            const blocker = commitBlocker(link);
+            const blocker = commitBlocker(link, liveRoutes);
             const viaForm = linkCommitsViaForm(link);
             const busy = c.committing.has(link.id);
             const showOutputMatch = link.condition === 'output_match' && link.source.kind === 'persona';
@@ -227,7 +232,8 @@ export function StudioPatchbay() {
                 </div>
                 <TargetChip targetId={link.targetPersonaId} personas={personas} />
                 <div className="ml-auto flex items-center gap-1">
-                  <Tooltip content={blocker === 'signal_source' ? st.commit_blocked_source_type : blocker === 'output_match' ? st.commit_needs_output_match : viaForm ? st.configure_commit_route : st.commit_route}><Button
+                  {blocker === 'duplicate' && <span className="typo-caption text-status-warning">{st.commit_blocked_duplicate}</span>}
+                  <Tooltip content={blocker === 'duplicate' ? st.commit_blocked_duplicate : blocker === 'signal_source' ? st.commit_blocked_source_type : blocker === 'output_match' ? st.commit_needs_output_match : viaForm ? st.configure_commit_route : st.commit_route}><Button
   type="button"
   onClick={() => { if (!blocker) void c.commitLink(link); }}
   disabled={!!blocker || busy}
@@ -242,7 +248,8 @@ export function StudioPatchbay() {
                     aria-label={st.remove_route}
                     variant="ghost"
                     size="icon-sm"
-                    className="opacity-0 group-hover:opacity-100"
+                    // A duplicate's only way forward is remove, so it stays in view.
+                    className={blocker === 'duplicate' ? undefined : 'opacity-0 group-hover:opacity-100'}
                     icon={<Trash2 className="w-3.5 h-3.5" />}
                   />
                 </div>

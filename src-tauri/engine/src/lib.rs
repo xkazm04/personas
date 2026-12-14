@@ -114,7 +114,6 @@ pub mod compilation_pipeline;
 pub mod compiler;
 pub mod config_merge;
 pub mod connector_explorer;
-pub mod context_fidelity;
 #[cfg(feature = "desktop")]
 pub mod context_rules;
 pub mod cost;
@@ -164,7 +163,6 @@ pub mod mandate_router;
 pub mod oauth_refresh_lock;
 #[cfg(feature = "ollama")]
 pub mod ollama;
-pub mod optimizer;
 pub mod output_assertions;
 #[cfg(feature = "p2p")]
 pub mod p2p;
@@ -179,9 +177,9 @@ pub mod process_activity;
 pub mod prompt;
 pub mod protocol;
 pub mod provider;
+pub mod provider_secrets;
 pub mod queue;
 pub mod rate_limiter;
-pub mod recipe_eligibility;
 pub mod recipe_matcher;
 pub mod recipe_parameters;
 pub mod responsibility;

@@ -91,10 +91,14 @@ export function restoreHealthcheck(cred: CredentialMetadata | null | undefined):
 
 // -- Connector readiness ----------------------------------------------
 //
-// Execution requires a linked credential (any readiness except 'unlinked').
-// A passing healthcheck ('healthy') is recommended but not strictly required --
-// connectors with 'linked_untested' or 'unhealthy' status will attempt execution
-// but may fail at runtime.
+// Mirrors the run gate's `credential_is_usable` (connector_readiness.rs, which
+// judges the credential the persona linked): execution needs a linked credential
+// whose last healthcheck VERDICT did not fail. 'unhealthy' (an explicit probe
+// failure) is refused outright until the credential passes a re-test or is
+// re-linked. 'linked_untested', 'unverifiable' and 'healthy' pass. 'unreachable'
+// carries no verdict -- the server keeps the previous one -- so it is not
+// demoted here. The gate also refuses a credential edited since its last
+// success; the status row carries no field for that, so this cannot see it.
 
 export type ConnectorReadiness =
   | 'unlinked'        // no credential linked -- blocks execution
@@ -131,9 +135,13 @@ export function isUnreachable(result: ConnectorTestResult | null | undefined): b
   return !!result && resolveProbeOutcome(result) === 'unreachable';
 }
 
-/** True if the connector has a linked credential (minimum for execution). */
+/**
+ * True if the run gate would let this connector through: a linked credential
+ * whose last healthcheck did not fail. A failed probe blocks the run.
+ */
 export function isExecutionReady(status: ConnectorStatus): boolean {
-  return deriveReadiness(status) !== 'unlinked';
+  const readiness = deriveReadiness(status);
+  return readiness !== 'unlinked' && readiness !== 'unhealthy';
 }
 
 /**

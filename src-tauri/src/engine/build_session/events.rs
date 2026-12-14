@@ -37,6 +37,10 @@ pub struct BuildOneShotTerminalPayload {
     pub phase: String,
     pub success: bool,
     pub error_message: Option<String>,
+    /// On a promoted build: one line naming the tools/capabilities the
+    /// auto-fix removed to make the tests pass. Absent when nothing was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fix_note: Option<String>,
 }
 
 /// Update the session phase in the database.
@@ -416,6 +420,7 @@ pub(super) fn send_terminal_notification(
     persona_name: Option<String>,
     phase: BuildPhase,
     error_message: Option<String>,
+    fix_note: Option<String>,
 ) {
     let success = matches!(phase, BuildPhase::Promoted);
 
@@ -427,13 +432,12 @@ pub(super) fn send_terminal_notification(
     let display_name = persona_name
         .clone()
         .unwrap_or_else(|| "Your draft".to_string());
-    let body = if success {
-        format!("'{display_name}' is ready. Click to review and run it.")
-    } else if let Some(ref err) = error_message {
-        format!("'{display_name}' didn't land: {err}")
-    } else {
-        format!("'{display_name}' didn't land. Click to inspect what went wrong.")
-    };
+    let body = terminal_notification_body(
+        &display_name,
+        success,
+        error_message.as_deref(),
+        fix_note.as_deref(),
+    );
 
     crate::notifications::send(app, &title, &body);
 
@@ -444,8 +448,30 @@ pub(super) fn send_terminal_notification(
         phase: phase.as_str().to_string(),
         success,
         error_message,
+        fix_note,
     };
     let _ = app.emit(event_name::BUILD_ONESHOT_TERMINAL, &payload);
+}
+
+/// The OS notification body for a terminal one-shot build. A promoted build
+/// whose auto-fix removed capabilities says which (`fix_note`); without one
+/// the text is unchanged.
+fn terminal_notification_body(
+    display_name: &str,
+    success: bool,
+    error_message: Option<&str>,
+    fix_note: Option<&str>,
+) -> String {
+    if success {
+        match fix_note {
+            Some(note) => format!("'{display_name}' is ready. {note}"),
+            None => format!("'{display_name}' is ready. Click to review and run it."),
+        }
+    } else if let Some(err) = error_message {
+        format!("'{display_name}' didn't land: {err}")
+    } else {
+        format!("'{display_name}' didn't land. Click to inspect what went wrong.")
+    }
 }
 
 /// Remove the session handle from the in-memory map and unregister from
@@ -588,5 +614,29 @@ mod spend_tests {
         )
         .expect("must book");
         assert_eq!(entry.model.as_deref(), Some("claude-haiku-4-5-20251001"));
+    }
+}
+
+#[cfg(test)]
+mod terminal_body_tests {
+    use super::terminal_notification_body;
+
+    #[test]
+    fn a_promoted_body_names_what_auto_fix_removed() {
+        let body = terminal_notification_body(
+            "Mailer",
+            true,
+            None,
+            Some("Auto-fix removed tools slack_post to pass the tests. Review it before running."),
+        );
+        assert!(body.contains("slack_post"), "{body}");
+    }
+
+    #[test]
+    fn a_promoted_body_without_drops_is_unchanged() {
+        assert_eq!(
+            terminal_notification_body("Mailer", true, None, None),
+            "'Mailer' is ready. Click to review and run it."
+        );
     }
 }

@@ -102,6 +102,7 @@ pub(super) fn shard(
         commands::infrastructure::dev_tools::dev_tools_remove_goal_dependency,
         // Dev Tools -- Goal Signals
         commands::infrastructure::dev_tools::dev_tools_list_goal_signals,
+        commands::infrastructure::dev_tools::dev_tools_record_goal_signal,
         // Dev Tools -- Goal Items + progress resolver (goals hub)
         commands::infrastructure::dev_tools::dev_tools_list_goal_items,
         commands::infrastructure::dev_tools::dev_tools_create_goal_item,
@@ -201,6 +202,7 @@ pub(super) fn shard(
         commands::infrastructure::task_executor::dev_tools_execute_task,
         commands::infrastructure::task_executor::dev_tools_start_batch,
         commands::infrastructure::task_executor::dev_tools_cancel_task_execution,
+        commands::infrastructure::task_executor::dev_tools_link_fleet_task,
         commands::infrastructure::task_executor::dev_tools_start_auto_run,
         commands::infrastructure::task_executor::dev_tools_cancel_auto_run,
         commands::infrastructure::task_executor::dev_tools_get_auto_run_status,

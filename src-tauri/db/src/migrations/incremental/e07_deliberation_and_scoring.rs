@@ -39,10 +39,11 @@ pub(super) fn run(conn: &Connection) -> Result<(), AppError> {
             },
             apply: |conn| {
                 // Drop dependent indexes first — SQLite DROP COLUMN refuses an
-                // indexed column. IF EXISTS keeps this safe on fresh DBs.
-                let _ = ddl_step(conn, "DROP INDEX IF EXISTS idx_personas_group_id;");
-                let _ = ddl_step(conn, "DROP INDEX IF EXISTS idx_pm_group_id;");
-                let _ = ddl_step(conn, "DROP INDEX IF EXISTS idx_dev_projects_group_id;");
+                // indexed column. IF EXISTS keeps this safe on fresh DBs, so no
+                // error is expected and any that happens propagates.
+                ddl_step(conn, "DROP INDEX IF EXISTS idx_personas_group_id;")?;
+                ddl_step(conn, "DROP INDEX IF EXISTS idx_pm_group_id;")?;
+                ddl_step(conn, "DROP INDEX IF EXISTS idx_dev_projects_group_id;")?;
 
                 // No-FK columns: safe native DROP COLUMN. has_column guard makes
                 // it a no-op on fresh DBs and on re-run — so "no such column"
@@ -93,7 +94,16 @@ pub(super) fn run(conn: &Connection) -> Result<(), AppError> {
                         return Ok(());
                     }
                 }
-                let _ = ddl_step(conn, "DROP TABLE IF EXISTS persona_groups;");
+                // IF EXISTS: no error is expected. A dead table left behind is
+                // not worth bricking a launch over (the step's postcondition
+                // guard re-runs it next boot), so report, don't swallow.
+                if let Err(e) = ddl_step(conn, "DROP TABLE IF EXISTS persona_groups;") {
+                    tracing::error!(
+                        error = %e,
+                        "retire_persona_groups: DROP TABLE persona_groups failed — will retry \
+                         on the next launch",
+                    );
+                }
                 Ok(())
             },
         },

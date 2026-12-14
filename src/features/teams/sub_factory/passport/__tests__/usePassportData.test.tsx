@@ -105,6 +105,49 @@ describe('usePassportData — stale-build guard', () => {
     expect(recordSnapshotMock).toHaveBeenCalledTimes(1);
   });
 
+  it('marks a project whose evidence probe REJECTS as unreadable and keeps it out of history', async () => {
+    const project = (id: string) => ({ id, name: id, kind: 'code', root_path: `/repos/${id}`, standards_config: null, data_links: null });
+    const meta = (id: string) => ({
+      project_id: id, name: id, root_path: `/repos/${id}`, github_url: null, summary: null,
+      tech_layers: ['typescript'], keywords: [], api_surface: [], db_tables: [], context_count: 10, active_goal_count: 0,
+    });
+    // The hook reads only the fields above; the generated binding types carry
+    // many more that the derive never touches, so the fixture is asserted.
+    const map = { projects: [meta('alpha'), meta('beta')], relations: [], generated_at: 'probe-gen' } as unknown as ReturnType<typeof metaMap>;
+    const evidence = {
+      scanned: true, has_tests: true, test_file_count: 30, ci_workflows: ['ci.yml'], package_scripts: [], frameworks: [],
+      docs_file_count: 4, has_readme: true,
+    };
+    listProjectsMock.mockReturnValue(Promise.resolve([project('alpha'), project('beta')]) as never);
+    getCrossProjectMetadataMock.mockReturnValue(Promise.resolve(map) as never);
+    generateCrossProjectMetadataMock.mockReturnValue(Promise.resolve(map) as never);
+    vi.mocked(devTools.probeRepoEvidence).mockImplementation(((root: string) =>
+      root.endsWith('beta') ? Promise.reject(new Error('probe timed out')) : Promise.resolve(evidence)) as never);
+
+    const { result } = renderHook(() => usePassportData());
+    act(() => {
+      result.current.rescan();
+    });
+    await waitFor(() => expect(result.current.generatedAt).toBe('probe-gen'));
+    await waitFor(() => expect(result.current.measured).toBe(true));
+    await waitFor(() => expect(result.current.rescanning).toBe(false));
+
+    const bySlug = new Map(result.current.passports.map((p) => [p.identity.slug, p]));
+    expect(bySlug.get('beta')?.repoUnreadable).toBe(true);
+    expect(bySlug.get('alpha')?.repoUnreadable).toBeUndefined();
+    expect(bySlug.get('alpha')?.productionReadiness.tests.level).toBe('substantial');
+
+    // Every recorded snapshot holds the probed project and never the failed one.
+    expect(recordSnapshotMock).toHaveBeenCalled();
+    for (const [passports] of recordSnapshotMock.mock.calls) {
+      const slugs = passports.map((p) => p.identity.slug);
+      expect(slugs).toContain('alpha');
+      expect(slugs).not.toContain('beta');
+    }
+    vi.mocked(devTools.probeRepoEvidence).mockReset();
+    vi.mocked(devTools.probeRepoEvidence).mockResolvedValue(null);
+  });
+
   it('renders an IPC AppError rejection as its message, not [object Object]', async () => {
     // invokeWithTimeout rejects with a serialized AppError OBJECT, never an Error.
     listProjectsMock.mockReturnValue(Promise.resolve([]) as never);

@@ -31,15 +31,24 @@ export default function FleetSettingsPage() {
   const { t } = useTranslation();
   const [status, setStatus] = useState<FleetHookStatus | null>(null);
   const [busy, setBusy] = useState(false);
+  // Why the last check failed (an unreadable or malformed settings file). It
+  // used to go only to telemetry, so the banner sat on "loading" for good.
+  // The rejection VALUE, boxed so a falsy rejection still counts; the banner
+  // resolves it to copy at render.
+  const [checkError, setCheckError] = useState<{ raw: unknown } | null>(null);
   const applyStatus = useSystemStore((s) => s.fleetApplyHookStatus);
 
   const refresh = useCallback(() => {
     checkHooks()
       .then((s) => {
         setStatus(s);
+        setCheckError(null);
         applyStatus(s);
       })
-      .catch(silentCatch('FleetSettingsPage:check'));
+      .catch((e: unknown) => {
+        silentCatch('FleetSettingsPage:check')(e);
+        setCheckError({ raw: e });
+      });
   }, [applyStatus]);
 
   useEffect(() => {
@@ -52,6 +61,7 @@ export default function FleetSettingsPage() {
     try {
       const next = await installHooks();
       setStatus(next);
+      setCheckError(null);
       applyStatus(next);
     } catch (e) {
       toastCatch('FleetSettingsPage:install', t.plugins.fleet.hooks_install_failed)(e);
@@ -66,6 +76,7 @@ export default function FleetSettingsPage() {
     try {
       const next = await uninstallHooks();
       setStatus(next);
+      setCheckError(null);
       applyStatus(next);
     } catch (e) {
       toastCatch('FleetSettingsPage:uninstall', t.plugins.fleet.hooks_uninstall_failed)(e);
@@ -75,6 +86,9 @@ export default function FleetSettingsPage() {
   }, [busy, applyStatus, t]);
 
   const installed = status?.installed ?? false;
+  // A failed check cannot say the hooks are absent, so Uninstall stays
+  // available rather than being disabled on a verdict nobody reached.
+  const canUninstall = installed || checkError !== null;
 
   return (
     <ContentBox>
@@ -85,7 +99,7 @@ export default function FleetSettingsPage() {
       />
       <ContentBody>
         <div data-type-density="compact" className="max-w-5xl mx-auto space-y-4" data-testid="fleet-settings-page">
-          <FleetHookBanner status={status} />
+          <FleetHookBanner status={status} checkError={checkError} />
 
           {/* Actions */}
           <div className="flex items-center gap-2" data-testid="fleet-settings-actions">
@@ -104,7 +118,7 @@ export default function FleetSettingsPage() {
               variant="danger"
               size="sm"
               icon={<Trash2 className="w-3.5 h-3.5" />}
-              disabled={busy || !installed}
+              disabled={busy || !canUninstall}
               onClick={handleUninstall}
             >
               Uninstall

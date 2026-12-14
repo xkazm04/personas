@@ -26,7 +26,9 @@ use crate::companion::brain::episodic;
 use crate::companion::brain::goals;
 use crate::companion::brain::health;
 use crate::companion::brain::identity;
+use crate::companion::brain::identity_seed;
 use crate::companion::brain::procedural::{self, ProceduralScope};
+use crate::companion::brain::quarantine;
 use crate::companion::brain::reflection;
 use crate::companion::brain::rituals;
 use crate::companion::brain::semantic::{self, FactScope};
@@ -429,6 +431,52 @@ pub async fn companion_reconcile_episodes(
         .map_err(|e| AppError::Internal(format!("reconcile task join: {e}")))?
 }
 
+/// Move test-fixture residue out of the brain folder (never deletes).
+///
+/// `dry_run = true` only reports what would move: paths, the index rows that
+/// point at them, the reason each matched, counts per reason. `false` moves the
+/// files into `<brain>/_quarantine-<date>/` with a manifest and removes their
+/// index and search rows in one transaction. The matchers are exact fixture
+/// strings from this repo's own tests; see `brain::quarantine`.
+#[tauri::command]
+pub async fn companion_quarantine_brain_residue(
+    state: State<'_, Arc<AppState>>,
+    dry_run: bool,
+) -> Result<quarantine::QuarantineReport, AppError> {
+    ipc_auth::require_auth_sync(&state)?;
+    let pool = state.user_db.clone();
+    let handle =
+        tauri::async_runtime::spawn_blocking(move || quarantine::quarantine(&pool, dry_run));
+    handle
+        .await
+        .map_err(|e| AppError::Internal(format!("quarantine task join: {e}")))?
+}
+
+/// Draft an identity update from the facts Athena has stored about the operator
+/// and file it as ONE pending `update_identity` approval. On demand only; it
+/// writes nothing to identity.md (the approval executor does, on approval) and
+/// files nothing when a pending update already exists or nothing is supported.
+#[tauri::command]
+pub async fn companion_seed_identity(
+    state: State<'_, Arc<AppState>>,
+    app: tauri::AppHandle,
+) -> Result<identity_seed::IdentitySeedReport, AppError> {
+    use tauri::Emitter;
+    ipc_auth::require_auth_sync(&state)?;
+    let pool = state.user_db.clone();
+    let llm = crate::companion::brain::sleep_cycle::MeteredLegs { pool: &pool };
+    let (report, created) = identity_seed::seed_identity(&pool, &llm).await?;
+    if let Some(created) = created {
+        if let Err(e) = app.emit(
+            crate::engine::event_registry::event_name::COMPANION_APPROVALS,
+            vec![created],
+        ) {
+            tracing::warn!(error = %e, "identity seed: approvals event emit failed");
+        }
+    }
+    Ok(report)
+}
+
 #[tauri::command]
 pub fn companion_delete_brain_item(
     state: State<'_, Arc<AppState>>,
@@ -657,11 +705,10 @@ fn delete_episode(state: &State<'_, Arc<AppState>>, id: &str) -> Result<(), AppE
         }
     }
 
-    let _ = conn.execute(
-        "DELETE FROM companion_embedding WHERE node_id = ?1",
-        params![id],
-    );
-    conn.execute("DELETE FROM companion_node WHERE id = ?1", params![id])?;
+    // Vector, keyword and node rows go together or not at all. The keyword row
+    // used to be skipped, leaving the deleted episode's full text searchable
+    // in the index.
+    episodic::purge_nodes(&conn, &[id.to_string()])?;
     Ok(())
 }
 

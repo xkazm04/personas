@@ -289,6 +289,18 @@ async fn run_phases(
                 "failed",
                 &e.to_string(),
             );
+            // Compress already committed, so the cycle is `failed` but its
+            // window is consumed (see `admission::boundary_past_committed_compress`).
+            // Say what that costs: these writes were never judged for
+            // supersedes, and nothing carries them forward as reconcile seeds.
+            notes.caveats.push(format!(
+                "Reconcile FAILED after compress committed: {} fact(s) and {} rule(s) written this \
+                 cycle were not judged for supersedes or contradictions. The next cycle starts \
+                 after this window rather than re-compressing it; those memories stay as written \
+                 and are only compared if the rotating reconcile sweep reaches them.",
+                notes.written_fact_ids.len(),
+                notes.written_procedural_ids.len()
+            ));
             return Err(e);
         }
     }

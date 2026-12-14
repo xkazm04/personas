@@ -4,6 +4,7 @@ import { useAgentStore } from '@/stores/agentStore';
 import { useToastStore } from '@/stores/toastStore';
 import { toastCatch, silentCatch, silentCatchNull } from '@/lib/silentCatch';
 import { syncCapabilityParameters } from '@/api/agents/personaParameters';
+import { mintRecipeCharter, retireRecipeCharters } from '@/api/agents/responsibilities';
 import { useTranslation } from '@/i18n/useTranslation';
 import type { DesignUseCase, NotificationChannel } from '@/lib/types/frontendTypes';
 import type { Recipe, BindingValue } from '../types';
@@ -23,7 +24,8 @@ interface AdoptionResult {
  *
  * `adopt` substitutes bindings into `recipe.template`, materialises a
  * `DesignUseCase`, appends it to the persona's `design_context.useCases`,
- * and refreshes the persona detail so SigilGrid (or Grid/Glyph) reflects
+ * mints its charter (the prompt's capability surface since the manifest
+ * rebase; `remove` retires it), and refreshes the persona detail so SigilGrid (or Grid/Glyph) reflects
  * the new capability immediately. It is IDEMPOTENT per recipe: the dedupe
  * check runs inside the queued mutator (against the freshest use-case
  * list), so a double-click or a stale UI can never append the same recipe
@@ -59,15 +61,29 @@ export function useAdoption() {
         // list (after any prior queued writes), so this is the race-safe
         // spot — not a pre-flight check against possibly-stale UI state.
         let alreadyAdopted = false;
+        let adoptedUseCaseId = newUseCase.id;
         const outcome = await mutateUseCases(personaId, (existing) => {
-          if (existing.some((uc) => uc.source_recipe_id === recipe.id)) {
+          const prior = existing.find((uc) => uc.source_recipe_id === recipe.id);
+          if (prior) {
             alreadyAdopted = true;
+            adoptedUseCaseId = prior.id;
             return existing;
           }
           return [...existing, newUseCase];
         });
         if (!outcome.applied) throw new Error(outcome.reason);
+        // Mint the charter: since the manifest rebase the charter roster is
+        // the prompt's capability surface, so a use case alone never reaches
+        // the agent. Idempotent server-side, so a re-adopt also heals an
+        // earlier adopt whose mint failed. Best-effort like the param sync
+        // below, but never invisible: a failure is reported in the toast.
+        let charterFailed = false;
+        await mintRecipeCharter(personaId, adoptedUseCaseId).catch((err) => {
+          charterFailed = true;
+          silentCatch('useAdoption:adopt:mintCharter')(err);
+        });
         if (alreadyAdopted) {
+          if (!charterFailed) await fetchDetail(personaId);
           useToastStore.getState().addToast(
             tx(t.recipes_catalog.already_adopted_toast, { title: recipe.name }),
             'warning',
@@ -100,7 +116,12 @@ export function useAdoption() {
             );
 
         const { addToast } = useToastStore.getState();
-        if (paramSyncFailed) {
+        if (charterFailed) {
+          addToast(
+            tx(t.recipes_catalog.adopted_charter_failed_toast, { title: newUseCase.title }),
+            'warning',
+          );
+        } else if (paramSyncFailed) {
           addToast(
             tx(t.recipes_catalog.adopted_params_failed_toast, { title: newUseCase.title }),
             'warning',
@@ -144,6 +165,13 @@ export function useAdoption() {
         });
         if (!outcome.applied) throw new Error(outcome.reason);
         if (!removedAny) return false; // nothing to detach — stale UI, no-op
+        // Retire the charter(s) the adopt minted, or the agent keeps holding
+        // a capability the catalog shows as removed.
+        let charterFailed = false;
+        await retireRecipeCharters(personaId, recipe.id).catch((err) => {
+          charterFailed = true;
+          silentCatch('useAdoption:remove:retireCharter')(err);
+        });
         // Re-sync so the removed capability's parameter lines drop out of the
         // injected section (its params stay, inert, per the documented contract).
         // A failure here leaves the detached capability's lines in the prompt,
@@ -154,11 +182,14 @@ export function useAdoption() {
           silentCatch('useAdoption:remove:syncParams')(err);
         });
         await fetchDetail(personaId);
-        useToastStore.getState().addToast(
-          paramSyncFailed
+        const message = charterFailed
+          ? tx(t.recipes_catalog.removed_charter_failed_toast, { title: recipe.name })
+          : paramSyncFailed
             ? tx(t.recipes_catalog.removed_params_failed_toast, { title: recipe.name })
-            : tx(t.recipes_catalog.removed_toast, { title: recipe.name }),
-          paramSyncFailed ? 'warning' : 'success',
+            : tx(t.recipes_catalog.removed_toast, { title: recipe.name });
+        useToastStore.getState().addToast(
+          message,
+          charterFailed || paramSyncFailed ? 'warning' : 'success',
         );
         return true;
       } catch (err) {
@@ -183,16 +214,13 @@ export function recipeToUseCase(
   const bindings = recipe.bindings;
   const tpl = recipe.template;
 
-  // Substitute all placeholder strings in template fields. We compute
-  // `promptTemplate` for forward-compat (DesignUseCase doesn't carry a
-  // prompt field today; when it does, store the substituted prompt
-  // there rather than re-deriving from capability_summary at runtime).
+  // Substitute all placeholder strings in the template fields the use case
+  // carries. `promptTemplate` is not one of them: DesignUseCase has no prompt
+  // field, and the charter minted from this use case derives its procedure
+  // from capability_summary + description.
   const title = substituteDeep(tpl.title, values, bindings);
   const description = substituteDeep(tpl.description, values, bindings);
   const capabilitySummary = substituteDeep(tpl.capabilitySummary, values, bindings);
-  // Pre-compute even though unused — doc-as-code that the substitution
-  // contract works for the prompt body.
-  void substituteDeep(tpl.promptTemplate, values, bindings);
 
   // Build NotificationChannel[] from the recipe's declared types. Concrete
   // routing (channel id, credential id) is a Phase 3g concern — for now we
@@ -231,11 +259,6 @@ export function recipeToUseCase(
     notification_channels: channels.length > 0 ? channels : undefined,
     tool_hints: tpl.toolHints,
     generation_settings: tpl.generationSettings,
-    // Stash the substituted prompt body in description for now — we don't
-    // yet have a `prompt_template` field on DesignUseCase. The runtime
-    // composes prompts from capability_summary + persona system prompt;
-    // the recipe's promptTemplate is appended for visibility until we
-    // wire a dedicated field.
     sample_input: undefined,
     input_schema: undefined,
     // Provenance: lets the catalog show which recipes this persona already

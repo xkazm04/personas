@@ -9,6 +9,7 @@ import { useAgentStore } from '@/stores/agentStore';
 import { useSystemStore } from '@/stores/systemStore';
 import { ALL_SIDEBAR_SECTIONS } from '@/lib/navigation/registry';
 import { silentCatch } from '@/lib/silentCatch';
+import { openFeedbackReport } from '@/features/overview/sub_reports/libs/feedbackReply';
 import type { DevToolsTab, PluginTab, SidebarSection, TeamsTab } from '@/lib/types/types';
 import type { ActiveProcess } from '@/stores/slices/processActivitySlice';
 
@@ -54,11 +55,21 @@ export function openDevToolsTab(tab: DevToolsTab): void {
  *  destination — callers should gate their affordance on `navigateTo` too. */
 export function navigateToProcess(proc: ActiveProcess, dismiss: () => void) {
   if (!proc.navigateTo) return;
-  const { section, tab, personaId, chatSessionId } = proc.navigateTo;
+  const { section, tab, personaId } = proc.navigateTo;
   if (!isSidebarSection(section)) {
     silentCatch('fleet/monitor/navigateToProcess:unknown-section')(
       new Error(`unrecognised sidebar section "${section}" — navigation skipped`),
     );
+    return;
+  }
+  // A feedback chat's answer lives on the report that asked. The process is
+  // keyed by the feedback id; its slot names the report. A process persisted
+  // by an older build points at the removed persona chat tab, and one whose
+  // slot did not survive a reload has no report id: both land on Reports.
+  if (proc.domain === 'feedback-chat') {
+    const slot = proc.runId ? useAgentStore.getState().backgroundChats?.[proc.runId] : undefined;
+    openFeedbackReport(slot?.sourceMessageId);
+    dismiss();
     return;
   }
   const system = useSystemStore.getState();
@@ -81,9 +92,6 @@ export function navigateToProcess(proc: ActiveProcess, dismiss: () => void) {
   }
   if (personaId) {
     useAgentStore.getState().selectPersona(personaId);
-    if (chatSessionId && tab === 'chat') {
-      void useAgentStore.getState().restoreChatSession(personaId, chatSessionId);
-    }
   }
   dismiss();
 }

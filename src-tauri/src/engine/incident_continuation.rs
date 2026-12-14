@@ -31,6 +31,7 @@ use std::sync::Arc;
 
 use tauri::AppHandle;
 
+use crate::db::models::{AuditIncident, ContinuationOutcome, Persona, PersonaToolDefinition};
 use crate::db::repos::core::personas as persona_repo;
 use crate::db::repos::execution::audit_incidents as incident_repo;
 use crate::db::repos::execution::executions as exec_repo;
@@ -159,6 +160,7 @@ pub async fn continue_resolved_incidents(
                     assignment_id = %assignment_id,
                     "incident_continuation: assignment has no failed steps (already resumed/done); skipping"
                 );
+                record_outcome(&pool, &incident.id, ContinuationOutcome::Moot, None);
                 continue;
             }
             match crate::engine::team_assignment_orchestrator::auto_resume_retryable_steps(
@@ -177,6 +179,7 @@ pub async fn continue_resolved_incidents(
                         steps = failed_steps.len(),
                         "incident_continuation: parked assignment resumed after incident resolution"
                     );
+                    record_outcome(&pool, &incident.id, ContinuationOutcome::Resumed, None);
                 }
                 Err(e) => {
                     tracing::warn!(
@@ -185,93 +188,23 @@ pub async fn continue_resolved_incidents(
                         error = %e,
                         "incident_continuation: assignment resume failed"
                     );
+                    record_outcome(&pool, &incident.id, ContinuationOutcome::Failed, None);
                 }
             }
             continue;
         }
 
         // For a persona_blocker incident, source_id IS the blocked execution id.
-        let blocked_id = incident.source_id.clone();
-        let blocked = match exec_repo::get_by_id(&pool, &blocked_id) {
-            Ok(e) => e,
-            Err(_) => {
-                tracing::warn!(
-                    incident_id = %incident.id,
-                    blocked_execution_id = %blocked_id,
-                    "incident_continuation: blocked execution no longer exists; skipping"
-                );
-                continue;
-            }
-        };
-
-        let persona = match persona_repo::get_by_id(&pool, &blocked.persona_id) {
+        let PreparedContinuation {
+            blocked_id,
+            persona,
+            tools,
+            input_data,
+            retry_id,
+        } = match prepare_blocker_continuation(&pool, &incident) {
             Ok(p) => p,
-            Err(_) => {
-                tracing::warn!(
-                    incident_id = %incident.id,
-                    persona_id = %blocked.persona_id,
-                    "incident_continuation: originating persona no longer exists; skipping"
-                );
-                continue;
-            }
-        };
-
-        // Refuse to continue a simulation/lab/eval origin: a dry-run must never
-        // spawn a real follow-up that could take irreversible actions. The
-        // promote site already guards is_simulation; re-check it here.
-        if blocked.is_simulation {
-            tracing::warn!(
-                incident_id = %incident.id,
-                blocked_execution_id = %blocked_id,
-                "incident_continuation: blocked run was a simulation; refusing continuation"
-            );
-            continue;
-        }
-
-        let tools =
-            tool_repo::get_tools_for_persona(&pool, &blocked.persona_id).unwrap_or_default();
-
-        // Require the original task context. Previously NULL and unparseable
-        // input_data both silently collapsed to None, starting a contextless
-        // re-run that fabricates work (or runs against empty input) while logging
-        // a "successful continuation" — and could take real, irreversible actions
-        // off a hallucinated reconstruction. Abort instead, leaving the incident
-        // claimed-but-not-continued for human attention.
-        let input_data = match blocked.input_data.as_deref() {
-            Some(s) if !s.trim().is_empty() => match serde_json::from_str::<serde_json::Value>(s) {
-                Ok(v) => Some(v),
-                Err(e) => {
-                    tracing::warn!(
-                        incident_id = %incident.id,
-                        blocked_execution_id = %blocked_id,
-                        error = %e,
-                        "incident_continuation: blocked run input_data is unparseable; refusing contextless continuation"
-                    );
-                    continue;
-                }
-            },
-            _ => {
-                tracing::warn!(
-                    incident_id = %incident.id,
-                    blocked_execution_id = %blocked_id,
-                    "incident_continuation: blocked run has no input_data; refusing contextless continuation"
-                );
-                continue;
-            }
-        };
-
-        // NEW execution row (healing-retry style): the original blocked run stays
-        // terminal; this is a distinct, linked continuation. create_retry copies
-        // the original input_data; we also pass it explicitly to start_execution.
-        let retry = match exec_repo::create_retry(
-            &pool,
-            &blocked.persona_id,
-            &blocked_id,
-            blocked.retry_count + 1,
-        ) {
-            Ok(r) => r,
-            Err(e) => {
-                tracing::warn!(incident_id = %incident.id, error = %e, "incident_continuation: create_retry failed");
+            Err(outcome) => {
+                record_outcome(&pool, &incident.id, outcome, None);
                 continue;
             }
         };
@@ -282,7 +215,7 @@ pub async fn continue_resolved_incidents(
             .start_execution(
                 app.clone(),
                 pool.clone(),
-                retry.id.clone(),
+                retry_id.clone(),
                 persona,
                 tools,
                 input_data,
@@ -295,16 +228,28 @@ pub async fn continue_resolved_incidents(
                 tracing::info!(
                     incident_id = %incident.id,
                     blocked_execution_id = %blocked_id,
-                    continuation_execution_id = %retry.id,
+                    continuation_execution_id = %retry_id,
                     "incident_continuation: re-ran blocked work after incident resolved"
+                );
+                record_outcome(
+                    &pool,
+                    &incident.id,
+                    ContinuationOutcome::Resumed,
+                    Some(&retry_id),
                 );
             }
             Err(e) => {
                 tracing::warn!(
                     incident_id = %incident.id,
-                    continuation_execution_id = %retry.id,
+                    continuation_execution_id = %retry_id,
                     error = %e,
                     "incident_continuation: start_execution failed (continuation row left queued)"
+                );
+                record_outcome(
+                    &pool,
+                    &incident.id,
+                    ContinuationOutcome::Failed,
+                    Some(&retry_id),
                 );
             }
         }
@@ -317,6 +262,145 @@ pub async fn continue_resolved_incidents(
         );
     }
     started
+}
+
+/// Record what the loop did with an incident it claimed. The claim
+/// (`continued_at`) is taken before any work, so without this the "Handled
+/// autonomously" lane cannot tell a resumed incident from a refused one. A
+/// failed write is logged: the row then reads "outcome not recorded", which
+/// is honest, never "resumed".
+fn record_outcome(
+    pool: &DbPool,
+    incident_id: &str,
+    outcome: ContinuationOutcome,
+    execution_id: Option<&str>,
+) {
+    match incident_repo::record_continuation_outcome(pool, incident_id, outcome, execution_id) {
+        Ok(true) => {}
+        Ok(false) => tracing::warn!(
+            incident_id,
+            outcome = outcome.as_str(),
+            "incident_continuation: outcome not recorded (the incident is no longer claimed)"
+        ),
+        Err(e) => tracing::warn!(
+            incident_id,
+            outcome = outcome.as_str(),
+            error = %e,
+            "incident_continuation: outcome could not be recorded"
+        ),
+    }
+}
+
+/// What a persona-blocker continuation needs to start, gathered after the claim.
+struct PreparedContinuation {
+    blocked_id: String,
+    persona: Persona,
+    tools: Vec<PersonaToolDefinition>,
+    input_data: Option<serde_json::Value>,
+    /// The new execution row (healing-retry style) the continuation runs as.
+    retry_id: String,
+}
+
+/// Everything a persona-blocker continuation does before it starts the run,
+/// pool-only so each refusal is testable. `Err` is the outcome to record:
+/// `Moot` when the blocked run or its persona is gone, `Refused` for a
+/// simulation origin or a missing / unreadable task context, `Failed` when the
+/// retry row could not be created.
+fn prepare_blocker_continuation(
+    pool: &DbPool,
+    incident: &AuditIncident,
+) -> Result<PreparedContinuation, ContinuationOutcome> {
+    let blocked_id = incident.source_id.clone();
+    let blocked = match exec_repo::get_by_id(pool, &blocked_id) {
+        Ok(e) => e,
+        Err(_) => {
+            tracing::warn!(
+                incident_id = %incident.id,
+                blocked_execution_id = %blocked_id,
+                "incident_continuation: blocked execution no longer exists; skipping"
+            );
+            return Err(ContinuationOutcome::Moot);
+        }
+    };
+
+    let persona = match persona_repo::get_by_id(pool, &blocked.persona_id) {
+        Ok(p) => p,
+        Err(_) => {
+            tracing::warn!(
+                incident_id = %incident.id,
+                persona_id = %blocked.persona_id,
+                "incident_continuation: originating persona no longer exists; skipping"
+            );
+            return Err(ContinuationOutcome::Moot);
+        }
+    };
+
+    // Refuse to continue a simulation/lab/eval origin: a dry-run must never
+    // spawn a real follow-up that could take irreversible actions. The
+    // promote site already guards is_simulation; re-check it here.
+    if blocked.is_simulation {
+        tracing::warn!(
+            incident_id = %incident.id,
+            blocked_execution_id = %blocked_id,
+            "incident_continuation: blocked run was a simulation; refusing continuation"
+        );
+        return Err(ContinuationOutcome::Refused);
+    }
+
+    let tools = tool_repo::get_tools_for_persona(pool, &blocked.persona_id).unwrap_or_default();
+
+    // Require the original task context. Previously NULL and unparseable
+    // input_data both silently collapsed to None, starting a contextless
+    // re-run that fabricates work (or runs against empty input) while logging
+    // a "successful continuation" — and could take real, irreversible actions
+    // off a hallucinated reconstruction. Refuse instead: the outcome is
+    // recorded, so the lane shows the incident as needing a human.
+    let input_data = match blocked.input_data.as_deref() {
+        Some(s) if !s.trim().is_empty() => match serde_json::from_str::<serde_json::Value>(s) {
+            Ok(v) => Some(v),
+            Err(e) => {
+                tracing::warn!(
+                    incident_id = %incident.id,
+                    blocked_execution_id = %blocked_id,
+                    error = %e,
+                    "incident_continuation: blocked run input_data is unparseable; refusing contextless continuation"
+                );
+                return Err(ContinuationOutcome::Refused);
+            }
+        },
+        _ => {
+            tracing::warn!(
+                incident_id = %incident.id,
+                blocked_execution_id = %blocked_id,
+                "incident_continuation: blocked run has no input_data; refusing contextless continuation"
+            );
+            return Err(ContinuationOutcome::Refused);
+        }
+    };
+
+    // NEW execution row (healing-retry style): the original blocked run stays
+    // terminal; this is a distinct, linked continuation. create_retry copies
+    // the original input_data; we also pass it explicitly to start_execution.
+    let retry = match exec_repo::create_retry(
+        pool,
+        &blocked.persona_id,
+        &blocked_id,
+        blocked.retry_count + 1,
+    ) {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!(incident_id = %incident.id, error = %e, "incident_continuation: create_retry failed");
+            return Err(ContinuationOutcome::Failed);
+        }
+    };
+
+    Ok(PreparedContinuation {
+        blocked_id,
+        persona,
+        tools,
+        input_data,
+        retry_id: retry.id,
+    })
 }
 
 /// Build the prompt hint for a resumed run. With a resolver note it is carried
@@ -395,6 +479,93 @@ impl crate::engine::subscription::ReactiveSubscription for IncidentContinuationS
 #[cfg(test)]
 mod tests {
     use super::build_resume_hint;
+    use super::{prepare_blocker_continuation, record_outcome};
+    use crate::db::models::{ContinuationOutcome, CreateAuditIncidentInput, CreatePersonaInput};
+    use crate::db::repos::core::personas as persona_repo;
+    use crate::db::repos::execution::audit_incidents as incident_repo;
+    use crate::db::repos::execution::executions as exec_repo;
+    use crate::db::DbPool;
+    use crate::error::AppError;
+
+    /// A resolved-and-claimed persona_blocker incident over a run whose task
+    /// context is `input_data`, as the loop sees it right after its claim.
+    fn claimed_blocker(
+        pool: &DbPool,
+        input_data: Option<String>,
+    ) -> Result<crate::db::models::AuditIncident, AppError> {
+        let persona = persona_repo::create(
+            pool,
+            CreatePersonaInput {
+                name: "Blocked Agent".into(),
+                system_prompt: "You are a test agent.".into(),
+                project_id: None,
+                description: None,
+                structured_prompt: None,
+                icon: None,
+                color: None,
+                enabled: Some(true),
+                max_concurrent: None,
+                timeout_ms: None,
+                model_profile: None,
+                max_budget_usd: None,
+                max_turns: None,
+                design_context: None,
+                notification_channels: None,
+                lifecycle: None,
+            },
+        )?;
+        let blocked = exec_repo::create(pool, &persona.id, None, input_data, None, None)?;
+        let id = incident_repo::promote(
+            pool,
+            CreateAuditIncidentInput {
+                source_table: "persona_blocker".into(),
+                source_id: blocked.id,
+                persona_id: Some(persona.id),
+                persona_name: None,
+                execution_id: None,
+                severity: "high".into(),
+                kind: "blocked_dependency".into(),
+                title: "Needs the API key".into(),
+                detail: None,
+            },
+        )?
+        .ok_or_else(|| AppError::Internal("incident not promoted".into()))?;
+        assert!(incident_repo::resolve(pool, &id, Some("added the key"))?);
+        assert!(incident_repo::claim_continuation(pool, &id)?);
+        incident_repo::get_by_id(pool, &id)
+    }
+
+    /// A claimed incident whose blocked run has no task context is refused,
+    /// and the lane reads it as refused, not as handled.
+    #[test]
+    fn a_contextless_blocked_run_is_recorded_as_refused() -> Result<(), AppError> {
+        let pool = crate::db::init_test_db()?;
+        let incident = claimed_blocker(&pool, None)?;
+        let outcome = prepare_blocker_continuation(&pool, &incident).err();
+        assert_eq!(outcome, Some(ContinuationOutcome::Refused));
+        record_outcome(&pool, &incident.id, ContinuationOutcome::Refused, None);
+
+        let lane = incident_repo::list_handled_autonomously(&pool, 50)?;
+        assert_eq!(lane.len(), 1);
+        assert_eq!(lane[0].continuation_outcome.as_deref(), Some("refused"));
+        assert_eq!(lane[0].continuation_execution_id, None);
+        Ok(())
+    }
+
+    /// A blocked run with its task context is prepared: the continuation row
+    /// exists before anything starts.
+    #[test]
+    fn a_blocked_run_with_context_prepares_a_continuation_row() -> Result<(), AppError> {
+        let pool = crate::db::init_test_db()?;
+        let incident = claimed_blocker(&pool, Some(r#"{"task":"sync"}"#.into()))?;
+        let prepared = prepare_blocker_continuation(&pool, &incident)
+            .map_err(|o| AppError::Internal(format!("refused: {}", o.as_str())))?;
+        assert_eq!(prepared.blocked_id, incident.source_id);
+        assert!(prepared.input_data.is_some());
+        assert_ne!(prepared.retry_id, incident.source_id);
+        assert!(exec_repo::get_by_id(&pool, &prepared.retry_id).is_ok());
+        Ok(())
+    }
 
     #[test]
     fn hint_carries_note() {

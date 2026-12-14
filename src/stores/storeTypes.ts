@@ -26,7 +26,6 @@ import type { CloudSlice } from "./slices/system/cloudSlice";
 import type { GitLabSlice } from "./slices/system/gitlabSlice";
 import type { DatabaseSlice } from "./slices/vault/databaseSlice";
 import type { RecipeSlice } from "./slices/pipeline/recipeSlice";
-import type { AutomationSlice } from "./slices/vault/automationSlice";
 import type { OnboardingSlice } from "./slices/system/onboardingSlice";
 import type { CronAgentsSlice } from "./slices/overview/cronAgentsSlice";
 import type { MiniPlayerSlice } from "./slices/agents/miniPlayerSlice";
@@ -49,7 +48,6 @@ import type { ObsidianBrainSlice } from "./slices/system/obsidianBrainSlice";
 import type { TwinSlice } from "./slices/system/twinSlice";
 import type { AthenaSlice } from "./slices/system/athenaSlice";
 import type { RadioSlice } from "./slices/system/radioSlice";
-import type { ChatSlice } from "./slices/agents/chatSlice";
 import type { BackgroundChatSlice } from "./slices/agents/backgroundChatSlice";
 import type { MatrixBuildSlice } from "./slices/agents/matrixBuildSlice";
 import type { RotationSlice } from "./slices/vault/rotationSlice";
@@ -197,7 +195,7 @@ export const createCoreState = (): CoreState => ({
 
 // -- Domain store types --------------------------------------------------
 
-/** Agents domain: personas, tools, executions, tests, lab, mini-player, health, budget, chat */
+/** Agents domain: personas, tools, executions, tests, lab, mini-player, health, budget, feedback chat */
 export type AgentStore = CoreState &
   PersonaSlice &
   ToolSlice &
@@ -207,7 +205,6 @@ export type AgentStore = CoreState &
   MiniPlayerSlice &
   HealthCheckSlice &
   BudgetEnforcementSlice &
-  ChatSlice &
   BackgroundChatSlice &
   MatrixBuildSlice;
 
@@ -233,11 +230,10 @@ export type PipelineStore = CoreState &
   ChannelSlice &
   PersonaChannelSlice;
 
-/** Vault domain: credentials, databases, automations, rotation, catalog UI prefs */
+/** Vault domain: credentials, databases, rotation, catalog UI prefs */
 export type VaultStore = CoreState &
   CredentialSlice &
   DatabaseSlice &
-  AutomationSlice &
   RotationSlice &
   CatalogPrefsSlice;
 

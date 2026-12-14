@@ -933,10 +933,6 @@ pub(crate) fn multiselect_keystrokes(lines: &[String], text: &str) -> Option<Vec
 pub(crate) fn execute_fleet_broadcast(
     params: &serde_json::Value,
 ) -> Result<ExecuteResult, AppError> {
-    let target = params
-        .get("target")
-        .and_then(|v| v.as_str())
-        .unwrap_or("all_waiting");
     let text = params
         .get("text")
         .and_then(|v| v.as_str())
@@ -952,6 +948,45 @@ pub(crate) fn execute_fleet_broadcast(
     };
 
     let snapshot = crate::commands::fleet::registry::registry().list_dto();
+    let targets = broadcast_target_ids(params, &snapshot)?;
+    if targets.is_empty() {
+        return Ok(ExecuteResult::message(
+            "fleet_broadcast: no sessions matched the target (nothing sent).".into(),
+        ));
+    }
+
+    let mut ok = 0;
+    let mut failed = 0;
+    for sid in &targets {
+        match crate::commands::fleet::registry::registry().write_input(sid, payload.as_bytes()) {
+            Ok(()) => ok += 1,
+            Err(_) => failed += 1,
+        }
+    }
+    Ok(ExecuteResult::message(format!(
+        "Broadcast delivered to {ok}/{total} fleet session{plural}{fail_note}.",
+        total = targets.len(),
+        plural = if targets.len() == 1 { "" } else { "s" },
+        fail_note = if failed > 0 {
+            format!(" ({failed} failed)")
+        } else {
+            String::new()
+        },
+    )))
+}
+
+/// The sessions a `fleet_broadcast` writes into, resolved from its params
+/// against `snapshot`. ONE definition, shared by the executor and by the
+/// autonomous grant gate (`approval_autopilot`), so what the gate checks is
+/// exactly what the executor then writes to. Deduplicated, order preserved.
+pub(crate) fn broadcast_target_ids(
+    params: &serde_json::Value,
+    snapshot: &[crate::commands::fleet::types::FleetSession],
+) -> Result<Vec<String>, AppError> {
+    let target = params
+        .get("target")
+        .and_then(|v| v.as_str())
+        .unwrap_or("all_waiting");
     let mut targets: Vec<String> = match target {
         "all_waiting" => snapshot
             .iter()
@@ -985,30 +1020,7 @@ pub(crate) fn execute_fleet_broadcast(
         let mut seen = std::collections::HashSet::with_capacity(targets.len());
         targets.retain(|id| seen.insert(id.clone()));
     }
-    if targets.is_empty() {
-        return Ok(ExecuteResult::message(
-            "fleet_broadcast: no sessions matched the target (nothing sent).".into(),
-        ));
-    }
-
-    let mut ok = 0;
-    let mut failed = 0;
-    for sid in &targets {
-        match crate::commands::fleet::registry::registry().write_input(sid, payload.as_bytes()) {
-            Ok(()) => ok += 1,
-            Err(_) => failed += 1,
-        }
-    }
-    Ok(ExecuteResult::message(format!(
-        "Broadcast delivered to {ok}/{total} fleet session{plural}{fail_note}.",
-        total = targets.len(),
-        plural = if targets.len() == 1 { "" } else { "s" },
-        fail_note = if failed > 0 {
-            format!(" ({failed} failed)")
-        } else {
-            String::new()
-        },
-    )))
+    Ok(targets)
 }
 
 pub(crate) fn execute_fleet_kill(

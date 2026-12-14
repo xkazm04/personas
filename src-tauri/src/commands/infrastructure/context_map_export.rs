@@ -361,30 +361,97 @@ fn ensure_claude_md_section(
         Err(e) => return Err(AppError::Internal(format!("read CLAUDE.md: {e}"))),
     };
 
-    std::fs::write(&claude_md, new_contents)
-        .map_err(|e| AppError::Internal(format!("write CLAUDE.md: {e}")))
+    // Temp file + rename in the same directory: an interrupted write leaves
+    // either the old file or the new one, never a truncated file holding a
+    // start marker without its end (which is how an orphan marker is born).
+    crate::commands::obsidian_brain::atomic_write(&claude_md, new_contents.as_bytes()).map_err(
+        |e| {
+            AppError::Internal(format!(
+                "write CLAUDE.md ({}): {e}",
+                claude_md.to_string_lossy()
+            ))
+        },
+    )
 }
 
 /// Replace the existing managed block (if present) or append a fresh one.
+///
+/// The file is hand-written outside the markers, so the splice only ever
+/// replaces bytes inside a WELL-FORMED pair: a start marker whose next marker
+/// is an end marker. Anything else is repaired, never used as a span:
+/// - a stray marker (a start with no end before the next start, or an end
+///   with no start before it) loses only the marker itself, its line ending
+///   included, and every byte around it is kept;
+/// - a second, third, ... well-formed pair is dropped (it is generated text),
+///   and the text between pairs is kept;
+/// - with no well-formed pair left the fresh block is appended, as for a file
+///   that never had one.
+///
+/// A file with exactly one well-formed pair and no stray marker produces the
+/// same bytes as the pre-repair splice did, so healthy repos see no diff.
 fn splice_section(existing: &str, section: &str) -> String {
-    if let (Some(start), Some(end_idx)) = (existing.find(SECTION_START), existing.find(SECTION_END))
-    {
-        let end = end_idx + SECTION_END.len();
-        let mut out = String::with_capacity(existing.len() + section.len());
-        out.push_str(&existing[..start]);
-        out.push_str(section);
-        out.push_str(&existing[end..]);
-        out
-    } else {
-        let mut out = existing.to_string();
+    #[derive(Clone, Copy, PartialEq)]
+    enum Marker {
+        Start,
+        End,
+    }
+    let mut markers: Vec<(usize, Marker)> = existing
+        .match_indices(SECTION_START)
+        .map(|(i, _)| (i, Marker::Start))
+        .chain(
+            existing
+                .match_indices(SECTION_END)
+                .map(|(i, _)| (i, Marker::End)),
+        )
+        .collect();
+    markers.sort_by_key(|(i, _)| *i);
+
+    // Spans to cut: (from, to, is_pair).
+    let mut cuts: Vec<(usize, usize, bool)> = Vec::new();
+    let mut k = 0;
+    while k < markers.len() {
+        let (pos, kind) = markers[k];
+        if kind == Marker::Start && markers.get(k + 1).map(|m| m.1) == Some(Marker::End) {
+            cuts.push((pos, markers[k + 1].0 + SECTION_END.len(), true));
+            k += 2;
+            continue;
+        }
+        let len = match kind {
+            Marker::Start => SECTION_START.len(),
+            Marker::End => SECTION_END.len(),
+        };
+        let mut to = pos + len;
+        if existing[to..].starts_with("\r\n") {
+            to += 2;
+        } else if existing[to..].starts_with('\n') {
+            to += 1;
+        }
+        cuts.push((pos, to, false));
+        k += 1;
+    }
+
+    let mut out = String::with_capacity(existing.len() + section.len());
+    let mut cursor = 0;
+    let mut placed = false;
+    for (from, to, is_pair) in cuts {
+        out.push_str(&existing[cursor..from]);
+        if is_pair && !placed {
+            out.push_str(section);
+            placed = true;
+        }
+        cursor = to;
+    }
+    out.push_str(&existing[cursor..]);
+
+    if !placed {
         if !out.ends_with('\n') {
             out.push('\n');
         }
         out.push('\n');
         out.push_str(section);
         out.push('\n');
-        out
     }
+    out
 }
 
 /// Render the managed CLAUDE.md block. Kept concise — the JSON file is the
@@ -457,6 +524,113 @@ mod tests {
         assert!(v2.contains("\nB\n"));
         assert!(!v2.contains("\nA\n"), "old block replaced");
         assert_eq!(v2.matches(SECTION_START).count(), 1, "no duplicate markers");
+    }
+
+    fn block(tag: &str) -> String {
+        format!("{SECTION_START}\n{tag}\n{SECTION_END}")
+    }
+
+    fn assert_one_pair(s: &str) {
+        assert_eq!(
+            s.matches(SECTION_START).count(),
+            1,
+            "one start marker:\n{s}"
+        );
+        assert_eq!(s.matches(SECTION_END).count(), 1, "one end marker:\n{s}");
+        assert!(
+            s.find(SECTION_START) < s.find(SECTION_END),
+            "start before end:\n{s}"
+        );
+    }
+
+    /// A start marker without its end, followed by hand-written text. The old
+    /// splice appended a second block, then on the next scan replaced from the
+    /// orphan start to the appended block's end, deleting the hand text.
+    #[test]
+    fn splice_keeps_hand_lines_after_an_orphan_start() {
+        let file = format!(
+            "# Guide\n\n{SECTION_START}\nstale generated line\n\n## My notes\nNever force-push.\nKeep tests green.\n"
+        );
+        let v1 = splice_section(&file, &block("A"));
+        let v2 = splice_section(&v1, &block("B"));
+        for line in [
+            "# Guide",
+            "## My notes",
+            "Never force-push.",
+            "Keep tests green.",
+        ] {
+            assert!(v1.contains(line), "first splice lost {line:?}:\n{v1}");
+            assert!(v2.contains(line), "second splice lost {line:?}:\n{v2}");
+        }
+        assert_one_pair(&v1);
+        assert_one_pair(&v2);
+        assert!(v2.contains("\nB\n") && !v2.contains("\nA\n"));
+        // And it settles: a third splice is byte-identical to the second.
+        assert_eq!(splice_section(&v2, &block("B")), v2);
+    }
+
+    #[test]
+    fn splice_handles_an_end_marker_before_the_start_marker() {
+        let file =
+            format!("# Guide\n{SECTION_END}\nhand line one\n{SECTION_START}\nhand line two\n");
+        let v1 = splice_section(&file, &block("A"));
+        let v2 = splice_section(&v1, &block("B"));
+        for out in [&v1, &v2] {
+            assert_one_pair(out);
+            for line in ["# Guide", "hand line one", "hand line two"] {
+                assert_eq!(
+                    out.matches(line).count(),
+                    1,
+                    "{line:?} lost or duplicated:\n{out}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn splice_collapses_two_complete_blocks_and_keeps_the_text_between() {
+        let file = format!(
+            "# Guide\n\n{}\n\nbetween the blocks\n\n{}\ntail\n",
+            block("old1"),
+            block("old2")
+        );
+        let out = splice_section(&file, &block("NEW"));
+        assert_one_pair(&out);
+        assert!(out.contains("between the blocks"), "{out}");
+        assert!(out.contains("tail") && out.contains("# Guide"), "{out}");
+        assert!(out.contains("\nNEW\n"));
+        assert!(!out.contains("old1") && !out.contains("old2"), "{out}");
+    }
+
+    /// The healthy path is byte-identical to the pre-repair splice.
+    #[test]
+    fn splice_healthy_output_is_unchanged() {
+        let file = format!("# Guide\n\n{}\n\ntail\n", block("old"));
+        assert_eq!(
+            splice_section(&file, &block("new")),
+            format!("# Guide\n\n{}\n\ntail\n", block("new"))
+        );
+        assert_eq!(
+            splice_section("# Guide", &block("x")),
+            format!("# Guide\n\n{}\n", block("x"))
+        );
+    }
+
+    /// The write path goes through the temp-file door and leaves no `.tmp`.
+    #[test]
+    fn ensure_claude_md_section_repairs_a_temp_file_and_leaves_no_tmp() {
+        let dir = std::env::temp_dir().join(format!("personas-claude-md-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let path = dir.join("CLAUDE.md");
+        std::fs::write(&path, format!("# Mine\n{SECTION_START}\nkeep me\n")).expect("seed");
+        ensure_claude_md_section(&dir, &[], &[]).expect("first scan");
+        ensure_claude_md_section(&dir, &[], &[]).expect("second scan");
+        let got = std::fs::read_to_string(&path).expect("read");
+        assert!(got.contains("# Mine") && got.contains("keep me"), "{got}");
+        assert_one_pair(&got);
+        assert!(!dir.join("CLAUDE.md.tmp").exists());
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir(&dir);
     }
 
     /// The export must not clobber a DECLARATION — and must keep overwriting a

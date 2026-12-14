@@ -1,10 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 
-vi.mock('@/api/agents/executions', () => ({ executePersona: vi.fn() }));
+vi.mock('@/api/agents/executions', () => ({ getExecution: vi.fn(async () => ({ id: 'e1', status: 'queued' })) }));
+vi.mock('@/api/system/cloud', () => ({ cloudExecutePersona: vi.fn() }));
 vi.mock('../awaitExecutionResult', () => ({ awaitExecutionResult: vi.fn() }));
 
-import { executePersona } from '@/api/agents/executions';
+// The test fires through the cloud door; the name is kept so the assertions
+// below read as "how many runs were started".
+import { cloudExecutePersona as executePersona } from '@/api/system/cloud';
 import { awaitExecutionResult } from '../awaitExecutionResult';
 import { useDeploymentTest } from '../useDeploymentTest';
 
@@ -18,7 +21,7 @@ describe('useDeploymentTest runTest identity', () => {
 
   it('keeps one runTest identity across a start, a result and a dismiss', async () => {
     let release!: (v: unknown) => void;
-    vi.mocked(executePersona).mockResolvedValue({ id: 'e1' } as never);
+    vi.mocked(executePersona).mockResolvedValue('e1');
     vi.mocked(awaitExecutionResult).mockReturnValue(new Promise((r) => { release = r; }) as never);
 
     const { result } = renderHook(() => useDeploymentTest());
@@ -44,7 +47,7 @@ describe('useDeploymentTest runTest identity', () => {
 
   it('still refuses a second start while the first is running (guard holds across renders)', async () => {
     let release!: (v: unknown) => void;
-    vi.mocked(executePersona).mockResolvedValue({ id: 'e1' } as never);
+    vi.mocked(executePersona).mockResolvedValue('e1');
     vi.mocked(awaitExecutionResult).mockReturnValue(new Promise((r) => { release = r; }) as never);
 
     const { result } = renderHook(() => useDeploymentTest());

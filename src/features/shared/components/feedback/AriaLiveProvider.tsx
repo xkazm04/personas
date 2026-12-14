@@ -12,6 +12,11 @@ interface AriaLiveContextValue {
 
 const AriaLiveContext = createContext<AriaLiveContextValue | null>(null);
 
+/** Time between two queued announcements (drain to drain). */
+const ANNOUNCE_SPACING_MS = 150;
+/** Time the region sits empty before the next text is set (inside the spacing). */
+const ANNOUNCE_CLEAR_GAP_MS = 50;
+
 // ---------------------------------------------------------------------------
 // Provider
 // ---------------------------------------------------------------------------
@@ -25,17 +30,19 @@ export function AriaLiveProvider({ children }: { children: ReactNode }) {
   const [politeMessage, setPoliteMessage] = useState('');
   const [assertiveMessage, setAssertiveMessage] = useState('');
 
-  // Toggle key forces the DOM node to re-render so screen readers pick up
-  // duplicate consecutive messages.
-  const keyRef = useRef(0);
-  const [politeKey, setPoliteKey] = useState(0);
-  const [assertiveKey, setAssertiveKey] = useState(0);
-
+  // The two region nodes stay mounted for the provider's life and only their
+  // text changes. Screen readers voice a CHANGE inside an existing live region;
+  // the previous version re-keyed the region per message, so each message
+  // arrived as a freshly inserted node already holding its text, which is
+  // commonly not voiced. A repeated identical message is still re-voiced: each
+  // drain first clears the region and sets the text in a later commit, so the
+  // same string produces two distinct text mutations (empty, then the text).
+  //
   // A burst of announce() calls in one tick would otherwise collapse: React
   // coalesces the setState calls so only the LAST message reaches the live
   // region — intermediate messages are dropped and never spoken. Queue messages
-  // and flush one per interval so each gets its own render commit + key remount,
-  // i.e. its own screen-reader utterance.
+  // and flush one per interval so each gets its own commits, i.e. its own
+  // screen-reader utterance.
   const queueRef = useRef<Array<{ message: string; politeness: Politeness }>>([]);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -45,17 +52,14 @@ export function AriaLiveProvider({ children }: { children: ReactNode }) {
       timerRef.current = null;
       return;
     }
-    const key = ++keyRef.current;
-    if (next.politeness === 'assertive') {
-      setAssertiveMessage(next.message);
-      setAssertiveKey(key);
-    } else {
-      setPoliteMessage(next.message);
-      setPoliteKey(key);
-    }
-    // Space consecutive messages so the screen reader finishes one before the
-    // next replaces the region's text.
-    timerRef.current = setTimeout(drain, 150);
+    const setMessage = next.politeness === 'assertive' ? setAssertiveMessage : setPoliteMessage;
+    setMessage('');
+    timerRef.current = setTimeout(() => {
+      setMessage(next.message);
+      // Space consecutive messages so the screen reader finishes one before the
+      // next replaces the region's text (ANNOUNCE_SPACING_MS between drains).
+      timerRef.current = setTimeout(drain, ANNOUNCE_SPACING_MS - ANNOUNCE_CLEAR_GAP_MS);
+    }, ANNOUNCE_CLEAR_GAP_MS);
   }, []);
 
   const announce = useCallback(
@@ -95,7 +99,6 @@ export function AriaLiveProvider({ children }: { children: ReactNode }) {
 
       {/* Polite live region — read after current speech finishes */}
       <div
-        key={`polite-${politeKey}`}
         role="status"
         aria-live="polite"
         aria-atomic="true"
@@ -106,7 +109,6 @@ export function AriaLiveProvider({ children }: { children: ReactNode }) {
 
       {/* Assertive live region — interrupts current speech */}
       <div
-        key={`assertive-${assertiveKey}`}
         role="alert"
         aria-live="assertive"
         aria-atomic="true"

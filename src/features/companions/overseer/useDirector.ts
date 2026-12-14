@@ -16,6 +16,7 @@ import {
 } from '@/api/director';
 import type { Persona } from '@/lib/bindings/Persona';
 import { silentCatch } from '@/lib/silentCatch';
+import { createLatestWins } from '@/stores/util/latestWins';
 
 /**
  * Single source of truth for every Director surface — the command-center route
@@ -103,6 +104,9 @@ export function useDirector(options: UseDirectorOptions = {}): UseDirector {
   const [ready, setReady] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [period, setPeriodState] = useState<number | null>(null);
+  // One token slot per lane, per hook instance (the hook has two mounts).
+  const [portfolioLatest] = useState(createLatestWins);
+  const [verdictsLatest] = useState(createLatestWins);
 
   const refresh = useCallback(() => {
     setRefreshing(true);
@@ -111,27 +115,39 @@ export function useDirector(options: UseDirectorOptions = {}): UseDirector {
     // A rejection used to be dropped on the floor: no state, no breadcrumb,
     // and `ready` flipped regardless, so a failed fetch painted as an empty
     // scope. Each lane now records its own failure.
+    //
+    // Latest-wins: a period switch, or a batch finishing while a read is in
+    // flight, can let an older reply land last. Only the newest request of each
+    // lane may write state, so the KPIs always match the selected window and
+    // `refreshing` stays on until the newest portfolio read settles.
+    const portfolioToken = portfolioLatest.next();
     getDirectorPortfolio(period ?? undefined)
       .then((p) => {
+        if (!portfolioLatest.isCurrent(portfolioToken)) return;
         setPortfolio(p);
         setPortfolioError(false);
       })
       .catch((err) => {
-        setPortfolioError(true);
         silentCatch('useDirector:portfolio')(err);
+        if (!portfolioLatest.isCurrent(portfolioToken)) return;
+        setPortfolioError(true);
       })
       .finally(() => {
+        if (!portfolioLatest.isCurrent(portfolioToken)) return;
         setReady(true);
         setRefreshing(false);
       });
+    const verdictsToken = verdictsLatest.next();
     listDirectorVerdicts()
       .then((v) => {
+        if (!verdictsLatest.isCurrent(verdictsToken)) return;
         setVerdicts(v);
         setVerdictsError(false);
       })
       .catch((err) => {
-        setVerdictsError(true);
         silentCatch('useDirector:verdicts')(err);
+        if (!verdictsLatest.isCurrent(verdictsToken)) return;
+        setVerdictsError(true);
       });
     getDirectorBrainEnabled()
       .then(setBrainEnabledState)
@@ -139,7 +155,7 @@ export function useDirector(options: UseDirectorOptions = {}): UseDirector {
     obsidianAvailable()
       .then((a) => setVaultConfigured(a.vaultConfigured))
       .catch(silentCatch('useDirector:vault'));
-  }, [period]);
+  }, [period, portfolioLatest, verdictsLatest]);
 
   // Refetch on mount and whenever the selected period changes (refresh closes
   // over `period`, so it's a fresh callback per window). `lazy` callers (the

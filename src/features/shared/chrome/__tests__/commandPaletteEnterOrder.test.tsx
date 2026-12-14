@@ -52,7 +52,7 @@ vi.mock('@/stores/agentStore', () => ({
   useAgentStore: sel({ personas: [], selectPersona: vi.fn(), updatePersona: vi.fn(), fetchPersonas: vi.fn() }),
 }));
 vi.mock('@/stores/pipelineStore', () => ({ usePipelineStore: sel({ teams: [], recipes: [] }) }));
-vi.mock('@/stores/vaultStore', () => ({ useVaultStore: sel({ credentials: [], automations: [] }) }));
+vi.mock('@/stores/vaultStore', () => ({ useVaultStore: sel({ credentials: [] }) }));
 vi.mock('@/stores/toastStore', () => ({ useToastStore: sel({ addToast: vi.fn() }) }));
 vi.mock('@/stores/commandPaletteStore', () => ({
   useCommandPaletteStore: sel({ open: true, scope: 'all', togglePalette: vi.fn(), closePalette: vi.fn() }),

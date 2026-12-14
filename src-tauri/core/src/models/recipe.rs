@@ -92,30 +92,6 @@ pub struct UpdateRecipeInput {
 }
 
 // ============================================================================
-// Persona <-> Recipe Links
-// ============================================================================
-
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export)]
-pub struct PersonaRecipeLink {
-    pub id: String,
-    pub persona_id: String,
-    pub recipe_id: String,
-    pub sort_order: i32,
-    pub config: Option<String>,
-    pub created_at: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export)]
-pub struct CreatePersonaRecipeLinkInput {
-    pub persona_id: String,
-    pub recipe_id: String,
-    pub sort_order: Option<i32>,
-    pub config: Option<String>,
-}
-
-// ============================================================================
 // Recipe Generation (from description)
 // ============================================================================
 
@@ -137,56 +113,6 @@ pub struct RecipeDraft {
     pub tags: Option<String>,
     pub example_result: Option<String>,
     pub sample_inputs: Option<String>,
-}
-
-// ============================================================================
-// Recipe Execution (Test Runner)
-// ============================================================================
-
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export)]
-pub struct RecipeExecutionInput {
-    pub recipe_id: String,
-    pub input_data: std::collections::HashMap<String, serde_json::Value>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export)]
-pub struct RecipeExecutionResult {
-    pub recipe_id: String,
-    pub recipe_name: String,
-    pub rendered_prompt: String,
-    pub llm_output: Option<String>,
-    pub input_data: std::collections::HashMap<String, serde_json::Value>,
-    pub executed_at: String,
-}
-
-// ============================================================================
-// Recipe Versions
-// ============================================================================
-
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export)]
-pub struct RecipeVersion {
-    pub id: String,
-    pub recipe_id: String,
-    pub version_number: i32,
-    pub prompt_template: String,
-    pub input_schema: Option<String>,
-    pub sample_inputs: Option<String>,
-    pub description: Option<String>,
-    pub changes_summary: Option<String>,
-    pub created_at: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export)]
-pub struct RecipeVersionDraft {
-    pub prompt_template: String,
-    pub input_schema: Option<String>,
-    pub sample_inputs: Option<String>,
-    pub description: Option<String>,
-    pub changes_summary: Option<String>,
 }
 
 // ============================================================================

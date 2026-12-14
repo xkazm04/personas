@@ -168,27 +168,14 @@ pub(super) fn shard(
         commands::credentials::credential_recipes::list_credential_recipes,
         commands::credentials::credential_recipes::upsert_credential_recipe,
         commands::credentials::credential_recipes::use_credential_recipe,
-        // Recipes -- CRUD & Linking
+        // Recipes -- CRUD
         commands::recipes::crud::list_recipes,
         commands::recipes::crud::get_recipe,
         commands::recipes::crud::create_recipe,
-        commands::recipes::crud::update_recipe,
         commands::recipes::crud::delete_recipe,
-        commands::recipes::crud::link_recipe_to_persona,
-        commands::recipes::crud::unlink_recipe_from_persona,
-        commands::recipes::crud::get_persona_recipes,
-        commands::recipes::crud::execute_recipe,
-        commands::recipes::crud::start_recipe_execution,
-        commands::recipes::crud::cancel_recipe_execution,
         commands::recipes::crud::get_credential_recipes,
         commands::recipes::crud::start_recipe_generation,
         commands::recipes::crud::cancel_recipe_generation,
-        commands::recipes::crud::promote_use_case_to_recipe,
-        commands::recipes::crud::get_recipe_versions,
-        commands::recipes::crud::start_recipe_versioning,
-        commands::recipes::crud::cancel_recipe_versioning,
-        commands::recipes::crud::accept_recipe_version,
-        commands::recipes::crud::revert_recipe_version,
         // Recipes -- Stage B Phase 1b derivation from templates
         commands::recipes::recipe_derivation::derive_recipes_from_template,
         // Recipes -- Stage D Phase 1 keyword matcher (composer suggestions)
@@ -199,11 +186,6 @@ pub(super) fn shard(
         commands::recipes::recipe_outcomes::get_recipe_outcome_tallies,
         // Recipes -- Stage D Phase 4 telemetry (impression/accept/dismiss)
         commands::recipes::recipe_suggestion_log::log_recipe_suggestion_event,
-        commands::recipes::recipe_suggestion_log::get_recipe_suggestion_stats,
-        commands::recipes::recipe_suggestion_log::list_recipe_suggestion_events,
-        // Recipes -- Stage E.1 eligibility scoring (recipe vs persona)
-        // Recipes -- Stage E.2 adoption pipeline (eligibility precheck + link)
-        commands::recipes::recipe_adoption::adopt_recipe_for_persona,
         // Communication -- Events
         commands::communication::events::list_events,
         commands::communication::events::list_events_in_range,

@@ -2,10 +2,12 @@
  * The six training topics — ids the coverage scorer credits answers to, and
  * the `t.twin.training.*` keys their label and prompt resolve from.
  *
- * A module of its own, with no imports, because both `topicCoverage` and
- * `useTrainingSession` need it and each imports the other: reading it through
- * either of them made the load order decide whether it existed yet.
+ * A module of its own, with no imports, so `topicCoverage` and the blueprint
+ * can both read it without an import cycle deciding whether it exists yet.
  */
+
+/** How far back to read training communications when resolving topic tags. */
+export const TRAINING_TOPIC_WINDOW = 200;
 
 /**
  * The prompt strings shape the LLM's question-generation output, so

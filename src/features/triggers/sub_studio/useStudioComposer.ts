@@ -21,11 +21,21 @@ import {
   type ChainDraft, type DraftSource, type DraftLink,
 } from './libs/studioDraftModel';
 import {
-  commitBlocker, draftLinkToTriggerInput, formConfigToTriggerInput, linkCommitsViaForm,
+  commitBlocker, draftLinkToTriggerInput, formConfigToTriggerInput, linkCommitsViaForm, sameRoute,
 } from './libs/studioCommit';
+import type { LiveRoute } from './libs/routeCodec';
 import { useSystemOpStudio } from './system_ops/useSystemOpStudio';
 
-export function useStudioComposer(onRouteCommitted?: () => void) {
+const NO_LIVE_ROUTES: readonly LiveRoute[] = [];
+
+/**
+ * `liveRoutes` are the committed routes the ledger already shows; a draft equal
+ * to one of them is blocked as `duplicate` (it would run the target twice).
+ */
+export function useStudioComposer(
+  onRouteCommitted?: () => void,
+  liveRoutes: readonly LiveRoute[] = NO_LIVE_ROUTES,
+) {
   const { t, tx } = useTranslation();
   const st = t.triggers.studio;
   const personas = useAgentStore((s) => s.personas);
@@ -96,6 +106,9 @@ export function useStudioComposer(onRouteCommitted?: () => void) {
       setFormCommit(link);
       return false;
     }
+    // Second line of defence behind the disabled button: never commit a route
+    // that is already live (the ledger may have reloaded since render).
+    if (commitBlocker(link, liveRoutes) === 'duplicate') return false;
     const input = draftLinkToTriggerInput(link);
     if (!input) return false;
     // A hand-drawn persona chain used to go live the instant it was drawn,
@@ -181,15 +194,21 @@ export function useStudioComposer(onRouteCommitted?: () => void) {
 
   // Direct-committable links only (persona sources) — signal-source links
   // need the interactive modal, so "Save all" can't include them.
+  // Blocked drafts (incl. duplicates of a live route) are skipped.
   const committableLinks = draft.links.filter(
-    (l) => commitBlocker(l) === null && !linkCommitsViaForm(l),
+    (l) => commitBlocker(l, liveRoutes) === null && !linkCommitsViaForm(l),
   );
 
   const commitAll = async () => {
-    let n = 0;
+    // The live routes do not reload mid-batch, so a draft equal to one this
+    // batch already committed is a duplicate too.
+    const committed: DraftLink[] = [];
     for (const link of committableLinks) {
-      if (await commitLink(link, { silent: true })) n += 1;
+      if (committed.some((c) => sameRoute(link, c))) continue;
+      if (await commitLink(link, { silent: true })) committed.push(link);
     }
+    // Reports what actually went live, not what was attempted.
+    const n = committed.length;
     if (n > 0) { addToast(tx(st.routes_committed, { count: n }), 'success'); onRouteCommitted?.(); }
   };
 

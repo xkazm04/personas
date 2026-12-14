@@ -257,7 +257,6 @@ Stable selectors that survive UI refactors. Use with `click_testid` and `fill_fi
 |---|---|
 | `execute-persona-btn` | Execute/Stop persona button |
 | `runner-toggle-input` | Toggle input data editor |
-| `runner-budget-override` | Override budget pause |
 | `exec-toggle-raw` | Toggle raw/masked output |
 | `exec-toggle-compare` | Toggle compare mode |
 | `exec-show-comparison` | Show comparison (when 2 selected) |

@@ -161,6 +161,41 @@ pub fn dev_tools_list_goal_signals(
     repo::list_goal_signals(&state.db, &goal_id, limit)
 }
 
+/// Record one signal on a goal's history (the UI records `team_aborted` when
+/// the user stops a team, `auto_heal_attempt` when the Run Desk heals a task).
+/// The backend's own signals go through the same repo door.
+#[tauri::command]
+pub fn dev_tools_record_goal_signal(
+    state: State<'_, Arc<AppState>>,
+    goal_id: String,
+    signal_type: String,
+    delta: Option<i32>,
+    message: Option<String>,
+    source_id: Option<String>,
+) -> Result<DevGoalSignal, AppError> {
+    require_auth_sync(&state)?;
+    record_goal_signal(
+        &state.db,
+        &goal_id,
+        &signal_type,
+        delta,
+        message.as_deref(),
+        source_id.as_deref(),
+    )
+}
+
+fn record_goal_signal(
+    pool: &crate::db::DbPool,
+    goal_id: &str,
+    signal_type: &str,
+    delta: Option<i32>,
+    message: Option<&str>,
+    source_id: Option<&str>,
+) -> Result<DevGoalSignal, AppError> {
+    personas_core::validation::require_non_empty("signal_type", signal_type)?;
+    repo::create_goal_signal(pool, goal_id, signal_type, source_id, delta, message)
+}
+
 // ============================================================================
 // Goal Items (lightweight checklist) + progress resolver
 // ============================================================================
@@ -550,4 +585,59 @@ pub fn dev_tools_goal_advancing_teams(
 ) -> Result<Vec<(String, String)>, AppError> {
     require_auth_sync(&state)?;
     repo::goal_advancing_teams(&state.db)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The door the UI's "Stop the team" uses writes one row that the goal's
+    /// own signal list then returns.
+    #[test]
+    fn record_goal_signal_inserts_one_row_the_list_returns() {
+        let pool = crate::db::init_test_db().expect("test db");
+        let project = repo::create_project(
+            &pool,
+            "sig-demo",
+            "/tmp/sig-demo",
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("project");
+        let goal = repo::create_goal(&pool, &project.id, "Ship it", None, None, None, None, None)
+            .expect("goal");
+
+        let sig = record_goal_signal(
+            &pool,
+            &goal.id,
+            "team_aborted",
+            Some(-5),
+            Some("Team work stopped by the user."),
+            Some("assignment-1"),
+        )
+        .expect("record");
+        assert!(!sig.id.is_empty());
+
+        let rows = repo::list_goal_signals(&pool, &goal.id, None).expect("list");
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        assert_eq!(row.id, sig.id);
+        assert_eq!(row.signal_type, "team_aborted");
+        assert_eq!(row.delta, Some(-5));
+        assert_eq!(
+            row.message.as_deref(),
+            Some("Team work stopped by the user.")
+        );
+        assert_eq!(row.source_id.as_deref(), Some("assignment-1"));
+    }
+
+    #[test]
+    fn record_goal_signal_refuses_a_blank_type() {
+        let pool = crate::db::init_test_db().expect("test db");
+        let err = record_goal_signal(&pool, "g", "  ", None, None, None).expect_err("blank");
+        assert!(matches!(err, AppError::Validation(_)), "{err}");
+    }
 }

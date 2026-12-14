@@ -113,20 +113,32 @@ export async function runFindingSweep(inputs: SweepInputs): Promise<SweepResult>
 
   // -- E1/E2: the passport sensors (need a scan to have run) ------------------
   if (passport) {
-    const standards = await listStandards(project.id).catch((e) => {
+    // A FAILED read is not an empty one. Substituting `[]` ran the emitter over
+    // nothing and still marked the sensor probed, so every shipped standards
+    // finding was absent from a "probed" sensor's signals and `verdictFor`
+    // persisted `cleared`: fixes certified by a sensor that read nothing
+    // (verify.ts HONESTY RULE 0). A failed read skips the sensor instead; a
+    // successful read returning `[]` still probes (a clean scan may clear).
+    let standards: Awaited<ReturnType<typeof listStandards>> | null = null;
+    try {
+      standards = await listStandards(project.id);
+    } catch (e) {
       silentCatch('findings/sweep:listStandards')(e);
-      return [];
-    });
+      recordError('standards', e);
+      skippedSensors.push('standards');
+    }
     // Each emitter is isolated: an emitter that throws used to abort the WHOLE
     // sweep, so one bad rubric row took the LLM, Sentry, KPI and skills sensors
     // down with it and the operator saw a failed sweep rather than a partial one.
-    try {
-      raise(emitStandardsFindings(standards, passport));
-      probedOrigins.add('standards_finding');
-    } catch (e) {
-      silentCatch('findings/sweep:emitStandardsFindings')(e);
-      recordError('standards', e);
-      skippedSensors.push('standards');
+    if (standards) {
+      try {
+        raise(emitStandardsFindings(standards, passport));
+        probedOrigins.add('standards_finding');
+      } catch (e) {
+        silentCatch('findings/sweep:emitStandardsFindings')(e);
+        recordError('standards', e);
+        skippedSensors.push('standards');
+      }
     }
     if (plan) {
       try {
@@ -205,12 +217,13 @@ export async function runFindingSweep(inputs: SweepInputs): Promise<SweepResult>
   // counts through its global registry row. Empty telemetry (never mined /
   // older build) yields zero rows → the sensor is skipped, never guessed.
   try {
+    // A failed `listSkills` read is not "nothing installed": an empty set
+    // filtered every globally-provided skill out and still marked the sensor
+    // probed, which could fake-clear their findings. It rejects the whole
+    // sensor here (the catch below skips `skills`) instead of becoming `[]`.
     const [usage, installed] = await Promise.all([
       getSkillUsageOverview(),
-      listSkills(project.id).catch((err: unknown) => {
-        silentCatch('findings/sweep:listSkills')(err);
-        return [];
-      }),
+      listSkills(project.id),
     ]);
     if (usage.length === 0) {
       skippedSensors.push('skills');

@@ -21,15 +21,18 @@ const getMemoryDisputedOverview = vi.fn();
 const createFinding = vi.fn();
 const fetchSentryUnresolvedIssues = vi.fn();
 const splitSentrySlug = vi.fn();
+const listStandards = vi.fn(() => Promise.resolve([] as unknown[]));
+const listSkills = vi.fn(() => Promise.resolve([] as unknown[]));
+const getSkillUsageOverview = vi.fn(() => Promise.resolve([] as unknown[]));
 
 vi.mock('@/api/devTools/devTools', () => ({
   createFinding: (...a: unknown[]) => createFinding(...a),
   getDocRotOverview: () => Promise.resolve([]),
   getMemoryDisputedOverview: () => getMemoryDisputedOverview(),
-  getSkillUsageOverview: () => Promise.resolve([]),
+  getSkillUsageOverview: () => getSkillUsageOverview(),
   listFindingDedupKeys: () => Promise.resolve([]),
-  listSkills: () => Promise.resolve([]),
-  listStandards: () => Promise.resolve([]),
+  listSkills: () => listSkills(),
+  listStandards: () => listStandards(),
   setFindingVerifyState: (...a: unknown[]) => setFindingVerifyState(...a),
 }));
 vi.mock('@/api/devTools/useCases', () => ({ listUseCases: () => Promise.resolve([]) }));
@@ -137,5 +140,66 @@ describe('runFindingSweep - verification reads the uncapped signal set', () => {
     const res = await runFindingSweep({ project, credentials: [], kpiAttention: [] });
 
     expect(res.errors).toEqual(['persist: database is locked']);
+  });
+});
+
+/**
+ * A FAILED read is not an empty one. When `listStandards` rejected, the sweep
+ * substituted `[]`, ran the emitter over nothing and still marked the standards
+ * sensor probed, so every shipped standards finding was persisted `cleared` by
+ * a sensor that read nothing (verify.ts HONESTY RULE 0).
+ */
+describe('runFindingSweep - a failed sensor read never fake-clears', () => {
+  const passport = {} as never;
+  const standardsIdea = shipped('f-std', 'standards_finding', 'standards:no-ci', { ruleKey: 'no-ci' });
+  const globalSkill = { name: 'lint', scope: 'global', project_id: null, missing_since: null, first_seen_at: '2026-01-01', last_invoked_at: null, dormant: true };
+  const skillIdea = shipped('f-skill', 'skill_dormant', 'skill:global:lint', {});
+
+  beforeEach(() => {
+    setFindingVerifyState.mockReset().mockResolvedValue(undefined);
+    createFinding.mockReset().mockResolvedValue({ id: 'new' });
+    splitSentrySlug.mockReset().mockReturnValue([null, null]);
+    getMemoryDisputedOverview.mockReset().mockResolvedValue([]);
+    listStandards.mockReset().mockResolvedValue([]);
+    listSkills.mockReset().mockResolvedValue([]);
+    getSkillUsageOverview.mockReset().mockResolvedValue([]);
+  });
+
+  it('a rejected standards read judges the shipped finding pending, not cleared', async () => {
+    listStandards.mockRejectedValue({ error: 'database is locked', kind: 'Database' });
+
+    const res = await runFindingSweep({
+      project, credentials: [], kpiAttention: [], passport, plan: [],
+      ideas: [standardsIdea], tasks: [doneTask('f-std')],
+    });
+
+    expect(verdictOf('f-std')).toBe('pending');
+    expect(res.skippedSensors).toContain('standards');
+    expect(res.errors).toContain('standards: database is locked');
+    // The other sensors still ran: passport_gap does not depend on the read.
+    expect(res.skippedSensors).not.toContain('passport_gap');
+  });
+
+  it('a successful standards read returning nothing still probes, so it may clear', async () => {
+    const res = await runFindingSweep({
+      project, credentials: [], kpiAttention: [], passport, plan: [],
+      ideas: [standardsIdea], tasks: [doneTask('f-std')],
+    });
+
+    expect(verdictOf('f-std')).toBe('cleared');
+    expect(res.skippedSensors).not.toContain('standards');
+  });
+
+  it('a rejected skills read skips the skills sensor instead of filtering every global skill out', async () => {
+    getSkillUsageOverview.mockResolvedValue([globalSkill]);
+    listSkills.mockRejectedValue(new Error('boom'));
+
+    const res = await runFindingSweep({
+      project, credentials: [], kpiAttention: [],
+      ideas: [skillIdea], tasks: [doneTask('f-skill')],
+    });
+
+    expect(verdictOf('f-skill')).toBe('pending');
+    expect(res.skippedSensors).toContain('skills');
   });
 });

@@ -115,18 +115,26 @@ fn truncate(s: &str, max: usize) -> String {
 
 /// Settled constraints/decisions per distinct project in the batch, rendered
 /// once each. Best-effort: a project whose memories fail to load contributes
-/// nothing rather than failing the triage.
+/// nothing rather than failing the triage, and is logged once by project id:
+/// the triage then judges that project's ideas without the recorded
+/// rejections it is grounded on, which must not happen silently.
 fn gather_memories(db: &DbPool, ideas: &[DevIdea]) -> HashMap<String, String> {
     let mut out = HashMap::new();
+    let mut failed: std::collections::HashSet<&str> = std::collections::HashSet::new();
     for idea in ideas {
         let Some(pid) = idea.project_id.as_deref().filter(|p| !p.is_empty()) else {
             continue;
         };
-        if out.contains_key(pid) {
+        if out.contains_key(pid) || failed.contains(pid) {
             continue;
         }
-        let Ok(mem) = dev_memories::get_for_injection(db, pid, MEMORY_ROWS_PER_PROJECT) else {
-            continue;
+        let mem = match dev_memories::get_for_injection(db, pid, MEMORY_ROWS_PER_PROJECT) {
+            Ok(mem) => mem,
+            Err(e) => {
+                tracing::warn!(project_id = %pid, error = %e, "backlog triage: project memories failed to load; triaging without them");
+                failed.insert(pid);
+                continue;
+            }
         };
         if let Some(rendered) = dev_memories::render_for_prompt(&mem, MEMORY_CHAR_BUDGET) {
             out.insert(pid.to_string(), rendered);

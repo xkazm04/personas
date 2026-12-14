@@ -35,6 +35,7 @@ const status: RotationStatus = {
   anomaly_score: null,
   anomaly_tolerance: 0.8,
   healthcheck_corrupted: false,
+  auto_rotate_on_anomaly: false,
 };
 
 describe('rotation controls surface the backend reason', () => {

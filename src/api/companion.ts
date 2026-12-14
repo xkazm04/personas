@@ -1057,6 +1057,11 @@ export interface CompanionMessage {
   role: string;
   content: string;
   createdAt: string;
+  /**
+   * Set by the backend on a USER message whose turn errored (`failed`) or was
+   * cut off by a restart (`interrupted`). Absent on every other row.
+   */
+  turnFailure?: 'failed' | 'interrupted' | null;
 }
 
 export async function companionListRecentMessages(
@@ -1272,6 +1277,13 @@ export interface PendingApproval {
   paramsJson: string;
   humanReviewId: string | null;
   createdAt: string;
+  /**
+   * Set when the app stopped while this approval's action was running (boot
+   * recovery re-listed it). The action may already have taken effect, so
+   * Approve is a re-run and every card rendering the row must say so.
+   * Optional so fixtures written before the field still type.
+   */
+  interruptedAt?: string | null;
 }
 
 export interface ApprovalOutcome {

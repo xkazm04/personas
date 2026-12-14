@@ -849,7 +849,7 @@ pub fn list_tools(_pool: &McpDbPool) -> Vec<Value> {
                 "properties": {
                     "scope": { "type": "string", "description": "Scope format: 'tool:name', 'connector:type', 'global', or 'persona'" },
                     "note": { "type": "string", "description": "The annotation text" },
-                    "persona_id": { "type": "string", "description": "Attribution persona ID (uses first available if omitted)" }
+                    "persona_id": { "type": "string", "description": "Persona the note belongs to. Required for scope 'persona'; for shared scopes it only attributes the note, and the oldest persona is used if omitted. An unknown id is rejected." }
                 },
                 "required": ["scope", "note"]
             }
@@ -1093,7 +1093,7 @@ pub fn list_tools(_pool: &McpDbPool) -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "title": { "type": "string", "description": "Note title (becomes the filename)" },
+                    "title": { "type": "string", "description": "Note title (becomes the filename). An existing note is never replaced: if the filename is taken by different content the note is saved as <name>-2.md, <name>-3.md, ...; the result names the path actually written. Re-sending the same title and content is a no-op." },
                     "content": { "type": "string", "description": "Markdown body" }
                 },
                 "required": ["title", "content"]
@@ -1156,7 +1156,7 @@ pub fn list_tools(_pool: &McpDbPool) -> Vec<Value> {
         "inputSchema": { "type": "object", "properties": {
             "content": { "type": "string", "description": "Message body (e.g. a summary)" },
             "title": { "type": "string", "description": "Optional short title" },
-            "persona_id": { "type": "string", "description": "Attribution persona id (uses first available if omitted)" },
+            "persona_id": { "type": "string", "description": "Attribution persona id (the oldest persona if omitted; an unknown id is rejected)" },
             "priority": { "type": "string", "enum": ["low", "normal", "high"], "description": "Optional (default normal)" },
             "execution_id": { "type": "string", "description": "Optional linked execution id" }
         }, "required": ["content"] }
@@ -1358,14 +1358,7 @@ fn handle_post_message(args: &Value, pool: &McpDbPool) -> Result<String, String>
     let execution_id = args.get("execution_id").and_then(|v| v.as_str());
 
     let conn = pool.get()?;
-    let persona_id = if let Some(pid) = args.get("persona_id").and_then(|v| v.as_str()) {
-        pid.to_string()
-    } else {
-        conn.query_row("SELECT id FROM personas LIMIT 1", [], |row| {
-            row.get::<_, String>(0)
-        })
-        .map_err(|_| "No personas available for attribution")?
-    };
+    let persona_id = resolve_attribution_persona(&conn, args, None)?;
 
     let id = uuid::Uuid::new_v4().to_string();
     let now = chrono::Utc::now().to_rfc3339();
@@ -1493,11 +1486,8 @@ fn handle_obsidian_vault_write_note(args: &Value, pool: &McpDbPool) -> Result<St
     if slug.is_empty() {
         return Err("title produced an empty filename".into());
     }
-    let rel = format!("{athena_folder}/{slug}.md");
-    let full = Path::new(&vault_path).join(&rel);
-    if let Some(parent) = full.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("create dir: {e}"))?;
-    }
+    let folder = Path::new(&vault_path).join(&athena_folder);
+    std::fs::create_dir_all(&folder).map_err(|e| format!("create dir: {e}"))?;
     // Frontmatter is emitted with the SAME escaper the Brain's own vault
     // writers use: replacing `"` with `'` silently rewrote the operator's
     // title (`Acme "Pro"` came back as `Acme 'Pro'`), and a title carrying a
@@ -1507,12 +1497,74 @@ fn handle_obsidian_vault_write_note(args: &Value, pool: &McpDbPool) -> Result<St
         crate::commands::obsidian_brain::markdown::yaml_quote(title),
         content,
     );
-    // Temp-file + rename, not a truncating write: a kill mid-write used to
-    // leave a zero-byte note in the operator's vault, and a vault has no undo.
-    // The destination now holds either the old bytes or all the new ones.
-    crate::commands::obsidian_brain::atomic_write(&full, body.as_bytes())
-        .map_err(|e| format!("write {}: {e}", full.display()))?;
-    Ok(format!("Wrote note to {rel}"))
+    // Never replace a file that is already there. The vault has no undo, and
+    // `slugify` folds "Plan: Q4" and "Plan Q4" (and a note the operator edited
+    // by hand) onto one filename, so the old write-over-whatever silently
+    // destroyed the earlier note. Walk `<slug>.md`, `<slug>-2.md`, ... and
+    // take the first free name; a candidate that already holds these exact
+    // bytes means this note was written before, so the call is idempotent.
+    for n in 1..=MAX_NOTE_SUFFIX {
+        let name = if n == 1 {
+            format!("{slug}.md")
+        } else {
+            format!("{slug}-{n}.md")
+        };
+        let rel = format!("{athena_folder}/{name}");
+        let full = folder.join(&name);
+        match std::fs::read(&full) {
+            Ok(existing) if existing == body.as_bytes() => {
+                return Ok(format!("Wrote note to {rel}"));
+            }
+            Ok(_) => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            // Something is at this path that we cannot read (a directory, a
+            // locked or unreadable file): it is not ours to judge, step past.
+            Err(_) => continue,
+        }
+        match write_note_if_absent(&full, body.as_bytes()) {
+            Ok(true) => return Ok(format!("Wrote note to {rel}")),
+            // Lost a race: another writer created this name since we looked.
+            Ok(false) => continue,
+            Err(e) => return Err(format!("write {}: {e}", full.display())),
+        }
+    }
+    Err(format!(
+        "no free filename for \"{slug}\" after {MAX_NOTE_SUFFIX} attempts; nothing was written"
+    ))
+}
+
+/// Upper bound on `<slug>-N.md` candidates before the write gives up.
+const MAX_NOTE_SUFFIX: u32 = 1000;
+
+/// Write `bytes` to `path` only if nothing exists there, and never leave a
+/// partial note: the bytes go to a hidden temp file first, which is then
+/// hard-linked into place (`hard_link` refuses an existing destination, so a
+/// file created between our probe and this call is never replaced).
+/// Returns `Ok(false)` when the destination is taken.
+fn write_note_if_absent(path: &Path, bytes: &[u8]) -> std::io::Result<bool> {
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("note");
+    let tmp = path.with_file_name(format!(".{file_name}.{}.tmp", uuid::Uuid::new_v4()));
+    std::fs::write(&tmp, bytes)?;
+    let placed = match std::fs::hard_link(&tmp, path) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        // A filesystem without hard links: fall back to a probe + rename.
+        // The probe-to-rename window is the only place a racing writer could
+        // still lose its file, and it is a few microseconds wide.
+        Err(_) => {
+            if path.exists() {
+                Ok(false)
+            } else {
+                std::fs::rename(&tmp, path).map(|()| true)
+            }
+        }
+    };
+    if tmp.exists() {
+        if let Err(e) = std::fs::remove_file(&tmp) {
+            tracing::warn!(path = %tmp.display(), error = %e, "obsidian note temp file left behind");
+        }
+    }
+    placed
 }
 
 /// Lowercase, hyphenate non-alphanumerics, collapse repeats. Filesystem-safe.
@@ -1998,6 +2050,50 @@ fn handle_knowledge_search(args: &Value, pool: &McpDbPool) -> Result<String, Str
     serde_json::to_string_pretty(&entries).map_err(|e| format!("Serialize error: {e}"))
 }
 
+/// The persona a write is attributed to. A named `persona_id` must exist (a
+/// row pointing at nothing is refused). With none named: `Err(required)` when
+/// the caller must name one, otherwise the oldest persona (`ORDER BY
+/// created_at, id`), never whichever row SQLite happens to return first.
+fn resolve_attribution_persona(
+    conn: &rusqlite::Connection,
+    args: &Value,
+    required: Option<&str>,
+) -> Result<String, String> {
+    use rusqlite::OptionalExtension;
+    if let Some(pid) = args.get("persona_id").and_then(|v| v.as_str()) {
+        let found: Option<String> = conn
+            .query_row("SELECT id FROM personas WHERE id = ?1", [pid], |row| {
+                row.get("id")
+            })
+            .optional()
+            .map_err(|e| format!("Failed to look up persona: {e}"))?;
+        return found.ok_or_else(|| format!("No persona with id '{pid}'"));
+    }
+    if let Some(msg) = required {
+        return Err(msg.to_string());
+    }
+    conn.query_row(
+        "SELECT id FROM personas ORDER BY created_at, id LIMIT 1",
+        [],
+        |row| row.get("id"),
+    )
+    .map_err(|_| "No personas available for attribution".to_string())
+}
+
+/// Bytes of the text's sha256 kept in an annotation's pattern key: 64 bits
+/// tells two notes in one scope apart without bloating the key.
+const ANNOTATION_KEY_BYTES: usize = 8;
+
+/// A short stable key for an annotation's text (sha256 prefix).
+fn annotation_text_key(note: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(note.trim().as_bytes());
+    digest[..ANNOTATION_KEY_BYTES]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 fn handle_annotate(args: &Value, pool: &McpDbPool) -> Result<String, String> {
     let scope = args
         .get("scope")
@@ -2010,16 +2106,6 @@ fn handle_annotate(args: &Value, pool: &McpDbPool) -> Result<String, String> {
 
     let conn = pool.get()?;
 
-    // Resolve persona_id -- use provided or pick first available
-    let persona_id = if let Some(pid) = args.get("persona_id").and_then(|v| v.as_str()) {
-        pid.to_string()
-    } else {
-        conn.query_row("SELECT id FROM personas LIMIT 1", [], |row| {
-            row.get::<_, String>(0)
-        })
-        .map_err(|_| "No personas available for attribution")?
-    };
-
     // Parse scope
     let (scope_type, scope_id) = if let Some(rest) = scope.strip_prefix("tool:") {
         ("tool", Some(rest))
@@ -2031,10 +2117,27 @@ fn handle_annotate(args: &Value, pool: &McpDbPool) -> Result<String, String> {
         ("persona", None)
     };
 
+    // A persona-scoped note is ABOUT one agent: it feeds that agent's prompt,
+    // so it is refused rather than filed under a guessed owner. Shared scopes
+    // still need a row owner; with none named it is the oldest persona.
+    let persona_id = resolve_attribution_persona(
+        &conn,
+        args,
+        (scope_type == "persona").then_some("persona_id is required for scope 'persona'"),
+    )?;
+
     let id = uuid::Uuid::new_v4().to_string();
     let now = chrono::Utc::now().to_rfc3339();
     let knowledge_type = "agent_annotation";
-    let pattern_key = format!("{}:{}:mcp", scope_type, scope_id.unwrap_or("_global"));
+    // Keyed by the note's text (as the app-side writer keys annotations), so a
+    // second, different note in the same scope is a new row, not an overwrite;
+    // the same note again only bumps its count.
+    let pattern_key = format!(
+        "{}:{}:mcp:{}",
+        scope_type,
+        scope_id.unwrap_or("_global"),
+        annotation_text_key(note)
+    );
 
     conn.execute(
         "INSERT INTO execution_knowledge
@@ -2732,5 +2835,114 @@ mod driver_tool_tests {
             &pool,
         );
         assert_eq!(bad["isError"], json!(true));
+    }
+}
+
+#[cfg(test)]
+mod annotate_tool_tests {
+    use super::call_tool;
+    use super::McpDbPool;
+    use serde_json::{json, Value};
+
+    fn pool_with_persona() -> Result<(McpDbPool, String), String> {
+        let pool = McpDbPool::from_pool(crate::db::init_test_db().map_err(|e| e.to_string())?);
+        let created = call_tool(
+            "personas_create",
+            &json!({ "name": "Annotator", "system_prompt": "x" }),
+            &pool,
+        );
+        let obj: Value = serde_json::from_str(created["content"][0]["text"].as_str().unwrap_or(""))
+            .map_err(|e| format!("create: {e}: {created}"))?;
+        let pid = obj["id"].as_str().ok_or("no id")?.to_string();
+        Ok((pool, pid))
+    }
+
+    fn annotation_texts(pool: &McpDbPool) -> Result<Vec<String>, String> {
+        let conn = pool.get()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT annotation_text FROM execution_knowledge
+                 WHERE knowledge_type = 'agent_annotation' ORDER BY annotation_text",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>("annotation_text"))
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        Ok(rows)
+    }
+
+    #[test]
+    fn a_persona_scoped_note_with_no_persona_is_refused() -> Result<(), String> {
+        let (pool, _pid) = pool_with_persona()?;
+        let out = call_tool(
+            "personas_annotate",
+            &json!({ "scope": "persona", "note": "prefers terse replies" }),
+            &pool,
+        );
+        assert_eq!(out["isError"], json!(true), "{out}");
+        assert!(out.to_string().contains("persona_id"), "{out}");
+        assert!(annotation_texts(&pool)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn two_notes_in_one_scope_both_survive() -> Result<(), String> {
+        let (pool, _pid) = pool_with_persona()?;
+        for note in [
+            "foo paginates from 0",
+            "foo rate-limits at 10/s",
+            "foo paginates from 0",
+        ] {
+            let out = call_tool(
+                "personas_annotate",
+                &json!({ "scope": "tool:foo", "note": note }),
+                &pool,
+            );
+            assert_eq!(out["isError"], json!(false), "{out}");
+        }
+        assert_eq!(
+            annotation_texts(&pool)?,
+            vec![
+                "foo paginates from 0".to_string(),
+                "foo rate-limits at 10/s".to_string()
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_unknown_persona_id_is_rejected() -> Result<(), String> {
+        let (pool, _pid) = pool_with_persona()?;
+        let out = call_tool(
+            "personas_annotate",
+            &json!({ "scope": "global", "note": "n", "persona_id": "no-such-persona" }),
+            &pool,
+        );
+        assert_eq!(out["isError"], json!(true), "{out}");
+        assert!(annotation_texts(&pool)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_named_persona_owns_its_persona_scoped_note() -> Result<(), String> {
+        let (pool, pid) = pool_with_persona()?;
+        let out = call_tool(
+            "personas_annotate",
+            &json!({ "scope": "persona", "note": "likes tables", "persona_id": pid }),
+            &pool,
+        );
+        assert_eq!(out["isError"], json!(false), "{out}");
+        let conn = pool.get()?;
+        let owner: String = conn
+            .query_row(
+                "SELECT persona_id FROM execution_knowledge WHERE annotation_text = 'likes tables'",
+                [],
+                |r| r.get("persona_id"),
+            )
+            .map_err(|e| e.to_string())?;
+        assert_eq!(owner, pid);
+        Ok(())
     }
 }

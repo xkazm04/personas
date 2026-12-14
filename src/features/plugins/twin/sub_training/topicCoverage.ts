@@ -2,10 +2,9 @@ import { TRAINING_TOPIC_PRESETS } from './topicPresets';
 import type { TwinPendingMemory } from '@/lib/bindings/TwinPendingMemory';
 
 /**
- * Topic-coverage scoring shared by NextMovesPanel (the post-session "where
- * to go next" recommendation) and the TrainingAtelier topic deck (a coverage
- * pill on each preset card, so the user sees which areas are thin BEFORE
- * picking — not just after a session finishes).
+ * Topic-coverage scoring for the twin blueprint and the experience topic deck
+ * (a coverage pill on each preset card, so the user sees which areas are thin
+ * BEFORE picking).
  *
  * Coverage is scored from the PRESET a session was actually run under, and
  * falls back to a keyword match only for memories no session tagged.
@@ -69,9 +68,7 @@ const PRESET_IDS = new Set<string>(TRAINING_TOPIC_PRESETS.map((p) => p.id));
  * The `key_facts_json` payload for one saved training pair.
  *
  * The pairs stay in it. Earlier saves wrote a bare `[{ q, a }]` array and this
- * wraps rather than replaces that, so no information is lost and the one
- * existing reader (`useTrainingMomentum`, which greps for `session_summary`)
- * is unaffected.
+ * wraps rather than replaces that, so no information is lost.
  */
 export function trainingQaFacts(
   pairs: { q: string; a: string }[],

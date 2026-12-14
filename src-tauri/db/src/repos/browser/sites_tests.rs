@@ -216,6 +216,94 @@ fn set_scan_files_a_report_and_refuses_an_unparsable_one() {
     assert!(matches!(err, AppError::Serde(_)), "got {err:?}");
 }
 
+/// A scan the process stopped in the middle of leaves the row `running`; the
+/// boot reconciliation fails it so a rescan is accepted again, and leaves
+/// every row that is not `running` exactly as it was.
+#[test]
+fn boot_reconciliation_fails_a_scan_left_running_and_touches_nothing_else() {
+    let p = pool();
+    let interrupted_first = "https://first.example";
+    let interrupted_rescan = "https://rescan.example";
+    let proposed = "https://proposed.example";
+    let confirmed = "https://confirmed.example";
+    for o in [interrupted_first, interrupted_rescan, proposed, confirmed] {
+        upsert(&p, input(o)).unwrap();
+    }
+    let prior = BrowserSiteScan {
+        tier: 2,
+        notes: "prior survey".into(),
+        ..Default::default()
+    };
+    let prior_json = serde_json::to_string(&prior).unwrap();
+
+    set_scan(
+        &p,
+        interrupted_first,
+        BrowserScanStatus::Running,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    set_scan(
+        &p,
+        interrupted_rescan,
+        BrowserScanStatus::Running,
+        Some(2),
+        Some(&prior_json),
+        None,
+    )
+    .unwrap();
+    let at = Some(1_700_000_000_000);
+    set_scan(
+        &p,
+        proposed,
+        BrowserScanStatus::Proposed,
+        Some(1),
+        Some(&prior_json),
+        at,
+    )
+    .unwrap();
+    set_scan(
+        &p,
+        confirmed,
+        BrowserScanStatus::Confirmed,
+        Some(2),
+        Some(&prior_json),
+        at,
+    )
+    .unwrap();
+    let proposed_before = get(&p, proposed).unwrap().unwrap();
+    let confirmed_before = get(&p, confirmed).unwrap().unwrap();
+
+    assert_eq!(fail_interrupted_scans(&p).unwrap(), 2);
+
+    let first = get(&p, interrupted_first).unwrap().unwrap();
+    assert_eq!(first.scan_status, BrowserScanStatus::Failed);
+    assert_eq!(first.scan_tier, None, "the tier is left alone");
+    assert_eq!(
+        first.scan_report.expect("the reason is on the row").notes,
+        INTERRUPTED_SCAN_NOTE
+    );
+
+    let rescan = get(&p, interrupted_rescan).unwrap().unwrap();
+    assert_eq!(rescan.scan_status, BrowserScanStatus::Failed);
+    assert_eq!(rescan.scan_tier, Some(2));
+    assert_eq!(
+        rescan.scan_report.expect("the prior report is kept").notes,
+        "prior survey"
+    );
+
+    let proposed_after = get(&p, proposed).unwrap().unwrap();
+    assert_eq!(proposed_after.scan_status, BrowserScanStatus::Proposed);
+    assert_eq!(proposed_after.scan_at, proposed_before.scan_at);
+    let confirmed_after = get(&p, confirmed).unwrap().unwrap();
+    assert_eq!(confirmed_after.scan_status, BrowserScanStatus::Confirmed);
+    assert_eq!(confirmed_after.scan_at, confirmed_before.scan_at);
+
+    assert_eq!(fail_interrupted_scans(&p).unwrap(), 0, "idempotent");
+}
+
 /// A blob that cannot be read as a tool-class map falls back to NO overrides
 /// — the tightest reading, because an absent override leaves the declared
 /// class standing. The row stays readable either way.

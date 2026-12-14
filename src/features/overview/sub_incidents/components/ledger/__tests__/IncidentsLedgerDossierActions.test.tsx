@@ -24,6 +24,8 @@ function incident(status: string): AuditIncident {
     resolvedAt: null,
     resolutionNote: null,
     continuedAt: null,
+    continuationOutcome: null,
+    continuationExecutionId: null,
     createdAt: '2026-10-19T12:00:00.000Z',
   };
 }

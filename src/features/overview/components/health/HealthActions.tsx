@@ -28,6 +28,8 @@ export interface HealthActionDeps {
   nodeState: InstallState;
   claudeState: InstallState;
   install: (target: 'node' | 'claude_cli' | 'all') => void;
+  /** Stops the install in flight; the detail form's progress strip offers it. */
+  cancelInstall: () => void;
   authLoading: boolean;
   authError: string | null;
   onSignIn: () => void;
@@ -49,11 +51,11 @@ export function HealthAction({ item, deps, compact }: {
   switch (item.id) {
     case 'node':
       return item.installable
-        ? <InstallButton checkId="node" status={item.status} installState={deps.nodeState} onInstall={() => deps.install('node')} compact={compact} />
+        ? <InstallButton checkId="node" status={item.status} installState={deps.nodeState} onInstall={() => deps.install('node')} onCancel={deps.cancelInstall} compact={compact} />
         : null;
     case 'claude_cli':
       return item.installable
-        ? <InstallButton checkId="claude_cli" status={item.status} installState={deps.claudeState} onInstall={() => deps.install('claude_cli')} compact={compact} />
+        ? <InstallButton checkId="claude_cli" status={item.status} installState={deps.claudeState} onInstall={() => deps.install('claude_cli')} onCancel={deps.cancelInstall} compact={compact} />
         : null;
     case 'ollama_api_key':
       return (

@@ -384,6 +384,7 @@ pub fn get_summary_by_execution(
                 failed,
                 critical_failures: 0,
                 first_critical_failure: None,
+                not_evaluated: None,
                 results,
             })
         }

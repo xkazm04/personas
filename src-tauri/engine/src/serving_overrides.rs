@@ -234,9 +234,6 @@ pub enum Mechanism {
     TeamUseCaseModelOverride,
     /// The team orchestrator's own copy of the capability model floor.
     TeamCapabilityModelFloor,
-    /// A pipeline node's `model_profile_override` replaces the member's profile
-    /// for that node's run.
-    PipelineNodeModelOverride,
     /// A dry-run preview applies a use-case `model_override` (never spawns, but
     /// it is what the operator is shown the run *would* use).
     DryRunUseCaseOverride,
@@ -376,7 +373,7 @@ pub enum Mechanism {
 impl Mechanism {
     /// Every mechanism. [`Self::assert_all_covered`] proves this covers the
     /// enum at compile time.
-    pub const ALL: [Mechanism; 50] = [
+    pub const ALL: [Mechanism; 49] = [
         Mechanism::ByomPolicySubstitution,
         Mechanism::FailoverCandidateModel,
         Mechanism::RemoteHttpEngineBypass,
@@ -386,7 +383,6 @@ impl Mechanism {
         Mechanism::CharterDifficultyRoutingFill,
         Mechanism::TeamUseCaseModelOverride,
         Mechanism::TeamCapabilityModelFloor,
-        Mechanism::PipelineNodeModelOverride,
         Mechanism::DryRunUseCaseOverride,
         Mechanism::HealingForcedOpus,
         Mechanism::DirectorModelBackfill,
@@ -446,7 +442,6 @@ impl Mechanism {
                 Mechanism::CharterDifficultyRoutingFill => {}
                 Mechanism::TeamUseCaseModelOverride => {}
                 Mechanism::TeamCapabilityModelFloor => {}
-                Mechanism::PipelineNodeModelOverride => {}
                 Mechanism::DryRunUseCaseOverride => {}
                 Mechanism::HealingForcedOpus => {}
                 Mechanism::DirectorModelBackfill => {}
@@ -506,7 +501,6 @@ impl Mechanism {
             }
             Self::TeamUseCaseModelOverride => "the team orchestrator's use-case model override",
             Self::TeamCapabilityModelFloor => "the team orchestrator's capability model floor",
-            Self::PipelineNodeModelOverride => "a pipeline node's model_profile_override",
             Self::DryRunUseCaseOverride => "a dry-run preview applies a use-case override",
             Self::HealingForcedOpus => "AI healing forces an Opus id, unbudgeted",
             Self::DirectorModelBackfill => "the Director seed backfills a model pin",
@@ -566,7 +560,6 @@ impl Mechanism {
             | Self::CharterDifficultyRoutingFill
             | Self::TeamUseCaseModelOverride
             | Self::TeamCapabilityModelFloor
-            | Self::PipelineNodeModelOverride
             | Self::DryRunUseCaseOverride
             | Self::HealingForcedOpus
             | Self::DirectorModelBackfill
@@ -701,11 +694,6 @@ impl Mechanism {
             Self::TeamCapabilityModelFloor => &[Site {
                 file: "src/engine/team_assignment_orchestrator.rs",
                 marker: "if persona.model_profile.is_none() {",
-                family: Some((Family::ModelProfileSubstitution, 1)),
-            }],
-            Self::PipelineNodeModelOverride => &[Site {
-                file: "src/engine/pipeline_executor.rs",
-                marker: "node_config.model_profile_override",
                 family: Some((Family::ModelProfileSubstitution, 1)),
             }],
             Self::DryRunUseCaseOverride => &[Site {

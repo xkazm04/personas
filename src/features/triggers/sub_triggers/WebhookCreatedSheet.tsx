@@ -22,6 +22,7 @@ import { CopyButton } from '@/features/shared/components/buttons/CopyButton';
 import { Button } from '@/features/shared/components/buttons';
 import { useTranslation } from '@/i18n/useTranslation';
 import { getWebhookUrl, IS_WEBHOOK_LOCALHOST } from '@/lib/utils/platform/triggerConstants';
+import { buildSignedCurlSample } from './webhookCurlSample';
 
 export interface WebhookCreatedSheetProps {
   /** Id of the trigger that was just created — the URL's only variable part. */
@@ -33,17 +34,9 @@ export interface WebhookCreatedSheetProps {
   onOpenRelay?: () => void;
 }
 
-/** The signed request a sender has to reproduce, as a copy-pasteable script. */
-export function buildSignedCurlSample(url: string, secret: string): string {
-  return [
-    `BODY='{"event":"ping"}'`,
-    `SIG=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac '${secret}' | sed 's/^.* //')`,
-    `curl -X POST ${url} \\`,
-    `  -H 'Content-Type: application/json' \\`,
-    `  -H "x-hub-signature-256: sha256=$SIG" \\`,
-    `  -d "$BODY"`,
-  ].join('\n');
-}
+// The builder lives beside this file so the drawer's later sample is the same
+// script (with a placeholder secret); re-exported for existing importers.
+export { buildSignedCurlSample };
 
 export function WebhookCreatedSheet({ triggerId, secret, onClose, onOpenRelay }: WebhookCreatedSheetProps) {
   const { t } = useTranslation();

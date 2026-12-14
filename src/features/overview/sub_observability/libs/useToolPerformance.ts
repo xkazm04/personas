@@ -12,7 +12,20 @@ import { getToolPerformanceSummary } from '@/api/agents/tools';
 import type { ToolPerformanceSummary } from '@/lib/bindings/ToolPerformanceSummary';
 import { silentCatch } from '@/lib/silentCatch';
 
-const LIMIT = 8;
+/**
+ * The backend's own default range (`get_tool_performance_summary`, `limit.unwrap_or(50)`), ranked
+ * by run count. This was 8: the layer-1 card then counted, summed and graded health over the 8
+ * busiest tools only, so a rarely used tool failing every run never entered the read and the
+ * Tools mark stayed green. A window with more distinct tools than this is still cut; the section
+ * says so (`isToolReadCapped`) rather than adding a second query.
+ */
+export const TOOL_PERFORMANCE_LIMIT = 50;
+const LIMIT = TOOL_PERFORMANCE_LIMIT;
+
+/** True when the read came back full, so tools beyond the busiest LIMIT may be missing. */
+export function isToolReadCapped(rows: readonly unknown[]): boolean {
+  return rows.length >= TOOL_PERFORMANCE_LIMIT;
+}
 
 export interface ToolPerformance {
   rows: ToolPerformanceSummary[];

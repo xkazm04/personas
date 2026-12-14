@@ -1,23 +1,44 @@
 import type { EngineKind } from '@/lib/bindings/EngineKind';
 import type { TaskComplexity, ByomPolicy } from '@/api/system/byom';
 
-// The provider IDs come from the Rust-generated EngineKind binding. The label
+// The CLI engine IDs come from the Rust-generated EngineKind binding. The label
 // map is intentionally exhaustive, so tsc fails if Rust adds/removes a variant
 // without updating the BYOM UI metadata.
-export interface ProviderOption {
-  id: EngineKind;
-  label: string;
-}
-
 const ENGINE_LABELS_BY_KIND = {
   claude_code: 'Claude Code',
 } satisfies Record<EngineKind, string>;
 
-export const PROVIDER_OPTIONS: ProviderOption[] = (
+// Remote-HTTP providers the policy lists can name. They are not CLI engines
+// (no EngineKind variant), but the runner checks a remote run against the
+// allowed/blocked lists and compliance rules, and audits it under this id.
+// The id list is owned by the backend (REMOTE_HTTP_PROVIDERS, db crate
+// byom.rs); __tests__/byomRemoteProviders.test.ts reads that list from the
+// Rust source at run time and fails on any difference.
+const REMOTE_PROVIDER_LABELS = {
+  qwen: 'Qwen Cloud',
+} as const;
+
+export type RemoteProviderId = keyof typeof REMOTE_PROVIDER_LABELS;
+export type ProviderId = EngineKind | RemoteProviderId;
+
+export interface ProviderOption {
+  id: ProviderId;
+  label: string;
+}
+
+/** CLI engines only: what a routing rule can select (routing never picks a remote provider). */
+export const ROUTING_PROVIDER_OPTIONS: ProviderOption[] = (
   Object.entries(ENGINE_LABELS_BY_KIND) as [EngineKind, string][]
 ).map(([id, label]) => ({ id, label }));
 
+/** Every provider a policy's allowed/blocked lists and compliance rules can name. */
+export const PROVIDER_OPTIONS: ProviderOption[] = [
+  ...ROUTING_PROVIDER_OPTIONS,
+  ...(Object.entries(REMOTE_PROVIDER_LABELS) as [RemoteProviderId, string][]).map(([id, label]) => ({ id, label })),
+];
+
 const KNOWN_PROVIDERS = new Set<string>(PROVIDER_OPTIONS.map((p) => p.id));
+const ROUTABLE_PROVIDERS = new Set<string>(ROUTING_PROVIDER_OPTIONS.map((p) => p.id));
 
 const COMPLEXITY_LABELS_BY_KIND = {
   simple: { label: 'Simple', description: 'Formatting, linting, small edits' },
@@ -32,8 +53,8 @@ export const COMPLEXITY_OPTIONS: { id: TaskComplexity; label: string; descriptio
   ][]
 ).map(([id, meta]) => ({ id, ...meta }));
 
-/** Lookup map derived from Rust-generated EngineKind values. */
-export const ENGINE_LABELS: Record<string, string> = ENGINE_LABELS_BY_KIND;
+/** Provider id -> label, for CLI engines and remote providers (audit rows carry either). */
+export const ENGINE_LABELS: Record<string, string> = { ...ENGINE_LABELS_BY_KIND, ...REMOTE_PROVIDER_LABELS };
 
 // =============================================================================
 // Inline policy validation (mirrors ByomPolicy::validate() in byom.rs)
@@ -163,7 +184,9 @@ export function validateByomPolicy(policy: ByomPolicy, describe: PolicyWarningDe
   for (const [i, rule] of policy.routing_rules.entries()) {
     if (!rule.enabled) continue;
     const provider = rule.provider;
-    if (!KNOWN_PROVIDERS.has(provider)) {
+    // Routing selects among CLI engines only (Rust parses rule.provider as an
+    // EngineKind), so a remote id is as inert here as a typo.
+    if (!ROUTABLE_PROVIDERS.has(provider)) {
       warnings.push({
         severity: 'info',
         ruleType: 'routing',

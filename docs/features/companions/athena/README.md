@@ -549,6 +549,8 @@ legitimately invisible — stub `setPendingDecision` to observe it in isolation.
 
 ### Attention bar — two levels instead of six stacks
 
+**Defaults and fading (2026-12-11).** The `nudges` group is expanded by default beside `blocked`; a saved choice still wins, so an install that already saved the old default shows the chip until it is clicked once. A nudge kind whose last four delivered nudges all aged out untouched goes quiet for 7 days and then gets one probe; an engage or a dismiss resets it. Scheduled check-ins, one-shot kinds and kinds that report a live fault (`incident_blocker`, `credential_reauth`, `fleet_failed`, `fleet_stuck_dispatched`) never fade. A goal nudge that expired unengaged is not re-created for 7 days.
+
 Six independent surfaces used to pin themselves above the transcript unconditionally: MCP pending requests, the chat decision card, assignment cards, the autonomous-actions ledger, and one full `ProactiveCard` per nudge. On a busy day that pushed the actual conversation off screen, which is the opposite of what a chat window is for.
 
 **Level 1** is `attention/AttentionBar.tsx` — a single row of count chips, one per kind that currently has anything in it, and nothing at all when Athena is quiet. **Level 2** is the cards themselves, rendered only when their chip is toggled on.
@@ -662,6 +664,8 @@ Status is honest in both directions. A cycle that never reaches `finish_cycle` *
 
 ### Forgetting, reconciling and the health signals
 
+**What a delete removes (2026-12-11).** Deleting an episode, or resetting a conversation with wipe, removes its node, keyword-index row and vector in one transaction. A wipe also moves that conversation's markdown into `episodes-archive-<timestamp>/` in the brain folder (archived, never deleted) so the next reconcile cannot bring it back. Keyword rows with no node are swept once per app start. Brain health reports keyword-index coverage per node kind and flags a kind below 90%; doctrine nodes always get their keyword row, so the docs are searchable without the vector lane. `companion_quarantine_brain_residue` (dry run first) moves test-fixture residue into `_quarantine-<date>/` with a manifest; test builds refuse to resolve the real brain home at all.
+
 **Memory can age out.** Decay lowers an unused fact's importance by one per unused month and floors
 it at 1, while the retrieval gate admits anything above 0 — a floor of one against a gate at zero,
 so no fact could ever leave retrieval. A fact that reaches the floor and stays unrecalled past its
@@ -697,6 +701,8 @@ being scheduled". The counters also carry a conversation-only episode count besi
 total, using the same machine exclusion the recency lane applies.
 
 ### The sleep cycle — memory maintenance that runs on its own
+
+**After a failed reconcile (2026-12-11).** When the compress leg committed and the reconcile leg then failed, the cycle stays `failed` but the next cycle starts after that window instead of compressing it again. The facts from that window are not queued for a later reconcile; the cycle report says so. A model reply that prints a second, corrected JSON object is parsed from the last complete object.
 
 Every maintenance capability under `brain/` used to be reachable only from a button, and the Memory tab's own doc comment said so: *"these are manual maintenance passes; nothing here runs on a schedule."* `companion_consolidation` held **0 rows in 77 days**. `brain/sleep_cycle/` (split out of the former single-file `sleep_cycle.rs`: `admission.rs`, `limits.rs`, `phases.rs`, `apply.rs`, `pressure.rs`, `report.rs`, `run.rs`, `sync_inbox.rs`, `prompts.rs`, `parse.rs`) is the pass that walks those organs unattended. Every number quoted below lives in `sleep_cycle/limits.rs`.
 
@@ -767,6 +773,8 @@ Because the bundle carries text and never vectors, everything imported starts un
 
 ## Identity layer (`identity.md`, F1 — direction 7)
 
+**Seeding from stored facts (2026-12-11).** `companion_seed_identity` drafts additions to `identity.md` from Athena's live user-scope facts and files them as ONE `update_identity` approval. It runs only on demand, writes nothing itself, cites the fact ids behind every line, drops any line that cites an unknown fact or a section the file does not have, and files nothing while an `update_identity` approval is already pending. There is no button for it yet; it is a command.
+
 `~/.personas/companion-brain/identity.md` is the evolving profile of the user (and Athena's self-model), read into **every** system prompt by `prompt/build.rs` (the former single-file `prompt.rs` is now the `companion/prompt/` module: `build.rs`, `addenda.rs`, `indexes.rs`, `projects.rs`, `scene.rs`, `memory.rs`, `recall.rs`, `capabilities.rs`, `devices.rs`, `budget.rs`, `compose.rs`, `recall_preview.rs`). It grows by **anchored diffs**, never a whole-file rewrite: the engine in `src-tauri/src/companion/brain/identity.rs` parses the doc into sections (`# heading / ## heading` path) and applies `AppendBullet` / `ReplaceBullet` / `RemoveBullet` against one bullet under a named section, leaving the rest untouched.
 
 - **Athena's writes** go through the `update_identity` op — **approval-gated** in manual mode (it was one of the ops deliberately kept off the retired `AUTOAPPROVE_ALLOWLIST`, like `update_dev_goal`; since 2026-08-10 autonomous mode fires it like everything else — see “Approvals and navigation”). Two param modes: `diffs: [{section, op, anchor_text?, new_text?, rationale}]` (≤5, the preferred incremental path — each bullet should cite its source episode ids; structurally validated in `dispatcher/dispatch.rs:2128`, anchor-existence checked at execute time with partial-failure reporting) and `content: "..."` (a full rewrite, reserved for the intake first draft). `execute_update_identity` (`commands/companion/approvals/approval_exec_core.rs:59`) backs up the prior file (`identity.bak-<ts>.md`) before every write and bumps the `updated` frontmatter. Constitution **v37** teaches the op + the discipline (evidence-only, one focused diff, never journal).
@@ -776,6 +784,8 @@ Because the bundle carries text and never vectors, everything imported starts un
 - **Spend the profile (F4).** The profile must visibly change behavior or it's dead weight. Three ways it does: (1) **Budget modulation** — `proactive/budget.rs` adjusts each per-kind attention cap by ±1 from 30-day engagement (dismissed ≥80% → −1, engaged ≥60% → +1, n≥5, within bounds), so a kind the user reliably dismisses gets quieter on its own. It only changes card *frequency* — never the message-triage safety floor (high/urgent/critical) or the global ceiling. (2) **Transparency** — `companion_get_adaptations` surfaces the active modulations as a "What Athena adapts" caption in the identity DetailView. (3) **Correction loop** — a per-bullet **"That's wrong"** affordance (`companion_correct_identity_claim`) records a correction episode (feeding Athena's "What I've gotten wrong" self-model) and proposes a one-click `RemoveBullet` approval — corrections are the highest-value profile signal, so they're one click.
 
 ## Conversation flow
+
+**A turn that did not complete (2026-12-11).** A user message whose turn errored, or was cut off when the app stopped, carries `turnFailure` (`failed` / `interrupted`) on both transcript queries. Fusion shows one sentence under that message and a Retry on the newest ask, which re-sends that message's own text. Cut-off turns are detected once per app start (a user message with no reply and no ledger row, older than the 25-minute turn timeout, within the last 7 days).
 
 1. Frontend sends `companion_send_message` with the user message and a `voiceEnabled` flag.
 2. Backend drives the companion runtime and streams progress through `companion://stream`.
@@ -805,6 +815,8 @@ Athena runs **many conversations at once — one mind, many threads.** Each conv
 - **Visual is orb state; the name is in chat.** When a **background** thread finishes, `useConversationRoster` pulses the orb's message reaction — a state change, not a text surface. *Which* thread replied is carried by the footer/orb thread-attention badge (count of other threads awaiting you) and, at full fidelity, by the conversation switcher inside chat. This replaced a named footer-notice popover: naming a thread is full information, and full information belongs in the chat window (see "Two dimensions").
 
 ## Approvals and navigation
+
+**Records and expiry (2026-12-11).** Every resolution stamps who decided into the row payload (`decidedBy`: `operator`, `autopilot`, `sweep`, beside the existing `operator-api:<key>` and `policy:<id>`), and machine supersedes carry a reason. A pending row older than 24 hours is written as `expired` once per app start instead of only being hidden. A card whose action failed shows the failure and one Dismiss. Under autonomous mode `fleet_broadcast` and `fleet_redirect_op` fire only when Athena holds the grant on every target session (an unresolvable target defers to the operator), and `canvas_dispatch` / `canvas_group_dispatch` pass the same boldness bar as the spawn and dispatch they wrap. A `propose_action` the dispatcher refuses now reaches Athena on her next turn with the kind and the reason.
 
 Athena actions can create pending approvals. The panel lists them through `companion_list_pending_approvals` and resolves them through `companion_approve_action` or `companion_reject_action`.
 

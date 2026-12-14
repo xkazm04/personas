@@ -571,16 +571,22 @@ pub(super) fn run(conn: &Connection) -> Result<(), AppError> {
 
     // -- eval_method column on all lab result tables ----------------------------
     // Tracks whether scores came from full LLM evaluation, heuristic fallback, or timeout.
+    // Guarded rather than absorbed: the discarded Result used to eat
+    // "duplicate column" on every boot and "no such table" for
+    // lab_eval_results (created later, in e01 — e40 adds its column), which
+    // were the only errors ever measured here and hid anything else.
     for table in &[
         "lab_arena_results",
         "lab_ab_results",
         "lab_matrix_results",
         "lab_eval_results",
     ] {
-        let _ = ddl_step(
-            conn,
-            &format!("ALTER TABLE {table} ADD COLUMN eval_method TEXT;"),
-        );
+        if has_table(conn, table)? && !has_column(conn, table, "eval_method")? {
+            ddl_step(
+                conn,
+                &format!("ALTER TABLE {table} ADD COLUMN eval_method TEXT;"),
+            )?;
+        }
     }
 
     // -- adoption_answers column on build_sessions --------------------------------

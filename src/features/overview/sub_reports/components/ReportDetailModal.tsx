@@ -16,6 +16,7 @@ import {
   useLinkedReviews,
   useReportFeedback,
 } from '../libs/useReportDetail';
+import { useFeedbackReply } from '../libs/useFeedbackReply';
 import {
   ReportTitle,
   ReportSubtitle,
@@ -84,6 +85,7 @@ export function ReportDetailModal({
   const { linkedReviews, reviewsLoading, resolvingReviewId, resolveReview } =
     useLinkedReviews(message);
   const feedback = useReportFeedback(message);
+  const feedbackReply = useFeedbackReply(message.id);
   const resetFeedback = feedback.reset;
 
   useEffect(() => {
@@ -220,6 +222,7 @@ export function ReportDetailModal({
               setFeedbackText: feedback.setFeedbackText,
               improving: feedback.improving,
               onImprove: feedback.improve,
+              reply: feedbackReply,
             }}
           />
 

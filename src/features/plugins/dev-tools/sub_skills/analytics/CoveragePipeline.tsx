@@ -10,26 +10,20 @@ import { useEffect, useMemo, useState } from 'react';
 import { useProgressiveReveal } from '@/hooks/utility/interaction/useProgressiveReveal';
 import { Info, PlayCircle, Workflow } from 'lucide-react';
 
-import { exportBacklogDigest, listContexts, listMemoryNodes, type DevContext } from '@/api/devTools/devTools';
+import { exportBacklogDigest, listContexts, memoryCoverage, type DevContext } from '@/api/devTools/devTools';
 import { Button } from '@/features/shared/components/buttons';
 import { Tooltip } from '@/features/shared/components/display/Tooltip';
 import { silentCatch } from '@/lib/silentCatch';
 import { useTranslation } from '@/i18n/useTranslation';
 
 import { matchAgentsToContext, presetByAgentKey } from '../../constants/presetSkills';
+import { rankByCoverage, type PipelineRow } from './coverageRanking';
 
 /** Default rows pre-selected per run — keeps a click-through dispatch bounded. */
 const DEFAULT_SELECTED = 5;
 /** Bundle chips shown before collapsing into a "+n" tail. */
 const MAX_BUNDLE_CHIPS = 6;
 
-interface PipelineRow {
-  context: DevContext;
-  /** Matched lens KEYS for this context (agent keys, best match first). */
-  lenses: string[];
-  /** Fresh Memory-Ledger nodes attributed to this context (30d) — 0 = uncovered. */
-  freshNodes: number;
-}
 
 /** One lens chip — the preset's icon in its color, tooltip = lens label. */
 function LensChip({ lensKey }: { lensKey: string }) {
@@ -59,6 +53,7 @@ export function CoveragePipeline({ projectId, busy, onDispatch }: {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [dispatched, setDispatched] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(true);
+  const [coverageFailed, setCoverageFailed] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -66,25 +61,17 @@ export function CoveragePipeline({ projectId, busy, onDispatch }: {
     setDispatched(new Set());
     Promise.all([
       listContexts(projectId).catch((e) => { silentCatch('coveragePipeline contexts')(e); return [] as DevContext[]; }),
-      // Fresh-first active ledger nodes — counted per context to rank rows.
-      listMemoryNodes(projectId, null, 500).catch((e) => { silentCatch('coveragePipeline nodes')(e); return []; }),
-    ]).then(([ctx, nodes]) => {
+      // Per-context fresh counts from one grouped read over the same 30-day
+      // window as the header's `covered`. A failed read stays a failure
+      // (null), never "every context at 0".
+      memoryCoverage(projectId).catch((e) => { silentCatch('coveragePipeline coverage')(e); return null; }),
+    ]).then(([ctx, coverage]) => {
       if (!alive) return;
-      const freshByContext = new Map<string, number>();
-      for (const n of nodes) {
-        if (!n.contextId) continue;
-        freshByContext.set(n.contextId, (freshByContext.get(n.contextId) ?? 0) + 1);
-      }
-      const built: PipelineRow[] = ctx
-        .map((c) => ({
-          context: c,
-          lenses: matchAgentsToContext(c),
-          freshNodes: freshByContext.get(c.id) ?? 0,
-        }))
-        // Least-covered first — the pipeline's whole point.
-        .sort((a, b) => a.freshNodes - b.freshNodes || a.context.name.localeCompare(b.context.name));
+      const built = rankByCoverage(ctx, coverage, matchAgentsToContext);
       setRows(built);
-      setSelected(new Set(built.slice(0, DEFAULT_SELECTED).map((r) => r.context.id)));
+      setCoverageFailed(coverage === null);
+      // Nothing is pre-selected when coverage could not be read.
+      setSelected(new Set(coverage ? built.slice(0, DEFAULT_SELECTED).map((r) => r.context.id) : []));
       setLoading(false);
     });
     return () => { alive = false; };
@@ -146,6 +133,10 @@ export function CoveragePipeline({ projectId, busy, onDispatch }: {
         ) : rows.length === 0 ? (
           <p className="typo-caption text-ink-3 py-6 text-center">{d.skills_pipeline_no_contexts}</p>
         ) : (
+          <>
+          {coverageFailed && (
+            <p role="alert" className="typo-caption text-status-warning py-1.5">{d.skills_pipeline_coverage_unreadable}</p>
+          )}
           <ul>
             {rows.slice(0, reveal.count).map((r) => {
               const done = dispatched.has(r.context.id);
@@ -160,9 +151,11 @@ export function CoveragePipeline({ projectId, busy, onDispatch }: {
                     aria-label={r.context.name}
                   />
                   <span className="typo-caption text-foreground truncate flex-1 min-w-0">{r.context.name}</span>
-                  <span className="typo-label text-ink-3 num flex-shrink-0">
-                    {tx(d.skills_pipeline_fresh_nodes, { n: r.freshNodes })}
-                  </span>
+                  {r.freshNodes !== null && (
+                    <span className="typo-label text-ink-3 num flex-shrink-0">
+                      {tx(d.skills_pipeline_fresh_nodes, { n: r.freshNodes })}
+                    </span>
+                  )}
                   {/* The lens BUNDLE the sweep will evaluate — one chip per lens. */}
                   <span className="flex items-center gap-1 flex-shrink-0">
                     {r.lenses.slice(0, MAX_BUNDLE_CHIPS).map((lens) => <LensChip key={lens} lensKey={lens} />)}
@@ -177,6 +170,7 @@ export function CoveragePipeline({ projectId, busy, onDispatch }: {
               );
             })}
           </ul>
+          </>
         )}
       </div>
     </section>

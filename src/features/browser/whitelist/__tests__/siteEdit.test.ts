@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { BrowserSite } from '../../types';
-import { draftFromSite, parseBudget, planSiteWrites } from '../siteEdit';
+import { draftFromSite, parseBudget, planSiteWrites, type SiteEditDraft, type SiteWrite } from '../siteEdit';
 
 function site(patch: Partial<BrowserSite> = {}): BrowserSite {
   return {
@@ -44,7 +44,7 @@ describe('draftFromSite', () => {
   });
 
   // The ledger's WritesChip counts every stored override; a scan that is
-  // running (Rust nulls `scanReport` while it runs), failed, or no longer
+  // running or failed with no earlier report (a first scan), or no longer
   // lists the tool must not hide an override the operator can then never clear.
   it('lists a stored override even when the current scan does not report that tool', () => {
     const unscanned = site({ scanReport: null, overrides: { submit_form: 'gated' } });
@@ -120,5 +120,111 @@ describe('planSiteWrites', () => {
   it('never writes an invalid budget', () => {
     const s = site();
     expect(planSiteWrites(s, { ...draftFromSite(s), budget: 'abc' })).toEqual([]);
+  });
+});
+
+describe('planSiteWrites ordering: tighten first, loosen last', () => {
+  it('forces a tool to ask first before it binds a credential', () => {
+    const s = site();
+    const writes = planSiteWrites(s, { ...draftFromSite(s), credentialId: 'cred-1', gated: { delete_item: true, search: false } });
+    expect(writes).toEqual([
+      { kind: 'override', tool: 'delete_item', gated: true },
+      { kind: 'credential', credentialId: 'cred-1' },
+    ]);
+  });
+
+  it('plans a budget decrease before a credential bind', () => {
+    const s = site();
+    const writes = planSiteWrites(s, { ...draftFromSite(s), budget: '10', credentialId: 'cred-1' });
+    expect(writes).toEqual([
+      { kind: 'upsert', label: null, budget: 10 },
+      { kind: 'credential', credentialId: 'cred-1' },
+    ]);
+  });
+
+  it('plans a budget increase after every tightening', () => {
+    const s = site({ credentialId: 'cred-1', overrides: { search: 'gated' } });
+    const writes = planSiteWrites(s, {
+      ...draftFromSite(s),
+      budget: '90',
+      credentialId: null,
+      gated: { delete_item: true, search: false },
+    });
+    expect(writes).toEqual([
+      { kind: 'override', tool: 'delete_item', gated: true },
+      { kind: 'credential', credentialId: null },
+      { kind: 'upsert', label: null, budget: 90 },
+      { kind: 'override', tool: 'search', gated: false },
+    ]);
+  });
+
+  it('puts a rename with no budget change between the tightenings and the widenings', () => {
+    const s = site({ overrides: { search: 'gated' } });
+    const writes = planSiteWrites(s, {
+      ...draftFromSite(s),
+      label: 'Renamed',
+      credentialId: 'cred-1',
+      gated: { delete_item: true, search: false },
+    });
+    expect(writes).toEqual([
+      { kind: 'override', tool: 'delete_item', gated: true },
+      { kind: 'upsert', label: 'Renamed', budget: null },
+      { kind: 'credential', credentialId: 'cred-1' },
+      { kind: 'override', tool: 'search', gated: false },
+    ]);
+  });
+
+  it('treats swapping one bound credential for another as a widening', () => {
+    const s = site({ credentialId: 'cred-1' });
+    const writes = planSiteWrites(s, { ...draftFromSite(s), credentialId: 'cred-2', gated: { delete_item: true, search: false } });
+    expect(writes.map((w) => w.kind)).toEqual(['override', 'credential']);
+  });
+
+  // Simulates applySiteWrites with the Nth call rejected: the stored row after
+  // the first N-1 writes must never be wider than the pre-edit row on any
+  // dimension (budget, credential, ask-first set).
+  it('a save cut off after any write never leaves the row wider than before', () => {
+    const before = site({ credentialId: null, budget: 50, overrides: { search: 'gated' } });
+    const drafts: SiteEditDraft[] = [
+      { ...draftFromSite(before), budget: '90', credentialId: 'cred-1', gated: { delete_item: true, search: false } },
+      { ...draftFromSite(before), budget: '10', credentialId: 'cred-1', gated: { delete_item: true, search: true } },
+      { ...draftFromSite(before), label: 'X', budget: '70', gated: { delete_item: true, search: false } },
+    ];
+    const tightenings = (w: SiteWrite, row: BrowserSite): boolean =>
+      (w.kind === 'override' && w.gated) ||
+      (w.kind === 'upsert' && w.budget !== null && w.budget < row.budget) ||
+      (w.kind === 'credential' && w.credentialId === null);
+    for (const draft of drafts) {
+      const writes = planSiteWrites(before, draft);
+      // Every tightening precedes every widening; a neutral rename may sit between.
+      const firstWidening = writes.findIndex(
+        (w) => !tightenings(w, before) && !(w.kind === 'upsert' && w.budget === null),
+      );
+      const lastTightening = writes.reduce((at, w, i) => (tightenings(w, before) ? i : at), -1);
+      if (firstWidening !== -1) expect(lastTightening).toBeLessThan(firstWidening);
+      for (let applied = 0; applied < writes.length; applied++) {
+        const row = { ...before, overrides: { ...before.overrides } };
+        for (const w of writes.slice(0, applied)) {
+          if (w.kind === 'upsert' && w.budget !== null) row.budget = w.budget;
+          if (w.kind === 'credential') row.credentialId = w.credentialId;
+          if (w.kind === 'override') {
+            if (w.gated) row.overrides[w.tool] = 'gated';
+            else delete row.overrides[w.tool];
+          }
+        }
+        // Wider means: a higher budget, a credential bound where none was, or an
+        // ask-first dropped, while a later write the operator also asked for is missing.
+        const widened =
+          row.budget > before.budget ||
+          (row.credentialId !== null && row.credentialId !== before.credentialId) ||
+          Object.keys(before.overrides).some((t) => row.overrides[t] !== 'gated');
+        if (widened) {
+          // Only allowed once every tightening the draft asked for is already stored.
+          for (const w of writes.filter((x) => tightenings(x, before))) {
+            expect(writes.slice(0, applied)).toContainEqual(w);
+          }
+        }
+      }
+    }
   });
 });

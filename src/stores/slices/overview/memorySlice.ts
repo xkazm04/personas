@@ -10,6 +10,8 @@ import { createLatestWins } from "../../util/latestWins";
 import { extractMessage } from "@/lib/silentCatch";
 
 
+export type MemoryFetchFilters = { persona_id?: string; category?: string; search?: string; tier?: import("@/api/overview/memories").MemoryTierFilter; sort_column?: string; sort_direction?: string; limit?: number; offset?: number; append?: boolean };
+
 export interface MemorySlice {
   // State
   memories: PersonaMemory[];
@@ -32,7 +34,12 @@ export interface MemorySlice {
   memoryReviewError: string | null;
 
   // Actions
-  fetchMemories: (filters?: { persona_id?: string; category?: string; search?: string; tier?: import("@/api/overview/memories").MemoryTierFilter; sort_column?: string; sort_direction?: string; limit?: number; offset?: number; append?: boolean }) => Promise<void>;
+  fetchMemories: (filters?: MemoryFetchFilters) => Promise<void>;
+  /** Re-read the first page with the filters of the last non-append
+   *  `fetchMemories`, so a follow-up read (after a conflict resolution, a
+   *  review, a delete-all) never swaps the filtered list for the default one
+   *  while the filter chips on screen stay as they were. */
+  refetchMemories: () => Promise<void>;
   createMemory: (input: { persona_id: string; title: string; content: string; category: string; importance: number; tags: string[] }) => Promise<boolean>;
   deleteMemory: (id: string) => Promise<void>;
   mergeMemories: (
@@ -93,6 +100,8 @@ export const createMemorySlice: StateCreator<OverviewStore, [], [], MemorySlice>
   // Only the latest fetch writes to state. Same shape as
   // `cronAgentsSlice.fetchCronAgents`.
   const latestWins = createLatestWins();
+  // The filters of the last non-append read: what the list on screen shows.
+  let lastFilters: MemoryFetchFilters = {};
 
   return {
   memories: [],
@@ -109,6 +118,10 @@ export const createMemorySlice: StateCreator<OverviewStore, [], [], MemorySlice>
     const token = latestWins.next();
     const append = !!filters?.append;
     const offset = filters?.offset ?? 0;
+    if (!append) {
+      const { append: _a, offset: _o, ...rest } = filters ?? {};
+      lastFilters = rest;
+    }
     if (!append) set({ memoriesLoading: true, memoriesError: null });
     try {
       const limit = filters?.limit ?? 40;
@@ -146,6 +159,8 @@ export const createMemorySlice: StateCreator<OverviewStore, [], [], MemorySlice>
       set({ memoriesLoading: false, memoriesError: extractMessage(err) });
     }
   },
+
+  refetchMemories: () => get().fetchMemories({ ...lastFilters, offset: 0 }),
 
   createMemory: async (input) => {
     try {
@@ -232,8 +247,8 @@ export const createMemorySlice: StateCreator<OverviewStore, [], [], MemorySlice>
     try {
       const memoriesBefore = get().memories;
       const result = await reviewMemoriesWithCli(personaId);
-      // Refresh memories list after review
-      await get().fetchMemories();
+      // Refresh memories list after review, under the filters on screen.
+      await get().refetchMemories();
 
       // Extract actionable rules from high-scoring memories (8+)
       if (result.details.length > 0) {

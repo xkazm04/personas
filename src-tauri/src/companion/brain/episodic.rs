@@ -227,6 +227,10 @@ pub fn retier_machine_episodes(pool: &UserDbPool) -> Result<usize, AppError> {
 /// schedules is a maintenance write that never happens.
 pub fn maybe_retier_machine_episodes(pool: &UserDbPool) {
     use std::sync::atomic::Ordering;
+    // Brain index maintenance rides this hook: it is the one once-per-process
+    // door on the recall path that sits inside the brain's own files.
+    super::doctrine::maybe_repair_keyword_index(pool);
+    maybe_sweep_orphan_fts(pool);
     if MACHINE_RETIER_DONE.load(Ordering::Relaxed) {
         return;
     }
@@ -245,6 +249,170 @@ pub fn maybe_retier_machine_episodes(pool: &UserDbPool) {
             tracing::warn!(error = %e, "companion: machine-episode re-tier failed (will retry)");
         }
     }
+}
+
+// ── forgetting ─────────────────────────────────────────────────────────
+
+/// Ids per statement when purging; well under SQLite's bound-variable limit.
+const PURGE_CHUNK: usize = 500;
+
+/// Remove nodes from every index they live in -- the vector row, the keyword
+/// (`companion_fts`) row and the `companion_node` row -- in ONE transaction.
+///
+/// Deleting only the node left the full body in `companion_fts`: the keyword
+/// lane joins `companion_node` so it could not SURFACE the text, but the text
+/// stayed on disk in the index (654 such rows were found live), which is the
+/// opposite of "delete means delete". The vec0 table is created lazily, so its
+/// delete is best-effort and is allowed to fail without aborting the rest.
+pub(crate) fn purge_nodes(conn: &rusqlite::Connection, ids: &[String]) -> Result<usize, AppError> {
+    purge_nodes_inner(conn, ids, false)
+}
+
+/// [`purge_nodes`] plus the per-kind side tables (`companion_fact`,
+/// `companion_procedural`, `companion_backlog_item`, provenance and edges) that
+/// hang off a node id. Used by the quarantine, whose targets are facts and
+/// backlog items as well as episodes. Still one transaction.
+pub(crate) fn purge_nodes_and_side_rows(
+    conn: &rusqlite::Connection,
+    ids: &[String],
+) -> Result<usize, AppError> {
+    purge_nodes_inner(conn, ids, true)
+}
+
+fn purge_nodes_inner(
+    conn: &rusqlite::Connection,
+    ids: &[String],
+    side_tables: bool,
+) -> Result<usize, AppError> {
+    let tx = conn.unchecked_transaction()?;
+    let mut removed = 0;
+    for chunk in ids.chunks(PURGE_CHUNK) {
+        let marks = vec!["?"; chunk.len()].join(",");
+        let args: Vec<&dyn rusqlite::ToSql> =
+            chunk.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+        // Best-effort: absent until the first embed.
+        let _ = tx.execute(
+            &format!("DELETE FROM companion_embedding WHERE node_id IN ({marks})"),
+            args.as_slice(),
+        );
+        // The keyword row goes with the node: `companion_node_fts_ad` (schema).
+        if side_tables {
+            // Best-effort: each table exists in the real schema, and a missing
+            // one must not roll back the primary purge.
+            for sql in [
+                "DELETE FROM companion_fact WHERE id IN",
+                "DELETE FROM companion_procedural WHERE id IN",
+                "DELETE FROM companion_backlog_item WHERE id IN",
+                "DELETE FROM companion_provenance WHERE fact_id IN",
+                "DELETE FROM companion_edge WHERE source_id IN",
+                "DELETE FROM companion_edge WHERE target_id IN",
+            ] {
+                let _ = tx.execute(&format!("{sql} ({marks})"), args.as_slice());
+            }
+        }
+        removed += tx.execute(
+            &format!("DELETE FROM companion_node WHERE id IN ({marks})"),
+            args.as_slice(),
+        )?;
+    }
+    tx.commit()?;
+    Ok(removed)
+}
+
+/// Delete `companion_fts` rows whose node no longer exists. Returns how many.
+///
+/// One-off repair for what the old delete paths left behind. New deletes cannot
+/// orphan a row (`companion_node_fts_ad` removes it with the node), but a
+/// trigger cannot reach rows whose node is ALREADY gone, so this statement
+/// stays: it is the one hand-written keyword delete left.
+pub fn sweep_orphan_fts_rows(pool: &UserDbPool) -> Result<usize, AppError> {
+    let conn = pool.get()?;
+    let n = conn.execute(
+        "DELETE FROM companion_fts WHERE node_id NOT IN (SELECT id FROM companion_node)",
+        [],
+    )?;
+    Ok(n)
+}
+
+static ORPHAN_FTS_SWEEP_DONE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Run [`sweep_orphan_fts_rows`] once per process (latched on success only) and
+/// never fail the caller. Hooked beside the machine-episode re-tier, on the
+/// recall path where the other lifecycle sweeps run.
+pub fn maybe_sweep_orphan_fts(pool: &UserDbPool) {
+    use std::sync::atomic::Ordering;
+    if ORPHAN_FTS_SWEEP_DONE.load(Ordering::Relaxed) {
+        return;
+    }
+    match sweep_orphan_fts_rows(pool) {
+        Ok(n) => {
+            ORPHAN_FTS_SWEEP_DONE.store(true, Ordering::Relaxed);
+            if n > 0 {
+                tracing::info!(rows = n, "companion: swept orphaned keyword-index rows");
+            }
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "companion: orphan keyword-row sweep failed (will retry)");
+        }
+    }
+}
+
+/// Move every episode markdown file belonging to `conversation_id` out of
+/// `episodes/` into `episodes-archive-<stamp>/`, keeping relative paths.
+/// Returns how many files moved.
+///
+/// Why this exists: a scoped wipe removed the index rows and left the files,
+/// and [`reconcile_orphaned_episodes`] indexes any file with no row -- so the
+/// next sleep cycle or manual reconcile resurrected the wiped conversation.
+/// Archived, not deleted (the no-data-loss principle the global wipe already
+/// follows); the archive sits outside `episodes/`, which the reconciler never
+/// walks. Membership is read from each file's own frontmatter `session`, so
+/// files that never got an index row are caught too.
+pub(crate) fn archive_conversation_markdown(conversation_id: &str) -> Result<usize, AppError> {
+    let root = disk::brain_root()?;
+    let episodes = root.join("episodes");
+    if !episodes.is_dir() {
+        return Ok(0);
+    }
+    let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S");
+    let archive = root.join(format!("episodes-archive-{stamp}"));
+    let mut moved = 0;
+    let mut stack = vec![episodes.clone()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if path.extension().and_then(|e| e.to_str()) != Some("md") {
+                continue;
+            }
+            let Ok(full) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let Some(meta) = parse_episode_frontmatter(&full) else {
+                continue;
+            };
+            if meta.session != conversation_id {
+                continue;
+            }
+            let Ok(rel) = path.strip_prefix(&episodes) else {
+                continue;
+            };
+            let dest = archive.join(rel);
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::rename(&path, &dest)?;
+            moved += 1;
+        }
+    }
+    Ok(moved)
 }
 
 /// Roles used in conversation episodes. Observation episodes (agent events
@@ -498,6 +666,15 @@ pub fn reconcile_orphaned_episodes(pool: &UserDbPool) -> Result<ReconcileReport,
         );
     }
     Ok(report)
+}
+
+/// `(role, body)` of an episode markdown file, or `None` when it has no
+/// frontmatter. The body has its single trailing newline removed.
+pub(crate) fn read_episode_role_and_body(full: &str) -> Option<(String, String)> {
+    parse_episode_frontmatter(full)?;
+    let (role, body) = parse_episode_body(full);
+    let body = body.strip_suffix('\n').map(str::to_string).unwrap_or(body);
+    Some((role, body))
 }
 
 /// The frontmatter fields the reconciler needs to reconstruct an index row.
@@ -1677,5 +1854,147 @@ mod tests {
 
         let rows = query_recent_conversation_rows(&conn, "default", 20).unwrap();
         assert_eq!(ids(&rows), vec!["a1"]);
+    }
+}
+
+#[cfg(test)]
+mod forgetting_tests {
+    use super::*;
+    use crate::companion::brain::test_home::TestHome;
+    use personas_db::PoolExt;
+
+    fn count(pool: &UserDbPool, sql: &str) -> i64 {
+        pool.conn("episodic_test::forget_count")
+            .unwrap()
+            .query_row(sql, [], |r| r.get(0))
+            .unwrap()
+    }
+
+    /// Fail-before: only the node row went; the full body stayed in the index.
+    #[test]
+    fn purge_nodes_removes_node_and_keyword_row_together() -> Result<(), AppError> {
+        let _home = TestHome::new("ep_purge");
+        let pool = crate::db::init_test_user_db()?;
+        let keep = append_episode(&pool, "default", EpisodeRole::User, "keep me").unwrap();
+        let gone = append_episode(&pool, "default", EpisodeRole::User, "forget me").unwrap();
+
+        let conn = pool.get()?;
+        assert_eq!(purge_nodes(&conn, std::slice::from_ref(&gone)).unwrap(), 1);
+        assert_eq!(
+            count(
+                &pool,
+                &format!("SELECT COUNT(*) FROM companion_node WHERE id = '{gone}'")
+            ),
+            0
+        );
+        assert_eq!(
+            count(
+                &pool,
+                &format!("SELECT COUNT(*) FROM companion_fts WHERE node_id = '{gone}'")
+            ),
+            0,
+            "the deleted episode's text must not survive in the index"
+        );
+        assert_eq!(
+            count(
+                &pool,
+                &format!("SELECT COUNT(*) FROM companion_fts WHERE node_id = '{keep}'")
+            ),
+            1,
+            "a sibling is untouched"
+        );
+        Ok(())
+    }
+
+    /// Fail-before: with no trigger, a plain SQL node delete left the body in
+    /// the keyword index.
+    #[test]
+    fn a_plain_sql_node_delete_removes_its_keyword_row() -> Result<(), AppError> {
+        let _home = TestHome::new("ep_fts_trigger");
+        let pool = crate::db::init_test_user_db()?;
+        let id = append_episode(&pool, "default", EpisodeRole::User, "trigger body").unwrap();
+        let conn = pool.get()?;
+        let fts = |conn: &rusqlite::Connection| -> i64 {
+            conn.query_row(
+                "SELECT COUNT(*) FROM companion_fts WHERE node_id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(fts(&conn), 1);
+        conn.execute("DELETE FROM companion_node WHERE id = ?1", params![id])?;
+        assert_eq!(
+            fts(&conn),
+            0,
+            "the trigger removes the mirror with the node"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_sweep_removes_only_rows_with_no_node() -> Result<(), AppError> {
+        let _home = TestHome::new("ep_sweep");
+        let pool = crate::db::init_test_user_db().unwrap();
+        let live = append_episode(&pool, "default", EpisodeRole::User, "alive").unwrap();
+        {
+            // Ghosts: index rows whose node was deleted behind the index's back.
+            let conn = pool.get()?;
+            // The trigger would clean these up; drop it in this scratch DB so
+            // the orphans the sweep exists for can be made.
+            conn.execute_batch("DROP TRIGGER companion_node_fts_ad")?;
+            for i in 0..3 {
+                let id = format!("ep_ghost{i}");
+                index_episode(
+                    &conn,
+                    &id,
+                    "default",
+                    "user",
+                    "2026-01-01T00:00:00Z",
+                    "x.md",
+                    "h",
+                    "dead text",
+                    "dead text",
+                    3,
+                    false,
+                )
+                .unwrap();
+                conn.execute("DELETE FROM companion_node WHERE id = ?1", params![id])
+                    .unwrap();
+            }
+        }
+        assert_eq!(sweep_orphan_fts_rows(&pool).unwrap(), 3);
+        assert_eq!(sweep_orphan_fts_rows(&pool).unwrap(), 0, "idempotent");
+        assert_eq!(
+            count(
+                &pool,
+                &format!("SELECT COUNT(*) FROM companion_fts WHERE node_id = '{live}'")
+            ),
+            1
+        );
+        Ok(())
+    }
+
+    /// The scoped archive moves one conversation's files and leaves the other's.
+    #[test]
+    fn archiving_a_conversation_takes_its_files_and_only_its_files() {
+        let _home = TestHome::new("ep_archive");
+        let pool = crate::db::init_test_user_db().unwrap();
+        append_episode(&pool, "wipe-me", EpisodeRole::User, "gone soon").unwrap();
+        append_episode(&pool, "keep-me", EpisodeRole::User, "stays").unwrap();
+
+        assert_eq!(archive_conversation_markdown("wipe-me").unwrap(), 1);
+        let report = reconcile_orphaned_episodes(&pool).unwrap();
+        assert_eq!(
+            report.scanned, 1,
+            "only the kept conversation is left to walk"
+        );
+        let root = disk::brain_root().unwrap();
+        let archived = fs::read_dir(&root).unwrap().flatten().any(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("episodes-archive-")
+        });
+        assert!(archived, "moved to an archive folder, not deleted");
     }
 }

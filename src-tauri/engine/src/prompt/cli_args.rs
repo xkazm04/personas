@@ -49,6 +49,73 @@ pub(super) fn resolve_effort(model_profile: Option<&ModelProfile>) -> String {
         .to_string()
 }
 
+/// The persona's spawn guardrails: per-run budget cap, turn cap and positive
+/// tool roster, resolved to the values that are actually emitted as flags.
+///
+/// This is the ONE door both spawn shapes pass. Before it existed the fresh
+/// builder inlined the three flags and the resume builder emitted none of them,
+/// so a resumed run (chat follow-up, healing retry, "continue") ran on Claude
+/// Code's full default roster with no turn or spend cap while the run record
+/// still said `tool_roster_source = cli_allowlist`. The runner records these
+/// SAME fields on `ExecutionConfig`, so the record and the argv cannot disagree.
+///
+/// A budget on a resumed run is the budget of THIS continuation (operator
+/// decision 2026-12-08): the CLI flag is per spawn, and the monthly gate already
+/// sums cost per execution row.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PersonaGuardrails {
+    /// `--max-budget-usd`, only when the persona sets a positive value.
+    pub max_budget_usd: Option<f64>,
+    /// `--max-turns`, only when the persona sets a positive value.
+    pub max_turns: Option<i32>,
+    /// `--allowedTools`, only when the persona declares a valid roster
+    /// (`resolve_allowed_tools`). `None` = Claude Code's default roster.
+    pub allowed_tools: Option<Vec<String>>,
+}
+
+impl PersonaGuardrails {
+    pub fn resolve(persona: &Persona) -> Self {
+        Self {
+            max_budget_usd: persona.max_budget_usd.filter(|b| *b > 0.0),
+            max_turns: persona.max_turns.filter(|t| *t > 0),
+            // Positive tool roster. Undeclared personas are untouched:
+            // `resolve_allowed_tools` returns `None` and no flag is emitted, so
+            // this is behaviour-preserving by default. The roster's SIZE is
+            // recorded on the run (`ExecutionConfig::tool_roster_size`).
+            allowed_tools: super::resolve_allowed_tools(persona),
+        }
+    }
+
+    /// The argv fragment these guardrails put on a spawn.
+    pub fn to_args(&self) -> Vec<String> {
+        let mut args = Vec::new();
+        if let Some(budget) = self.max_budget_usd {
+            args.push("--max-budget-usd".to_string());
+            args.push(format!("{budget}"));
+        }
+        if let Some(turns) = self.max_turns {
+            args.push("--max-turns".to_string());
+            args.push(format!("{turns}"));
+        }
+        if let Some(roster) = self.allowed_tools.as_ref() {
+            // ONE argv element, so a roster entry cannot split into a flag.
+            args.push("--allowedTools".to_string());
+            args.push(roster.join(","));
+        }
+        args
+    }
+
+    /// What the run record states about the roster: `cli_allowlist` exactly
+    /// when `to_args` emits `--allowedTools`, `cli_default` otherwise.
+    pub fn tool_roster_source(&self) -> &'static str {
+        if self.allowed_tools.is_some() {
+            "cli_allowlist"
+        } else {
+            "cli_default"
+        }
+    }
+}
+
 /// Build CLI arguments for spawning the Claude CLI process.
 ///
 /// When called without a persona or model profile (both `None`), produces the
@@ -130,21 +197,10 @@ pub(super) fn build_cli_args_inner(
 
     // Persona-specific flags
     if let Some(persona) = persona {
-        // Budget limit
-        if let Some(budget) = persona.max_budget_usd {
-            if budget > 0.0 {
-                args.push("--max-budget-usd".to_string());
-                args.push(format!("{budget}"));
-            }
-        }
-
-        // Max turns
-        if let Some(turns) = persona.max_turns {
-            if turns > 0 {
-                args.push("--max-turns".to_string());
-                args.push(format!("{turns}"));
-            }
-        }
+        // Guardrails: budget cap, turn cap and the positive tool roster. One
+        // resolver for the fresh AND the resumed spawn, so the two cannot drift
+        // (see `PersonaGuardrails`).
+        args.extend(PersonaGuardrails::resolve(persona).to_args());
 
         // P4 fan-out observability. Without this flag a subagent's own text and
         // thinking never reach stream-json, so the fan-out tree can show THAT a
@@ -158,26 +214,6 @@ pub(super) fn build_cli_args_inner(
         // personas' floor is ≥ 2.1.218, so it is always recognized.
         if super::deep_fanout_enabled(persona) {
             args.push("--forward-subagent-text".to_string());
-        }
-
-        // Positive tool roster. Until this landed, every persona spawn carried
-        // Claude Code's FULL default roster plus whatever MCP configs the turn
-        // attached, and personas' only roster control was subtractive and lived
-        // on the HTTP path (`http_engine::config::REMOTE_SAFE_MCP_TOOLS`,
-        // withheld for a security reason). The flag itself was already known to
-        // the tree — `commands/credentials/auto_cred_browser.rs:807` pins the
-        // browser flow to `mcp__playwright__*` — it had simply never been given
-        // to a persona.
-        //
-        // Undeclared personas are untouched: `resolve_allowed_tools` returns
-        // `None` and no flag is emitted, so this is behaviour-preserving by
-        // default. The roster's SIZE is recorded on the run
-        // (`ExecutionConfig::tool_roster_size`) so the latency/cost correlation
-        // the source measured (42.2s → 36.6s on a five-tool roster) can be read
-        // from data personas already stores, instead of being believed.
-        if let Some(roster) = super::resolve_allowed_tools(persona) {
-            args.push("--allowedTools".to_string());
-            args.push(roster.join(","));
         }
     }
 
@@ -350,11 +386,11 @@ pub(super) fn build_resume_cli_args_inner(
     // `system/init`. Same shape as the fresh path's model block, deliberately:
     // an empty string is not a model and emits no flag.
     //
-    // NOT restored here: `--max-budget-usd`, `--max-turns` and
-    // `--allowedTools`. Those come off the PERSONA, not the profile, and each
-    // carries a semantic question a resume raises and a fresh run does not (is
-    // the budget the whole conversation's or this continuation's?). Left for a
-    // separate change rather than decided silently inside this one.
+    // `--max-budget-usd`, `--max-turns` and `--allowedTools` come off the
+    // PERSONA, not the profile, so this profile-only builder cannot emit them:
+    // a persona run's resume adds `PersonaGuardrails::to_args()` on top, in
+    // the runner's resume branch (`runner/mod.rs::persona_resume_cli_args`),
+    // the one production caller of the provider's resume builder.
     if let Some(profile) = model_profile {
         if let Some(ref model) = profile.model {
             if !model.is_empty() {

@@ -21,6 +21,17 @@ export interface MachineRow {
 
 export type TurnTrigger = 'user' | 'autonomous' | 'proactive' | 'fleet';
 
+/** How an operator turn ended badly: it errored, or the app stopped under it. */
+export type TurnFailure = 'failed' | 'interrupted';
+
+/**
+ * The backend stamps `turnFailure` on a USER message whose turn failed (the
+ * turn ledger) or was cut off by a restart (boot detection). The field lives on
+ * `CompanionMessage` in `@/api/companion`; this name is kept for the callers
+ * that read a transcript row.
+ */
+export type TranscriptMessage = CompanionMessage;
+
 export interface Turn {
   id: string;
   trigger: TurnTrigger;
@@ -29,6 +40,8 @@ export interface Turn {
   asides: string[];
   machine: MachineRow[];
   createdAt: string;
+  /** Set only on an operator turn whose ask has no reply because the turn failed or was cut off. */
+  failure: TurnFailure | null;
 }
 
 export const MACHINE_TONE: Record<MachineKind, string> = {
@@ -57,11 +70,13 @@ export function classifyMachine(content: string): MachineKind {
 const isAside = (m: CompanionMessage) =>
   m.role === 'assistant' && m.content.trimStart().startsWith('PROGRESS:');
 
-export function buildTurns(messages: CompanionMessage[]): Turn[] {
+export function buildTurns(messages: TranscriptMessage[]): Turn[] {
   const turns: Turn[] = [];
   let cur: Turn | null = null;
   const open = (trigger: TurnTrigger, m: CompanionMessage, ask: CompanionMessage | null) => {
-    cur = { id: m.id, trigger, ask, replies: [], asides: [], machine: [], createdAt: m.createdAt };
+    // Only a user ask can carry a failure; system openers never do.
+    const failure = trigger === 'user' ? ((m as TranscriptMessage).turnFailure ?? null) : null;
+    cur = { id: m.id, trigger, ask, replies: [], asides: [], machine: [], createdAt: m.createdAt, failure };
     turns.push(cur);
     return cur;
   };

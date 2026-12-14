@@ -2,7 +2,6 @@ import type { SidebarSection, CredentialMetadata } from '@/lib/types/types';
 import type { SystemHealthReport } from '@/lib/bindings/SystemHealthReport';
 import type { Persona } from '@/lib/bindings/Persona';
 import type { RecipeDefinition } from '@/lib/bindings/RecipeDefinition';
-import type { PersonaAutomation } from '@/lib/bindings/PersonaAutomation';
 import type { Tier } from '@/lib/constants/uiModes';
 import { NAV_SECTIONS, passesGates, type NavSectionEntry } from '@/lib/navigation/registry';
 import type { useTranslation } from '@/i18n/useTranslation';
@@ -28,7 +27,7 @@ export function reachablePaletteSections(ctx: PaletteNavContext): NavSectionEntr
 
 // -- Types -------------------------------------------------------------
 
-export type ResultKind = 'agent' | 'credential' | 'template' | 'automation' | 'navigation' | 'action' | 'agent-action' | 'setting';
+export type ResultKind = 'agent' | 'credential' | 'template' | 'navigation' | 'action' | 'agent-action' | 'setting';
 
 /**
  * Binding for an inline on/off control rendered directly in a result row.
@@ -198,21 +197,6 @@ export function templateItem(
     description: r.category ?? undefined,
     icon,
     onSelect: () => setSidebarSection('design-reviews'),
-  };
-}
-
-export function automationItem(
-  a: PersonaAutomation,
-  setSidebarSection: (s: SidebarSection) => void,
-  icon: React.ReactNode,
-): PaletteItem {
-  return {
-    id: `automation:${a.id}`,
-    kind: 'automation',
-    label: a.name,
-    description: a.platform,
-    icon,
-    onSelect: () => setSidebarSection('events'),
   };
 }
 

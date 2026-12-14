@@ -25,7 +25,12 @@ interface CatalogHandlersOptions {
   credentialSearch: string;
   setCredentialSearch: (v: string) => void;
   setError: (v: string | null) => void;
-  createCredential: (input: { name: string; service_type: string; data: object }) => Promise<string>;
+  /**
+   * `healthcheck_passed` is a REQUEST for the backend's own post-create probe,
+   * never proof: `create_credential` stamps the health ledger only from that
+   * probe's result.
+   */
+  createCredential: (input: { name: string; service_type: string; data: object; healthcheck_passed?: boolean }) => Promise<string>;
   fetchCredentials: () => Promise<void>;
 }
 
@@ -104,6 +109,10 @@ export function useCatalogHandlers({
         name,
         service_type: serviceType,
         data: values,
+        // Always ask the backend to probe the new row (fire-and-forget on its
+        // side). Without it a key the user just tested sat at "untested"; an
+        // unprobeable connector comes back `unverifiable`, the honest state.
+        healthcheck_passed: true,
       });
     } catch {
       setError(getActiveTranslations().vault.manager.create_failed);

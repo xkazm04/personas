@@ -158,5 +158,7 @@
   "palette_section_automations": "Automations",
   "palette_section_navigation": "Navigation",
   "palette_agent_updated": "Agent updated",
-  "palette_update_failed": "Failed to update agent"
+  "palette_update_failed": "Failed to update agent",
+  "cli_unverified_title": "Could not check the Claude CLI",
+  "cli_unverified_detail": "The check did not finish, so Personas cannot tell whether the CLI is ready. Try again."
 }

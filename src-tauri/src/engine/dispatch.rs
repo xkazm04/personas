@@ -947,6 +947,13 @@ pub fn dispatch(ctx: &mut DispatchContext<'_>, msg: &ProtocolMessage) {
                     "[MEMORY] Rejected low-quality memory (category '{}'): {}",
                     cat_lower, title
                 ));
+                audit_policy_event(
+                    ctx,
+                    "memory.quality_gate",
+                    "dropped",
+                    Some(title),
+                    Some(&format!("quality gate: rejected category '{cat_lower}'")),
+                );
                 return;
             }
 
@@ -967,6 +974,13 @@ pub fn dispatch(ctx: &mut DispatchContext<'_>, msg: &ProtocolMessage) {
                             "[MEMORY] Rejected low-quality memory (rule '{}'): {}",
                             rule_label, title
                         ));
+                        audit_policy_event(
+                            ctx,
+                            "memory.quality_gate",
+                            "dropped",
+                            Some(title),
+                            Some(&format!("quality gate rule '{rule_label}'")),
+                        );
                         return;
                     }
                     FilterAction::Tag => {
@@ -1055,6 +1069,16 @@ pub fn dispatch(ctx: &mut DispatchContext<'_>, msg: &ProtocolMessage) {
                             "[REVIEW] Rejected noise review (rule '{}'): {}",
                             rule_label, title
                         ));
+                        // Same audit trail as the policy-off drop above: a
+                        // review the gate discards must be findable afterwards
+                        // in the run's Policy Events, not only in its log.
+                        audit_policy_event(
+                            ctx,
+                            "review.quality_gate",
+                            "dropped",
+                            Some(title),
+                            Some(&format!("quality gate rule '{rule_label}'")),
+                        );
                         return;
                     }
                     FilterAction::Tag => {
@@ -2790,6 +2814,43 @@ mod tests {
             priority: None,
             channel: channel.map(String::from),
         }
+    }
+
+    /// quality-gate-has-no: a review the gate discards writes a policy audit
+    /// row naming the rule and the review title, like the policy-off drop.
+    #[test]
+    fn a_quality_gate_reject_is_audited_as_a_policy_event() {
+        let (pool, persona_id, _) = dispatch_one(
+            ProtocolMessage::ManualReview {
+                title: "Workspace has no resources".into(),
+                description: None,
+                severity: None,
+                context_data: None,
+                suggested_actions: None,
+                decisions: None,
+            },
+            Some("{}"),
+        );
+        let (kind, action, title, reason): (String, String, String, String) = pool
+            .get()
+            .unwrap()
+            .query_row(
+                "SELECT policy_kind, action, payload_title, reason FROM policy_events WHERE persona_id = ?1",
+                rusqlite::params![persona_id],
+                |r| {
+                    Ok((
+                        r.get("policy_kind")?,
+                        r.get("action")?,
+                        r.get("payload_title")?,
+                        r.get("reason")?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(kind, "review.quality_gate");
+        assert_eq!(action, "dropped");
+        assert_eq!(title, "Workspace has no resources");
+        assert!(reason.contains("Has no resources"), "{reason}");
     }
 
     /// Mint a persona carrying `design_context` — the field the backlog verb

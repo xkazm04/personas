@@ -2564,6 +2564,98 @@ fn create_output_assertions_in_tx(
 }
 
 // ============================================================================
+// Transaction: seed memories from the IR's `persona.core_memories[]`
+// ============================================================================
+
+/// Most core memories one promote seeds. The build prompt asks for a handful;
+/// a runaway IR must not flood the persona's memory store.
+const MAX_CORE_MEMORIES: usize = 12;
+
+/// Write the build's resolved `persona.core_memories[]` (`{title, content}`)
+/// as `persona_memories` rows, inside the promote transaction.
+///
+/// Seed knowledge, not runtime memory: a capability's `memory_policy` governs
+/// what a RUN may write and does not gate this. Idempotent across re-promotes:
+/// an entry whose (stripped) title the persona already holds is skipped. An
+/// entry with an empty title or content is skipped and logged — never `?`'d,
+/// because one bad entry must not roll back the whole promote. Content goes
+/// through `memories::create_in`, so HTML stripping, category validation and
+/// the write-path dedup are the repo's, not re-implemented here.
+fn create_core_memories_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    persona_id: &str,
+    ir: &crate::db::models::AgentIr,
+) -> Result<u32, AppError> {
+    let Some(entries) = ir
+        .persona
+        .as_ref()
+        .and_then(|p| p.get("core_memories"))
+        .and_then(|v| v.as_array())
+    else {
+        return Ok(0);
+    };
+    if entries.len() > MAX_CORE_MEMORIES {
+        tracing::warn!(
+            persona_id = %persona_id,
+            proposed = entries.len(),
+            cap = MAX_CORE_MEMORIES,
+            "promote: core_memories over cap — seeding the first {MAX_CORE_MEMORIES}"
+        );
+    }
+
+    let mut created = 0u32;
+    for entry in entries.iter().take(MAX_CORE_MEMORIES) {
+        let title = entry.get("title").and_then(|v| v.as_str()).unwrap_or("");
+        let content = entry.get("content").and_then(|v| v.as_str()).unwrap_or("");
+        let stripped_title = personas_core::validation::strip_html_tags(title);
+        if stripped_title.trim().is_empty() {
+            tracing::warn!(persona_id = %persona_id, "promote: core memory without a title skipped");
+            continue;
+        }
+
+        let exists: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM persona_memories WHERE persona_id = ?1 AND title = ?2)",
+                rusqlite::params![persona_id, stripped_title],
+                |row| row.get(0),
+            )
+            .map_err(AppError::Database)?;
+        if exists {
+            continue;
+        }
+
+        let category = entry
+            .get("category")
+            .and_then(|v| v.as_str())
+            .map(crate::db::models::normalize_category)
+            .unwrap_or(crate::db::models::DEFAULT_MEMORY_CATEGORY);
+        let input = crate::db::models::CreatePersonaMemoryInput {
+            persona_id: persona_id.to_string(),
+            title: title.to_string(),
+            content: content.to_string(),
+            category: Some(category.to_string()),
+            source_execution_id: None,
+            importance: None,
+            tags: None,
+            use_case_id: None,
+        };
+        match crate::db::repos::core::memories::create_in(tx, &input) {
+            Ok((_, true)) => created += 1,
+            Ok((_, false)) => {}
+            // Empty content / invalid fields: skip this entry, keep the promote.
+            Err(AppError::Validation(why)) => tracing::warn!(
+                persona_id = %persona_id,
+                title = %stripped_title,
+                reason = %why,
+                "promote: core memory skipped"
+            ),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(created)
+}
+
+// ============================================================================
 // Transaction: update persona row with promoted fields
 // ============================================================================
 
@@ -3282,6 +3374,7 @@ fn commit_promote(
             &now,
         )?;
         let assertions_created = create_output_assertions_in_tx(tx, persona_id, &ir, &now)?;
+        let memories_created = create_core_memories_in_tx(tx, persona_id, &ir)?;
         update_persona_in_tx(
             tx,
             persona_id,
@@ -3314,6 +3407,7 @@ fn commit_promote(
             created_trigger_ids,
             subscriptions_created,
             assertions_created,
+            memories_created,
         ))
     });
     let (
@@ -3322,6 +3416,7 @@ fn commit_promote(
         created_trigger_ids,
         subscriptions_created,
         assertions_created,
+        memories_created,
     ) = match tx_outcome {
         Ok(v) => v,
         Err(e) => {
@@ -3467,6 +3562,14 @@ fn commit_promote(
     // Best-effort: a failure here doesn't unwind the promote (the webhook
     // trigger still works on `POST /webhook/<id>` directly; the user can
     // attach a smee binding manually via SmeeRelayTab if this fails).
+    if memories_created > 0 {
+        tracing::info!(
+            persona_id = %persona_id,
+            count = memories_created,
+            "promote: seeded core memories from the build"
+        );
+    }
+
     let smee_relays_created = auto_create_smee_relays(db, persona_id, &ir);
     if smee_relays_created > 0 {
         tracing::info!(
@@ -3482,6 +3585,7 @@ fn commit_promote(
         "tools_created": tools_created,
         "subscriptions_created": subscriptions_created,
         "assertions_created": assertions_created,
+        "memories_created": memories_created,
         "smee_relays_created": smee_relays_created,
         "connectors_needing_setup": connectors_needing_setup,
         // Design-pass hygiene counts, so the caller that logs this result
@@ -4354,6 +4458,87 @@ mod tests {
         assert!(kept.promotable, "refusal: {:?}", kept.refusal);
         assert_eq!(kept.next_fires.len(), 1);
         assert_eq!(kept.next_fires[0].description.as_deref(), Some("a daily"));
+        Ok(())
+    }
+
+    // ── core-memories-land: the build's resolved memories reach the agent ──
+
+    fn memory_rows(
+        pool: &crate::db::DbPool,
+        persona_id: &str,
+    ) -> Result<Vec<(String, String)>, AppError> {
+        let conn = pool.get()?;
+        let mut stmt = conn.prepare(
+            "SELECT title, content FROM persona_memories WHERE persona_id = ?1 ORDER BY title",
+        )?;
+        let rows = stmt
+            .query_map(rusqlite::params![persona_id], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    #[tokio::test]
+    async fn promote_seeds_core_memories_once_and_skips_bad_entries() -> Result<(), AppError> {
+        let pool = crate::db::init_test_db().unwrap();
+        seed_test_persona(&pool, "p_mem");
+        let mut ir = draft_ir(serde_json::json!([daily_schedule("daily")]), &["uc_a"]);
+        ir["persona"] = serde_json::json!({
+            "mission": "Summarise the inbox",
+            "core_memories": [
+                { "title": "Owner", "content": "The inbox belongs to <b>Dana</b>." },
+                { "title": "Digest time", "content": "Dana reads the digest at 9am." },
+                { "title": "", "content": "no title" },
+                { "title": "No content", "content": "   " },
+            ]
+        });
+        seed_test_complete_session(&pool, "s_mem1", "p_mem", &ir)?;
+
+        let prepared = prepare_promote(&pool, "s_mem1", "p_mem", vec![]).await?;
+        let committed = commit_promote(&pool, "s_mem1", "p_mem", prepared)?;
+        assert_eq!(committed.result["memories_created"], 2);
+        assert_eq!(
+            memory_rows(&pool, "p_mem")?,
+            vec![
+                (
+                    "Digest time".to_string(),
+                    "Dana reads the digest at 9am.".to_string()
+                ),
+                (
+                    "Owner".to_string(),
+                    "The inbox belongs to Dana.".to_string()
+                ),
+            ],
+            "both valid entries land, HTML stripped; the empty ones are skipped"
+        );
+
+        // A rebuild of the same persona promotes the same memories again.
+        seed_test_complete_session(&pool, "s_mem2", "p_mem", &ir)?;
+        let prepared = prepare_promote(&pool, "s_mem2", "p_mem", vec![]).await?;
+        let committed = commit_promote(&pool, "s_mem2", "p_mem", prepared)?;
+        assert_eq!(committed.result["memories_created"], 0);
+        assert_eq!(count_for_persona(&pool, "persona_memories", "p_mem")?, 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn promote_caps_core_memories() -> Result<(), AppError> {
+        let pool = crate::db::init_test_db().unwrap();
+        seed_test_persona(&pool, "p_memcap");
+        let mut ir = draft_ir(serde_json::json!([daily_schedule("daily")]), &["uc_a"]);
+        let many: Vec<serde_json::Value> = (0..20)
+            .map(|i| serde_json::json!({ "title": format!("Fact {i:02}"), "content": format!("distinct content {i}") }))
+            .collect();
+        ir["persona"] = serde_json::json!({ "core_memories": many });
+        seed_test_complete_session(&pool, "s_memcap", "p_memcap", &ir)?;
+
+        let prepared = prepare_promote(&pool, "s_memcap", "p_memcap", vec![]).await?;
+        commit_promote(&pool, "s_memcap", "p_memcap", prepared)?;
+        assert_eq!(
+            count_for_persona(&pool, "persona_memories", "p_memcap")?,
+            MAX_CORE_MEMORIES as i64
+        );
         Ok(())
     }
 

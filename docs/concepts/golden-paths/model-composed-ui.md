@@ -49,7 +49,7 @@ received markdown document is *always* a valid markdown document. **The predicte
 not exist in this stack** — and a cleared claim is worth as much as a confirmed one.
 
 What does exist is the mitigation written against it. `ChatMessageContent`'s `makeStreamSafe`
-([`ChatMessageContent.tsx:24-42`](../../../src/features/agents/components/ChatMessageContent.tsx))
+(`ChatMessageContent.tsx:24-42`, retired with the orphaned persona chat thread on 2026-12-08, commit `978193fac5`)
 says it exists "so streaming output never renders a half-parsed block (which would flash as raw
 markdown text)". I rendered every prefix of a code-bearing reply twice — `streaming` on and off —
 and diffed the rendered text:
@@ -345,7 +345,7 @@ dead command — or point it at the cockpit registry. **Not a UI bug: a whole ca
 evaporated with four green layers behind it.**
 
 **D2 — `makeStreamSafe` blanks the code block it exists to protect, for 65% of its streaming
-lifetime. (P1)** [`ChatMessageContent.tsx:28-42`](../../../src/features/agents/components/ChatMessageContent.tsx),
+lifetime. (P1)** `ChatMessageContent.tsx:28-42` (retired 2026-12-08, commit `978193fac5`),
 applied at `:138` when `streaming`. Measured over all 82 prefixes of a fenced reply: 53 render less
 text than the unguarded path; the drop window is chars 22→74, i.e. fence-open to fence-close.
 Root cause is one line — `content.slice(0, start) + '```\n```'` throws the partial body away — and

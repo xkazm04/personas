@@ -19,8 +19,10 @@ export interface AutonomousIncidentsState {
 }
 
 /**
- * Incidents the system handled without a human click (today: the
- * incident-continuation loop's `continued_at` stamp).
+ * Incidents the system took on without a human click (today: the
+ * incident-continuation loop's `continued_at` claim). The claim precedes the
+ * work, so only `continuationOutcome === 'resumed'` was handled; see
+ * `continuationState` in `components/autonomous/autonomousLogTypes.ts`.
  *
  * Fetched once by the inbox shell so the KPI tile's count and the autonomous
  * log render from the SAME list — two consumers, one IPC round-trip, and no

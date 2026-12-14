@@ -29,7 +29,7 @@ function humanize(key: string): string {
  * `llm_spend_dashboard` via {@link useLlmSpend}.
  */
 export const LlmSpendSection = memo(function LlmSpendSection() {
-  const { t, language } = useTranslation();
+  const { t, tx, language } = useTranslation();
   const { data, loading, error, reload } = useLlmSpend();
   const sf = useScaledFontSize();
   const s = t.overview.llm_spend;
@@ -114,6 +114,13 @@ export const LlmSpendSection = memo(function LlmSpendSection() {
             <KpiTile icon={Coins} label={s.tokens} color="cyan" numericValue={totals!.input_tokens + totals!.output_tokens} compact language={language} />
             <KpiTile icon={AlertTriangle} label={s.errors} color="amber" numericValue={totals!.error_calls} compact language={language} />
           </div>
+
+          {/* The total sums PRICED calls only: say how many it leaves out. */}
+          {(totals!.unpriced_calls ?? 0) > 0 && (
+            <p className="typo-caption text-status-warning" data-testid="llm-spend-unpriced">
+              {tx(s.unpriced_calls, { count: totals!.unpriced_calls })}
+            </p>
+          )}
 
           {bySource.length > 0 && (
             <div className="space-y-2">

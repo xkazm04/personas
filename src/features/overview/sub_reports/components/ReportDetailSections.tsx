@@ -14,6 +14,8 @@ import { RichMarkdown } from '@/features/shared/components/editors/RichMarkdown'
 import { useTranslation } from '@/i18n/useTranslation';
 import { formatRelativeTime } from '@/lib/utils/formatters';
 import { ChannelDeliveryPill } from './ChannelDeliveryPill';
+import { ReportFeedbackReply } from './ReportFeedbackReply';
+import type { FeedbackReplyView } from '../libs/useFeedbackReply';
 import {
   SeverityIndicator,
   ContextDataPreview,
@@ -442,12 +444,14 @@ export interface ReportFeedbackState {
   setFeedbackText: (text: string) => void;
   improving: 'idle' | 'loading' | 'sent';
   onImprove: () => void;
+  /** The agent's answer to feedback sent from this report, shown inline. */
+  reply: FeedbackReplyView;
 }
 
 export function ReportFeedbackSection({ t, tx, state }: { t: T; tx: Tx; state: ReportFeedbackState }) {
   const {
     rating, ratingSaving, ratingDisabled, onRate,
-    showFeedback, setShowFeedback, feedbackText, setFeedbackText, improving, onImprove,
+    showFeedback, setShowFeedback, feedbackText, setFeedbackText, improving, onImprove, reply,
   } = state;
 
   return (
@@ -516,6 +520,7 @@ export function ReportFeedbackSection({ t, tx, state }: { t: T; tx: Tx; state: R
           </div>
         </div>
       )}
+      <ReportFeedbackReply view={reply} />
     </section>
   );
 }

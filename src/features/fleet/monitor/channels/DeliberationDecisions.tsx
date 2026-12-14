@@ -81,8 +81,8 @@ export function DeliberationDecisions({ d, detail, id, pending, proposal }: {
             <p className="typo-caption text-status-success">{m.delib_spawned}</p>
           ) : (
             <>
-              <Branch label={m.delib_approve_run} accent icon={icon(Wand2)} onClick={() => void d.approve(id)} />
-              <Branch label={m.delib_dismiss} icon={icon(X)} onClick={() => void d.dismiss(id)} />
+              <Branch label={m.delib_approve_run} accent icon={icon(Wand2)} onClick={() => { if (!d.proposalBusy) void d.approve(id); }} />
+              <Branch label={m.delib_dismiss} icon={icon(X)} onClick={() => { if (!d.proposalBusy) void d.dismiss(id); }} />
             </>
           )}
         </Block>

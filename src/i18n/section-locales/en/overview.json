@@ -157,7 +157,12 @@
       "open_incident": "Open incident",
       "trail_handled_total": "handled without you",
       "trail_most_recent": "most recent",
-      "trail_sources": "sources"
+      "trail_sources": "sources",
+      "col_outcome": "Outcome",
+      "outcome_needs_human": "Needs you",
+      "outcome_moot": "Nothing to resume",
+      "outcome_unrecorded": "Not recorded",
+      "open_continuation_run": "Open the continuation run"
     },
     "kpi_autonomous": "Autonomous"
   },
@@ -535,7 +540,15 @@
     "backlog_execute_accepted": "Execute accepted",
     "backlog_execute_none": "No accepted items to execute.",
     "backlog_execute_queued": "Queued {count} tasks on the Run Desk.",
-    "view_report": "View report"
+    "view_report": "View report",
+    "delete_all_confirm_body_all_agents": "This permanently deletes all {count} reviews across all agents, whatever the current filter shows. This cannot be undone.",
+    "delete_all_done": "Deleted {count} reviews",
+    "reply_hint_attached": "Enter to send, Shift+Enter for a new line. Your replies are attached to your approve or reject decision.",
+    "caught_up_title": "All caught up",
+    "caught_up_subtitle": "Nothing is waiting for your decision.",
+    "no_match_title": "No {filter} reviews match",
+    "no_match_subtitle": "Try another filter or agent, or clear the filters.",
+    "clear_filters": "Clear filters"
   },
   "cockpit": {
     "title_default": "Cockpit",
@@ -830,7 +843,8 @@
     "range_today": "Today",
     "range_yesterday": "Yesterday",
     "range_days_ago": "{days} Days Ago",
-    "reports_badge": "Reports"
+    "reports_badge": "Reports",
+    "tool_performance_capped": "The busiest {count} tools; quieter tools in this window are not shown"
   },
   "llm_spend": {
     "section_title": "Headless LLM Spend",
@@ -847,7 +861,8 @@
     "source_evaluator": "Evaluators",
     "source_design": "Design",
     "source_kpi": "KPI",
-    "source_recipe": "Recipes"
+    "source_recipe": "Recipes",
+    "unpriced_calls": "{count} calls without a reported cost are not in the total"
   },
   "athena": {
     "section_title": "Athena",
@@ -1317,7 +1332,9 @@
     "installation_failed": "Installation failed",
     "try_manually": "Try running manually:",
     "retry": "Retry",
-    "official_page": "Official page"
+    "official_page": "Official page",
+    "cancel": "Cancel",
+    "cancelled": "Install cancelled"
   },
   "section_card": {
     "checking": "Checking {section}...",
@@ -2069,7 +2086,12 @@
     "attachments_cleaned": "Screenshots removed after the decision",
     "attachment_missing": "File no longer available",
     "attachment_open": "Open {name}",
-    "linked_report_unavailable": "That report is no longer available"
+    "linked_report_unavailable": "That report is no longer available",
+    "feedback_reply_heading": "Agent's reply",
+    "feedback_reply_running": "The agent is working on a reply to your feedback.",
+    "feedback_reply_none_yet": "No reply has been recorded for this feedback yet.",
+    "feedback_reply_failed": "The agent could not reply to your feedback.",
+    "feedback_reply_failed_status": "The run ended as {status}."
   },
   "vault_activity": {
     "title": "Vault Activity",

@@ -358,7 +358,16 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        assert_eq!(plan::history(&pool, 10).unwrap().len(), 1);
+        let revisions: i64 = pool
+            .get()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) AS revisions FROM companion_standup",
+                [],
+                |r| r.get("revisions"),
+            )
+            .unwrap();
+        assert_eq!(revisions, 1);
     }
 
     #[test]

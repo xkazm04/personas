@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react';
+import { RotateCcw } from 'lucide-react';
 
 import { useTranslation } from '@/i18n/useTranslation';
 import { debtText } from '@/i18n/DebtText';
-import { Tile } from '@/features/shared/components/kit';
+import { KitButton, Tile } from '@/features/shared/components/kit';
 import { formatRelativeTime } from './formatRelativeTime';
 import type { DecisionItem } from '@/features/decision-center/model/decisionModel';
 import { useDecisionRoster } from '@/features/decision-center/useDecisionRoster';
@@ -48,6 +49,10 @@ export function DecisionsPanelWidget({ config, title, span, actions, footer }: C
       ? tx(t.overview.cockpit.decisions_count, { shown: rows.length, total })
       : rows.length;
   const failed = Object.keys(roster.errors).length > 0;
+  // A source that failed while others answered: the rows are a PARTIAL list, and clearing them
+  // must not read as "nothing waiting". Named on the tile (rail mark + meta with a retry); the
+  // all-failed, no-rows case is the empty band's title below, unchanged.
+  const partial = failed && rows.length > 0;
 
   const c = t.overview.cockpit;
   const columns = useMemo<TableColumn<DecisionItem>[]>(() => [
@@ -83,7 +88,23 @@ export function DecisionsPanelWidget({ config, title, span, actions, footer }: C
   ], [c.col_decision, c.col_kind, c.col_persona, t]);
 
   return (
-    <Tile span={span} title={heading} count={rows.length ? count : undefined} actions={actions} footer={footer} testId="cockpit-widget-decisions_panel">
+    <Tile
+      span={span}
+      title={heading}
+      count={rows.length ? count : undefined}
+      mark={partial ? { tone: 'warning', glyph: 'hollow', label: t.monitor.dc_consumers_load_failed } : undefined}
+      meta={partial ? (
+        <span className="inline-flex items-center gap-2" data-testid="cockpit-decisions-partial">
+          <span className="text-status-warning">{t.monitor.dc_consumers_load_failed}</span>
+          <KitButton quiet icon={<RotateCcw />} onClick={roster.refresh} testId="cockpit-decisions-partial-retry">
+            {t.common.retry}
+          </KitButton>
+        </span>
+      ) : undefined}
+      actions={actions}
+      footer={footer}
+      testId="cockpit-widget-decisions_panel"
+    >
       <WidgetTable<DecisionItem>
         columns={columns}
         rows={rows}

@@ -552,6 +552,12 @@
       ]
     },
     {
+      "doc": "docs/features/partner/README.md",
+      "sourceGlobs": [
+        "scripts/partner/**"
+      ]
+    },
+    {
       "doc": "docs/features/schedules.md",
       "sourceGlobs": [
         "src/features/schedules/**"
@@ -589,11 +595,7 @@
     {
       "doc": "docs/features/automation-tools.md",
       "sourceGlobs": [
-        "src-tauri/src/commands/tools/automation_design.rs",
-        "src-tauri/src/commands/tools/automations.rs",
-        "src-tauri/src/commands/tools/deploy_automation.rs",
         "src-tauri/src/commands/tools/github_platform.rs",
-        "src-tauri/src/commands/tools/n8n_platform.rs",
         "src-tauri/src/commands/tools/tools.rs"
       ]
     },

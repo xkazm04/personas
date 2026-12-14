@@ -58,7 +58,16 @@ struct OutputPayload<'a> {
 #[derive(Serialize, Clone)]
 /// PID-based kill handle so headless sessions ride the exact same
 /// `session.killer` path close/hibernate already use for PTY children.
-/// Targeted (never a blanket kill), same mechanism as `fleet_kill_pid`.
+/// Targeted (never a blanket kill, never by process name).
+///
+/// Kills the session's root pid AND the descendants it spawned (a tool shell
+/// mid-build, a test run, an MCP server that ignores stdin EOF), through the
+/// existing tree-kill primitive `webbuild::devserver::kill_tree`: `taskkill /F
+/// /T /PID <pid>` on Windows, `kill -9 -- -<pid> <pid>` on Unix, where the
+/// spawn below makes the child lead its own process group so the group signal
+/// reaches its descendants. A root-only kill left those running on Windows,
+/// where a dead parent does not take its children with it. The tree is walked
+/// from THIS pid only, so nothing outside the session's own tree is touched.
 #[derive(Debug)]
 struct PidKiller(u32);
 
@@ -67,14 +76,14 @@ impl portable_pty::ChildKiller for PidKiller {
         let target = Pid::from_u32(self.0);
         let mut sys = System::new();
         sys.refresh_processes(ProcessesToUpdate::Some(&[target]), true);
-        match sys.process(target) {
-            Some(p) => {
-                p.kill();
-                Ok(())
-            }
-            // Already gone — kill is idempotent.
-            None => Ok(()),
+        if sys.process(target).is_none() {
+            // Already gone — kill is idempotent (close/hibernate rely on it).
+            return Ok(());
         }
+        // Tree first, while the parent links are intact: once the root is
+        // dead, `taskkill /T` can no longer find its children. `kill_tree`
+        // itself treats "no such process" as success.
+        crate::webbuild::devserver::kill_tree(self.0).map_err(std::io::Error::other)
     }
 
     fn clone_killer(&self) -> Box<dyn portable_pty::ChildKiller + Send + Sync> {
@@ -790,6 +799,13 @@ fn spawn_headless_launch(
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
+    // Unix: lead our own process group so `PidKiller`'s group signal reaches
+    // the CLI's descendants on close/hibernate (same as the consolidator).
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
 
     let mut child = cmd.spawn().map_err(|e| {
         format!(
@@ -1393,6 +1409,85 @@ fn stdout_loop(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Pids whose parent is `root`, as sysinfo sees them right now.
+    #[cfg(windows)]
+    fn children_of(root: u32) -> Vec<Pid> {
+        let mut sys = System::new();
+        sys.refresh_processes(ProcessesToUpdate::All, true);
+        sys.processes()
+            .iter()
+            .filter(|(_, p)| p.parent() == Some(Pid::from_u32(root)))
+            .map(|(pid, _)| *pid)
+            .collect()
+    }
+
+    #[cfg(windows)]
+    fn alive(pid: Pid) -> bool {
+        let mut sys = System::new();
+        sys.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
+        sys.process(pid).is_some()
+    }
+
+    /// Closing a headless session must end the tree its root spawned, not just
+    /// the root. The test kills only the tree IT spawned: a `cmd` root whose
+    /// child is a long `ping`. A root-only kill leaves the `ping` running.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn pid_killer_ends_the_descendants_of_its_own_root() {
+        use crate::engine::cli_process::CliProcessDriver;
+        use crate::engine::types::CliArgs;
+        use portable_pty::ChildKiller;
+
+        let args = CliArgs {
+            command: "cmd".to_string(),
+            args: vec!["/C".to_string(), "ping 127.0.0.1 -n 60 > nul".to_string()],
+            env_overrides: vec![],
+            env_removals: vec![],
+            cwd: None,
+        };
+        let mut driver =
+            CliProcessDriver::spawn(&args, std::env::temp_dir()).expect("spawn the test tree");
+        driver.close_stdin().await;
+        let root = driver.pid().expect("root pid");
+
+        let mut kids = Vec::new();
+        for _ in 0..50 {
+            kids = children_of(root);
+            if !kids.is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        assert!(!kids.is_empty(), "the test root never spawned its child");
+
+        let mut killer = PidKiller(root);
+        killer.kill().expect("tree kill");
+
+        let mut survivors = kids.clone();
+        for _ in 0..50 {
+            survivors.retain(|p| alive(*p));
+            if survivors.is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        assert!(
+            survivors.is_empty(),
+            "descendants survived the session kill: {survivors:?}"
+        );
+        // Idempotent: killing an already-dead session is still Ok.
+        killer.kill().expect("second kill of a dead pid is Ok");
+    }
+
+    #[test]
+    fn pid_killer_on_a_pid_that_does_not_exist_is_ok() {
+        use portable_pty::ChildKiller;
+        // Windows and Linux pids are multiples of 4 / below pid_max; this
+        // value is neither, so no live process carries it.
+        let mut killer = PidKiller(u32::MAX - 1);
+        assert!(killer.kill().is_ok());
+    }
 
     #[test]
     fn renders_init_assistant_and_result_lines() {

@@ -123,6 +123,51 @@ describe('simulateRevocation persona grade', () => {
   });
 });
 
+describe('graph health reads the typed state, not the raw boolean', () => {
+  // The backend stores healthcheck_last_success: true for a connector with no
+  // live probe; only the persisted typed token tells the two apart.
+  function withState(id: string, state: string | null, success: boolean | null): CredentialMetadata {
+    return {
+      id,
+      name: id,
+      service_type: 'github',
+      healthcheck_last_success: success,
+      metadata: state ? JSON.stringify({ healthcheck_last_state: state }) : null,
+    } as CredentialMetadata;
+  }
+
+  it.each(['unverifiable', 'unreachable'] as const)(
+    'a %s credential is neither healthy nor broken, on the node and as a failover',
+    (state) => {
+      const alt = withState('cred-2', state, true);
+      const all = [cred, alt];
+      const graph = buildCredentialGraph(all, [], [persona], [], new Map());
+
+      const node = graph.nodes.find((n) => n.id === 'cred-2');
+      expect(node?.meta.healthOk).toBeNull();
+
+      const sim = simulateRevocation('cred-1', graph, [], all);
+      expect(sim?.failoverSuggestions).toHaveLength(1);
+      expect(sim?.failoverSuggestions[0]?.healthOk).toBeNull();
+      // The "fail over to a healthy credential" mitigation keys on healthOk === true.
+      expect(sim?.failoverSuggestions.some((f) => f.healthOk === true)).toBe(false);
+    },
+  );
+
+  it('verified and failed credentials keep their verdict', () => {
+    const ok = withState('cred-ok', 'verified', true);
+    const bad = withState('cred-bad', 'failed', false);
+    const legacyOk = withState('cred-legacy', null, true);
+    const untested = withState('cred-untested', null, null);
+    const graph = buildCredentialGraph([ok, bad, legacyOk, untested], [], [], [], new Map());
+    const meta = (id: string) => graph.nodes.find((n) => n.id === id)?.meta.healthOk;
+    expect(meta('cred-ok')).toBe(true);
+    expect(meta('cred-bad')).toBe(false);
+    expect(meta('cred-legacy')).toBe(true);
+    expect(meta('cred-untested')).toBeNull();
+  });
+});
+
 const _connectorsUnused: ConnectorDefinition[] = [];
 const _eventsUnused: CredentialEvent[] = [];
 void _connectorsUnused;

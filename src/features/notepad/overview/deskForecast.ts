@@ -18,11 +18,9 @@ import type { DevNote } from '@/lib/bindings/DevNote';
 import type { NotePlanSummary } from '@/lib/bindings/NotePlanSummary';
 import {
   MIN_SAMPLES,
-  MS_PER_DAY,
-  cycleMs,
-  isoDay,
   median,
   observedCycles,
+  projectShipDay,
 } from '@/lib/milestone/shipVelocity';
 
 export interface DeskForecast {
@@ -32,6 +30,10 @@ export interface DeskForecast {
   basis: 'cut' | 'today';
   /** Forecast ship day, `yyyy-mm-dd`. */
   date: string;
+  /** `date` is already behind today (see `projectShipDay`): render
+   *  `overdueDays`, never the past date as a forecast. */
+  overdue: boolean;
+  overdueDays: number;
   /** Median observed cycle for the project, whole days. */
   medianDays: number;
   /** How many observed cycles that median rests on. */
@@ -76,11 +78,8 @@ export function deskForecasts(
     const medianDays = Math.round(median(cycles));
     for (const s of rows) {
       if (s.milestoneStatus === 'shipped') continue;
-      const cut = cycleMs(s.cutAt);
-      const from = cut ?? now.getTime();
       out[s.noteId] = {
-        basis: cut === null ? 'today' : 'cut',
-        date: isoDay(from + medianDays * MS_PER_DAY),
+        ...projectShipDay(s.cutAt, medianDays, now),
         medianDays,
         sampleSize: cycles.length,
       };

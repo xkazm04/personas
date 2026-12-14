@@ -708,8 +708,9 @@ async fn run_claude_ocr(
         use tokio::io::AsyncWriteExt;
 
         #[cfg(target_os = "windows")]
-        let mut child = tokio::process::Command::new("cmd")
-            .args([
+        let mut cmd = {
+            let mut cmd = tokio::process::Command::new("cmd");
+            cmd.args([
                 "/c",
                 binary.to_str().unwrap_or("claude"),
                 "-p",
@@ -717,21 +718,26 @@ async fn run_claude_ocr(
                 "--output-format",
                 "text",
             ])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true)
-            .creation_flags(0x08000000)
-            .spawn()
-            .map_err(|e| AppError::ProcessSpawn(format!("Failed to spawn Claude Code: {e}")))?;
+            .creation_flags(0x08000000);
+            cmd
+        };
 
         #[cfg(not(target_os = "windows"))]
-        let mut child = tokio::process::Command::new(&binary)
-            .args(["-p", "-", "--output-format", "text"])
-            .stdin(std::process::Stdio::piped())
+        let mut cmd = {
+            let mut cmd = tokio::process::Command::new(&binary);
+            cmd.args(["-p", "-", "--output-format", "text"]);
+            cmd
+        };
+
+        cmd.stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true)
+            .kill_on_drop(true);
+        // Subscription billing only: an ANTHROPIC_API_KEY in the app's own
+        // environment must never reach this CLI child (same strip as every
+        // other Claude spawn; 8720a99152 found this site without it).
+        crate::engine::cli_process::force_subscription_auth(&mut cmd);
+        let mut child = cmd
             .spawn()
             .map_err(|e| AppError::ProcessSpawn(format!("Failed to spawn Claude Code: {e}")))?;
 

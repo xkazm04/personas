@@ -137,7 +137,31 @@ pub struct BrainCounters {
     #[ts(type = "number")]
     pub model_guard_excluded: u64,
     pub last_cycle_at: Option<String>,
+    /// Keyword-index coverage per node kind, most-populated kind first.
+    pub keyword_coverage: Vec<KeywordCoverage>,
 }
+
+/// Keyword-index coverage of one node kind: how many nodes of the kind exist,
+/// and how many of them have at least one `companion_fts` row.
+///
+/// The all-or-nothing `keyword_index` stage only noticed an EMPTY index. Live,
+/// 283 of 322 doctrine nodes had no row while the index as a whole held
+/// thousands, so the report read healthy over a kind that was 88% unreachable
+/// on the lite build's only lane.
+#[derive(Debug, Clone, Default, Serialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct KeywordCoverage {
+    pub kind: String,
+    #[ts(type = "number")]
+    pub nodes: i64,
+    /// Nodes of this kind with a keyword row.
+    #[ts(type = "number")]
+    pub indexed: i64,
+}
+
+/// A kind whose indexed share falls below this is reported `Degraded`.
+const KEYWORD_COVERAGE_FLOOR: f64 = 0.9;
 
 /// The whole report.
 #[derive(Debug, Clone, Serialize, TS)]
@@ -211,7 +235,32 @@ fn gather_counters(pool: &UserDbPool) -> Option<BrainCounters> {
         doctrine_chunks: nodes_of_kind(&conn, "doctrine"),
         model_guard_excluded: model_guard_excluded(),
         last_cycle_at,
+        keyword_coverage: keyword_coverage(&conn),
     })
+}
+
+/// Per-kind keyword-index coverage. A probe failure answers an empty list (the
+/// stage then reports nothing rather than a guess).
+fn keyword_coverage(conn: &rusqlite::Connection) -> Vec<KeywordCoverage> {
+    let sql = "SELECT n.kind, COUNT(*),
+                      SUM(CASE WHEN n.id IN (SELECT node_id FROM companion_fts) THEN 1 ELSE 0 END)
+                 FROM companion_node n
+                GROUP BY n.kind
+                ORDER BY COUNT(*) DESC, n.kind";
+    let run = || -> rusqlite::Result<Vec<KeywordCoverage>> {
+        let mut stmt = conn.prepare(sql)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(KeywordCoverage {
+                    kind: r.get(0)?,
+                    nodes: r.get(1)?,
+                    indexed: r.get::<_, Option<i64>>(2)?.unwrap_or(0),
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>();
+        rows
+    };
+    run().unwrap_or_default()
 }
 
 /// The model-guard counter, which only exists on an `ml` build.
@@ -386,6 +435,48 @@ pub fn run(pool: &UserDbPool, embedder_loaded: bool) -> BrainHealth {
         )
     });
 
+    // 4b. Per-kind keyword coverage. The stage above only sees an empty index;
+    //     this one sees a kind that is mostly missing from a populated one.
+    stages.push({
+        let gaps: Vec<&KeywordCoverage> = counters
+            .keyword_coverage
+            .iter()
+            .filter(|k| {
+                k.nodes > 0 && (k.indexed as f64) < (k.nodes as f64) * KEYWORD_COVERAGE_FLOOR
+            })
+            .collect();
+        if counters.nodes == 0 || counters.fts_rows == 0 {
+            stage(
+                "keyword_coverage",
+                StageStatus::Skipped,
+                "Covered by the keyword_index stage.".to_string(),
+            )
+        } else if gaps.is_empty() {
+            stage(
+                "keyword_coverage",
+                StageStatus::Ok,
+                format!(
+                    "Every node kind has at least {:.0}% keyword coverage.",
+                    KEYWORD_COVERAGE_FLOOR * 100.0
+                ),
+            )
+        } else {
+            let list = gaps
+                .iter()
+                .map(|k| format!("{} {}/{}", k.kind, k.indexed, k.nodes))
+                .collect::<Vec<_>>()
+                .join(", ");
+            stage(
+                "keyword_coverage",
+                StageStatus::Degraded,
+                format!(
+                    "Nodes with no keyword row are unreachable by the keyword lane \
+                     (indexed/nodes: {list})."
+                ),
+            )
+        }
+    });
+
     // 5. The vector index, evaluated only when the lane can actually run.
     stages.push(if !vector_lane || counters.nodes == 0 {
         stage(
@@ -554,6 +645,12 @@ fn cause_for(stage: &HealthStage, counters: &BrainCounters) -> BlockingCause {
             "`companion_fts` is populated on write. An empty index over a \
              non-empty corpus means rows were inserted around the writer — \
              re-run consolidation, or re-import the brain from disk.",
+        ),
+        "keyword_coverage" => (
+            "keyword_coverage_partial",
+            "Restart the app so the doctrine repair runs, or re-run consolidation / \
+             the episode reconcile; nodes written around their writer have no \
+             `companion_fts` row.",
         ),
         "vector_index" => (
             "vector_index_empty",
@@ -949,7 +1046,7 @@ mod tests {
         seed(&pool, "fact", 2, 0);
         let report = run(&pool, true);
         assert_eq!(report.counters.vectors, None);
-        assert_eq!(report.stages.len(), 8, "every stage still reported");
+        assert_eq!(report.stages.len(), 9, "every stage still reported");
     }
 
     /// `Skipped` must never be chosen as the blocking cause — otherwise every
@@ -989,11 +1086,54 @@ mod tests {
                 "embedder",
                 "corpus",
                 "keyword_index",
+                "keyword_coverage",
                 "vector_index",
                 "embedding_coverage",
                 "model_guard",
                 "consolidation",
             ]
+        );
+    }
+
+    /// Fail-before: 283 of 322 doctrine nodes had no keyword row while episodes
+    /// were indexed, and the only keyword stage (empty-index) read healthy.
+    #[test]
+    fn a_kind_missing_from_the_keyword_index_is_reported_per_kind() {
+        let pool = user_pool();
+        let _home = seed_indexed_episodes(&pool, 4);
+        seed(&pool, "doctrine", 10, 0);
+        let report = run(&pool, false);
+
+        let doctrine = report
+            .counters
+            .keyword_coverage
+            .iter()
+            .find(|k| k.kind == "doctrine")
+            .expect("doctrine row");
+        assert_eq!((doctrine.nodes, doctrine.indexed), (10, 0));
+        let episode = report
+            .counters
+            .keyword_coverage
+            .iter()
+            .find(|k| k.kind == "episode")
+            .expect("episode row");
+        assert_eq!((episode.nodes, episode.indexed), (4, 4));
+
+        let st = stage_named(&report, "keyword_coverage");
+        assert_eq!(st.status, StageStatus::Degraded);
+        assert!(st.detail.contains("doctrine 0/10"), "{}", st.detail);
+        assert!(!st.detail.contains("episode"), "episodes are covered");
+        assert_eq!(cause_code(&report), Some("keyword_coverage_partial"));
+    }
+
+    #[test]
+    fn full_keyword_coverage_is_ok() {
+        let pool = user_pool();
+        let _home = seed_indexed_episodes(&pool, 3);
+        let report = run(&pool, false);
+        assert_eq!(
+            stage_named(&report, "keyword_coverage").status,
+            StageStatus::Ok
         );
     }
 

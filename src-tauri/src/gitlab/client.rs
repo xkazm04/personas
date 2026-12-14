@@ -281,6 +281,43 @@ impl GitLabClient {
         )))
     }
 
+    /// `GET /api/v4/projects/:id/variables/:key` -- the variable's current
+    /// value, or `None` when the project has no variable with that key (404).
+    /// A variable GitLab hides (`masked_and_hidden`) comes back with no value
+    /// and also reads as `None`-valued: `Ok(Some(None))`.
+    pub async fn get_variable_value(
+        &self,
+        project_id: i64,
+        key: &str,
+    ) -> Result<Option<Option<String>>, AppError> {
+        #[derive(serde::Deserialize)]
+        struct VariableValue {
+            value: Option<String>,
+        }
+        let path = format!(
+            "/projects/{}/variables/{}",
+            project_id,
+            urlencoding::encode(key)
+        );
+        let resp = self
+            .authed(reqwest::Method::GET, &path)
+            .send()
+            .await
+            .map_err(gitlab_err)?;
+        let status = resp.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(AppError::GitLab(format!(
+                "GitLab API error ({status}): {body}"
+            )));
+        }
+        let v: VariableValue = resp.json().await.map_err(gitlab_err)?;
+        Ok(Some(v.value))
+    }
+
     /// `DELETE /api/v4/projects/:id/variables/:key` -- remove a CI/CD variable.
     pub async fn delete_variable(&self, project_id: i64, key: &str) -> Result<(), AppError> {
         let path = format!(

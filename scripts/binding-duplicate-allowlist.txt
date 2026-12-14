@@ -1,0 +1,164 @@
+# Baseline: hand-declared `export interface` / `export type` in src/ (outside
+# src/lib/bindings/) whose NAME equals a generated ts-rs binding and that is not
+# a re-export of it. Format: `<file>:<Name>`, one per line, `#` starts a comment.
+#
+# scripts/check-binding-duplicates.mjs fails on any duplicate NOT listed here,
+# and ALSO when a listed entry stops being one (migrated, renamed, or its binding
+# deleted) - same two-sided convention as binding-orphan-allowlist.txt. The list
+# can only shrink; shrinking it costs one deleted line.
+#
+# MEASURED 2026-12-08 at the commit that added this file, by the script itself
+# (`node scripts/check-binding-duplicates.mjs --list`): 141 duplicates in 61
+# files, against ~1,280 binding files and ~5,240 non-test source files. 86 of
+# them (21 files) are in src/api/, where the 2026-08-09 direction counted 63.
+#
+# Not every entry is the same type under the same name. Three are known to be
+# a DIFFERENT Rust type that only shares a name (BackgroundJob in
+# src/api/companion.ts, CreateKpiInput in src/api/devTools/kpis.ts,
+# CreateAutomationInput in src/api/systemOps.ts), and many src/features/ entries
+# are local UI unions that collide by name only (ConnectionState, Lane, Station,
+# ErrorSeverity). Those clear by RENAME, the rest by importing the binding
+# (fixing `bigint`-for-u64 fields on the Rust side with `#[ts(type = "number")]`
+# first). Migration is tranche 2; this file only stops the count growing.
+#
+src/api/agents/useCases.ts:UseCaseGenerationSettings
+src/api/companion.ts:BackgroundJob
+src/api/credentials/mcpGateways.ts:GatewayMember
+src/api/credentials/scopedResources.ts:ResourceItem
+src/api/devTools/crewFoundry.ts:CrewFitnessPersona
+src/api/devTools/crewFoundry.ts:CrewFitnessReport
+src/api/devTools/crewFoundry.ts:ProjectPulseSnapshot
+src/api/devTools/devTools.ts:GitOperationResult
+src/api/devTools/devTools.ts:PortfolioHealthSummary
+src/api/devTools/devTools.ts:ProjectHealthEntry
+src/api/devTools/devTools.ts:RiskMatrixEntry
+src/api/devTools/devTools.ts:SkillEntry
+src/api/devTools/devTools.ts:SkillFileContent
+src/api/devTools/devTools.ts:SkillFileDelta
+src/api/devTools/devTools.ts:SkillInstallPreview
+src/api/devTools/devTools.ts:TechRadarEntry
+src/api/devTools/devTools.ts:TestRunResult
+src/api/devTools/kpis.ts:CreateKpiInput
+src/api/director.ts:DirectorCampaignReport
+src/api/director.ts:DirectorCategory
+src/api/director.ts:DirectorHypothesis
+src/api/director.ts:DirectorLabLedger
+src/api/director.ts:DirectorPortfolio
+src/api/director.ts:DirectorReport
+src/api/director.ts:DirectorRosterEntry
+src/api/director.ts:DirectorScoreBand
+src/api/director.ts:DirectorSeverity
+src/api/director.ts:DirectorVerdictRow
+src/api/director.ts:LabAbExperiment
+src/api/director.ts:MemoryCleanupReport
+src/api/discovery/discovery.ts:DiscoveredItem
+src/api/drive/fs.ts:DriveEntry
+src/api/drive/fs.ts:DriveEntryKind
+src/api/drive/fs.ts:DriveSearchHit
+src/api/drive/fs.ts:DriveStorageInfo
+src/api/drive/fs.ts:DriveTreeNode
+src/api/drive/transfer.ts:DriveTransferFailure
+src/api/drive/transfer.ts:DriveTransferReport
+src/api/fleet/fleet.ts:FleetCompanionDevice
+src/api/fleet/fleet.ts:FleetCompanionStatus
+src/api/fleet/fleet.ts:FleetPairResult
+src/api/liveRoadmap.ts:LiveRoadmap
+src/api/liveRoadmap.ts:LiveRoadmapItem
+src/api/liveRoadmap.ts:LiveRoadmapLocale
+src/api/liveRoadmap.ts:LiveRoadmapLocaleItem
+src/api/liveRoadmap.ts:LiveRoadmapRelease
+src/api/liveRoadmap.ts:LiveRoadmapResult
+src/api/liveRoadmap.ts:LiveRoadmapSource
+src/api/network/bundle.ts:BundleExportResult
+src/api/network/bundle.ts:BundleImportOptions
+src/api/network/bundle.ts:BundleImportPreview
+src/api/network/bundle.ts:BundleImportResult
+src/api/network/bundle.ts:BundleResourcePreview
+src/api/network/bundle.ts:ClipboardExportResult
+src/api/network/bundle.ts:NetworkAccessScope
+src/api/network/bundle.ts:ShareLinkResult
+src/api/network/exposure.ts:CreateExposedResourceInput
+src/api/network/identity.ts:PeerIdentity
+src/api/network/identity.ts:TrustedPeer
+src/api/obsidianBrain/index.ts:DailyNoteRef
+src/api/obsidianBrain/index.ts:DetectedVault
+src/api/obsidianBrain/index.ts:DriveStatus
+src/api/obsidianBrain/index.ts:DriveSyncResult
+src/api/obsidianBrain/index.ts:FolderMapping
+src/api/obsidianBrain/index.ts:ObsidianAvailability
+src/api/obsidianBrain/index.ts:ObsidianMirrorConfig
+src/api/obsidianBrain/index.ts:ObsidianVaultConfig
+src/api/obsidianBrain/index.ts:PullSyncResult
+src/api/obsidianBrain/index.ts:PushSyncResult
+src/api/obsidianBrain/index.ts:RevitalizeRunRecord
+src/api/obsidianBrain/index.ts:SyncConflict
+src/api/obsidianBrain/index.ts:SyncLogEntry
+src/api/obsidianBrain/index.ts:VaultChangedEvent
+src/api/obsidianBrain/index.ts:VaultConnectionResult
+src/api/obsidianBrain/index.ts:VaultLinkRef
+src/api/obsidianBrain/index.ts:VaultMocEntry
+src/api/obsidianBrain/index.ts:VaultSearchHit
+src/api/obsidianBrain/index.ts:VaultStats
+src/api/obsidianBrain/index.ts:VaultTreeNode
+src/api/overview/memories.ts:MemoryReviewDetail
+src/api/overview/memories.ts:MemoryReviewResult
+src/api/signing/index.ts:DocumentSignature
+src/api/signing/index.ts:SignDocumentResult
+src/api/signing/index.ts:VerifyDocumentResult
+src/api/systemOps.ts:CreateAutomationInput
+src/api/twin/twin.ts:TwinIngestDocsSummary
+src/features/agents/quick-answer/triage/triageTypes.ts:TriageCounts
+src/features/agents/sub_glyph/commandPanel/composer/ComposerEventPersonaList.tsx:PersonaSummary
+src/features/agents/sub_glyph/personaCore/types.ts:PersonaCore
+src/features/agents/sub_health/types.ts:DryRunResult
+src/features/companions/curator/council/queue/laneModel.ts:Lane
+src/features/companions/curator/process/engine/spine.ts:Station
+src/features/companions/overseer/categoryMeta.ts:DirectorCategory
+src/features/decision-center/blueprint/live/startedModel.ts:StartPhase
+src/features/fleet/monitor/channels/conversationModel.ts:ConversationRow
+src/features/fleet/monitor/channels/DeliberationDecisions.tsx:PendingAction
+src/features/overview/components/health/ConfigurationPopup.tsx:ConfigField
+src/features/overview/sub_missionControl/variants/shared/readings.ts:Autonomy
+src/features/plugins/dev-tools/contest/model/contestModel.ts:Lane
+src/features/plugins/dev-tools/sub_overview/useOverviewData.ts:ConnectionState
+src/features/plugins/dev-tools/sub_projects/githubRepoPaging.ts:GitHubRepo
+src/features/plugins/dev-tools/sub_projects/pipeline/pipelineTypes.ts:StageStatus
+src/features/plugins/dev-tools/sub_workspaces/registry/registryLinkStore.ts:Lane
+src/features/plugins/twin/setup/setupContract.ts:SetupSuggestion
+src/features/settings/sub_byom/libs/byomHelpers.ts:PolicyWarning
+src/features/settings/sub_byom/libs/byomHelpers.ts:PolicyWarningSeverity
+src/features/shared/components/display/StatusDot.tsx:ConnectionState
+src/features/studio/studioBuildModel.ts:BuildPhase
+src/features/teams/sub_factory/passport/passportModel.ts:Archetype
+src/features/teams/sub_mastermind/soundings/soundingsModel.ts:Station
+src/features/templates/sub_generated/adoption/MessagingPickerShared.tsx:SampleOutput
+src/features/templates/sub_generated/adoption/MessagingPickerShared.tsx:TestDeliveryResult
+src/features/vault/shared/playground/tabs/HealthProbeBanner.tsx:HealthProbeState
+src/features/vault/sub_databases/tabs/ChatMessages.tsx:ChatMessage
+src/hooks/design/oauth/useOAuthPolling.ts:OAuthStartResult
+src/hooks/realtime/useSmeeRelayStatus.ts:SmeeRelayStatus
+src/lib/design/statusTokens.ts:HealthStatus
+src/lib/errors/errorExplanation.ts:ErrorSeverity
+src/lib/errorTaxonomy.ts:ErrorCategory
+src/lib/errorTaxonomy.ts:ErrorSeverity
+src/lib/eventRegistry.ts:TitlebarNotificationPayload
+src/lib/execution/executionState.ts:ExecutionState
+src/lib/lensScan/wire.ts:ScanDelta
+src/lib/personas/capabilities.ts:CapabilityHealth
+src/lib/types/buildTypes.ts:BuildEvent
+src/lib/types/buildTypes.ts:BuildPhase
+src/lib/types/buildTypes.ts:PersistedBuildSession
+src/lib/types/buildTypes.ts:ToolTestResult
+src/lib/types/buildTypes.ts:UserAnswer
+src/lib/types/designTypes.ts:AppendMessageResult
+src/lib/types/designTypes.ts:ConnectorPipelineStep
+src/lib/types/designTypes.ts:DesignConversation
+src/lib/types/designTypes.ts:DesignConversationMessage
+src/lib/types/frontendTypes.ts:DesignContextData
+src/lib/types/frontendTypes.ts:DesignFile
+src/lib/types/frontendTypes.ts:DesignFilesSection
+src/lib/types/frontendTypes.ts:DesignUseCase
+src/lib/types/frontendTypes.ts:UseCaseGenerationSettings
+src/lib/types/types.ts:ConnectorDefinition
+src/lib/types/types.ts:PersonaReport
+src/lib/utils/apiError.ts:ErrorSeverity

@@ -116,17 +116,32 @@ export function useHealthDigestScheduler() {
 
         // Send native notification (translated via getActiveTranslations
         // since this lives outside React's render cycle).
-        const { totalScore, errorCount, warningCount } = digest;
+        const { totalScore, errorCount, warningCount, undeterminedCount } = digest;
         // The count carries its predicate: the breakdown names errors and
         // warnings, so the issue count is exactly those. Info notes (every
         // agent without telemetry carries one) are not issues.
         const totalIssues = errorCount + warningCount;
+        // Sub-checks that could not run are neither issues nor a pass: they
+        // stay out of the issue count and the score (types.ts contract), but
+        // the body must say them, or "all healthy" is certified by a check
+        // that did not look.
+        const unchecked = undeterminedCount;
         const personaCount = digest.personas.length;
-        const gradeEmoji = totalScore.grade === 'healthy' ? '\u2705' : totalScore.grade === 'degraded' ? '\u26A0\uFE0F' : '\u274C';
+        const gradeEmoji = totalScore.grade === 'healthy'
+          ? (unchecked > 0 ? '\u2754' : '\u2705')
+          : totalScore.grade === 'degraded' ? '\u26A0\uFE0F' : '\u274C';
         const notif = getActiveTranslations().agents.health_digest;
         const title = interpolate(notif.notification_title, { gradeEmoji });
+        const uncheckedText = unchecked > 0
+          ? interpolate(
+            unchecked === 1 ? notif.notification_undetermined_one : notif.notification_undetermined_other,
+            { count: unchecked },
+          )
+          : null;
         let body: string;
-        if (totalIssues === 0) {
+        if (totalIssues === 0 && uncheckedText) {
+          body = interpolate(notif.notification_body_unchecked, { score: totalScore.value, undetermined: uncheckedText });
+        } else if (totalIssues === 0) {
           const tmpl = personaCount === 1
             ? notif.notification_body_all_healthy_one
             : notif.notification_body_all_healthy_other;
@@ -147,6 +162,9 @@ export function useHealthDigestScheduler() {
             agents: agentsText,
             breakdown,
           });
+          if (uncheckedText) {
+            body = interpolate(notif.notification_body_with_undetermined, { body, undetermined: uncheckedText });
+          }
           // The summary is a door, not a wall: name who needs attention. The
           // full list (every agent, every issue) is the digest panel under
           // Settings > Notifications > Weekly digest.

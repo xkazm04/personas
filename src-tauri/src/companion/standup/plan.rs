@@ -8,7 +8,7 @@
 //! running sessions continue (`arm`).
 //!
 //! Every write that reads first runs in an IMMEDIATE transaction, so two
-//! writers (the page, the proposal job, the terminal door) never lose each
+//! writers (the page, Athena's `standup_decide`, the terminal door) never lose each
 //! other's edit to a stale read.
 
 use std::collections::HashSet;
@@ -23,7 +23,7 @@ use crate::error::AppError;
 use super::model::{
     AwayRuleClass, AwayRules, Standup, StandupEvent, StandupEventKind, StandupItem,
     StandupItemKind, StandupItemPatch, StandupItemState, StandupPlan, StandupReport, StandupStatus,
-    StandupSummary, StandupWindow,
+    StandupWindow,
 };
 
 const COLUMNS: &str = "id, revision, parent_id, status, device_id, opened_at, armed_at, \
@@ -321,6 +321,24 @@ pub fn current(pool: &UserDbPool) -> Result<Option<Standup>, AppError> {
     current_in(&conn)
 }
 
+/// The newest ENDED revision, with the final report `mark_ended` stored on
+/// it. The Standup page shows it while nothing is live (operator decision
+/// 2026-12-08: the last ended standup stays readable until the next open).
+pub fn last_ended(pool: &UserDbPool) -> Result<Option<Standup>, AppError> {
+    let conn = pool.get()?;
+    let row = conn
+        .query_row(
+            &format!(
+                "SELECT {COLUMNS} FROM companion_standup WHERE status = 'ended'
+                 ORDER BY ended_at DESC, revision DESC, id DESC LIMIT 1"
+            ),
+            [],
+            row_to_standup,
+        )
+        .optional()?;
+    row.map(into_standup).transpose()
+}
+
 /// The newest `opened_at` of any revision (the PLAN.json import watermark).
 pub fn latest_opened_at(pool: &UserDbPool) -> Result<Option<i64>, AppError> {
     let conn = pool.get()?;
@@ -329,32 +347,6 @@ pub fn latest_opened_at(pool: &UserDbPool) -> Result<Option<i64>, AppError> {
         [],
         |r| r.get("latest"),
     )?)
-}
-
-/// Past and present revisions, newest first, at most `limit` (1..=500).
-pub fn history(pool: &UserDbPool, limit: i32) -> Result<Vec<StandupSummary>, AppError> {
-    let limit = limit.clamp(1, MAX_LIST);
-    let conn = pool.get()?;
-    let mut stmt = conn.prepare(&format!(
-        "SELECT {COLUMNS} FROM companion_standup
-         ORDER BY opened_at DESC, revision DESC, id DESC LIMIT ?1"
-    ))?;
-    let rows = stmt
-        .query_map(params![limit], row_to_standup)?
-        .collect::<Result<Vec<_>, _>>()?;
-    rows.into_iter()
-        .map(|row| {
-            let s = into_standup(row)?;
-            Ok(StandupSummary {
-                item_count: i32::try_from(s.plan.items.len()).unwrap_or(i32::MAX),
-                id: s.id,
-                revision: s.revision,
-                status: s.status,
-                opened_at: s.opened_at,
-                armed_at: s.armed_at,
-            })
-        })
-        .collect()
 }
 
 /// Drop every item whose `project_id` names a project that no longer exists.
@@ -806,7 +798,16 @@ mod tests {
         let (again, created) = open(&pool, "dev-1", 2_000, &projects(), None).unwrap();
         assert!(!created);
         assert_eq!(again, first);
-        assert_eq!(history(&pool, 10).unwrap().len(), 1);
+        let revisions: i64 = pool
+            .get()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) AS revisions FROM companion_standup",
+                [],
+                |r| r.get("revisions"),
+            )
+            .unwrap();
+        assert_eq!(revisions, 1);
     }
 
     #[test]

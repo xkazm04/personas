@@ -697,6 +697,12 @@ pub(crate) fn start_task_execution(
     model: Option<String>,
 ) -> Result<serde_json::Value, AppError> {
     let task = repo::get_task_by_id(db, &task_id)?;
+    if owned_by_fleet_session(&task.status, task.session_id.as_deref()) {
+        return Err(AppError::Validation(format!(
+            "Task {task_id} is owned by fleet session {}; it is not started again",
+            task.session_id.as_deref().unwrap_or("-")
+        )));
+    }
     let project_id = task
         .project_id
         .as_deref()
@@ -860,6 +866,19 @@ fn spawn_batch_task(
                     return;
                 }
             };
+            // A Start batch collects every queued id; a row a fleet session
+            // owns (a hand-steered finding, a queued dispatch) is skipped.
+            if owned_by_fleet_session(&task.status, task.session_id.as_deref()) {
+                TASK_EXEC_JOBS.emit_line(
+                    &app_handle,
+                    &tid,
+                    format!(
+                        "[Skipped] Owned by fleet session {}; not started again",
+                        task.session_id.as_deref().unwrap_or("-")
+                    ),
+                );
+                return;
+            }
 
             let project_id = match task.project_id.as_deref() {
                 Some(pid) => pid.to_string(),
@@ -1171,6 +1190,193 @@ pub async fn dev_tools_cancel_task_execution(
     } else {
         Ok(false)
     }
+}
+
+// =============================================================================
+// Hand-steered fleet tasks (the findings loop's `signal_dispatch_fleet` arm)
+// =============================================================================
+
+/// A task row a fleet session already owns: bound to a session and not yet
+/// settled. A `queued` bound row belongs to a session waiting in the fleet
+/// queue (its promotion flips the row `running`; a cancel unbinds it), a
+/// `running` bound row to a live worker. The runner must never start either:
+/// that ran the same work twice, in the same repo, beside the session that
+/// owns it.
+pub(crate) fn owned_by_fleet_session(status: &str, session_id: Option<&str>) -> bool {
+    session_id.is_some_and(|s| !s.is_empty()) && matches!(status, "queued" | "running")
+}
+
+/// A fleet session that ended the way a finished piece of work ends: a
+/// one-shot worker parked `Finished`, or a process that exited 0 (the
+/// operator's `/exit`). A kill, a crash, a non-zero code or a session gone
+/// from the registry is not clean.
+fn ended_cleanly(outcome: Option<&(FleetSessionState, Option<i32>, Option<String>)>) -> bool {
+    matches!(
+        outcome,
+        Some((FleetSessionState::Finished, _, _)) | Some((FleetSessionState::Exited, Some(0), _))
+    )
+}
+
+/// Whether the follower of a hand-steered session should complete its task:
+/// the session ended cleanly AND the row is still the one it bound (still
+/// unsettled, still naming this session). A row the worker wrote back, the
+/// orphaned-task sweep released, or the operator settled by hand is not
+/// overwritten.
+fn should_complete_hand_steered(
+    outcome: Option<&(FleetSessionState, Option<i32>, Option<String>)>,
+    task_status: &str,
+    task_session_id: Option<&str>,
+    session_id: &str,
+) -> bool {
+    // `queued` too: a row bound while its session waited in the queue and
+    // whose promotion flip was missed still belongs to that session, and a
+    // clean end means the session ran. (A queue cancel unbinds the row, so a
+    // cancelled session never matches here.)
+    ended_cleanly(outcome)
+        && owned_by_fleet_session(task_status, task_session_id)
+        && task_session_id == Some(session_id)
+}
+
+/// Link an operator-steered fleet session to a new task row for its finding.
+///
+/// The findings loop's "I want to control it" arm opens an interactive
+/// session and needs the finding-to-task link that verification reads. It
+/// used to create the row and throw the session id away: the row sat
+/// `queued`, the next Start batch ran the same work autonomously beside the
+/// operator, and a row nobody ever completed meant the finding could never
+/// be verified. Now the row carries the session id from the start, the same
+/// way the dispatch-queue arm binds its rows (`drive_fleet_wave`): `running`
+/// with `started_at` when the session already started, `queued` and bound
+/// when it waits in the fleet queue (the queue's promotion flips it). A
+/// follower completes the row through [`finalize_task`] when the session
+/// ends cleanly; any other end is left to the orphaned-task sweep, which
+/// releases a `running` row whose worker is gone.
+pub(crate) fn link_hand_steered_task(
+    db: &crate::db::DbPool,
+    app: &tauri::AppHandle,
+    session_id: &str,
+    title: &str,
+    project_id: Option<&str>,
+    description: Option<&str>,
+    source_idea_id: Option<&str>,
+) -> Result<crate::db::models::DevTask, AppError> {
+    if is_terminal(registry().session_state(session_id)) {
+        return Err(AppError::Validation(format!(
+            "fleet session {session_id} has already ended; no task was linked"
+        )));
+    }
+    let task = crate::commands::infrastructure::dev_tools::create_task_core(
+        db,
+        project_id,
+        title,
+        description,
+        source_idea_id,
+        None,
+        Some("queued"),
+        None,
+    )?;
+    let now = chrono::Utc::now().to_rfc3339();
+    let started_now = !matches!(
+        registry().session_state(session_id),
+        Some(FleetSessionState::Queued)
+    );
+    let mut task = repo::update_task(
+        db,
+        &task.id,
+        None,
+        None,
+        started_now.then_some("running"),
+        Some(Some(session_id)),
+        None,
+        None,
+        None,
+        started_now.then_some(Some(now.as_str())),
+        None,
+    )?;
+    // The queue may have promoted the session between the read above and the
+    // bind: its promotion hook found no bound row then, so flip it here. Only
+    // a `queued` row bound to this session moves, so this is idempotent.
+    if !started_now
+        && !matches!(
+            registry().session_state(session_id),
+            Some(FleetSessionState::Queued)
+        )
+        && repo::mark_tasks_running_for_session(db, session_id, &now)? > 0
+    {
+        task = repo::get_task_by_id(db, &task.id)?;
+    }
+
+    let app_handle = app.clone();
+    let pool = db.clone();
+    let task_id = task.id.clone();
+    let sid = session_id.to_string();
+    spawn_guarded(
+        "dev-tools hand-steered fleet task",
+        task_id.clone(),
+        async move {
+            wait::wait_until_state(&sid, is_terminal, None).await;
+            let outcome = registry().session_outcome(&sid);
+            let row = match repo::get_task_by_id(&pool, &task_id) {
+                Ok(t) => t,
+                Err(e) => {
+                    tracing::warn!(task_id = %task_id, error = %e,
+                        "hand-steered fleet task: row unreadable at session end");
+                    return;
+                }
+            };
+            if !should_complete_hand_steered(
+                outcome.as_ref(),
+                &row.status,
+                row.session_id.as_deref(),
+                &sid,
+            ) {
+                tracing::debug!(task_id = %task_id, session_id = %sid, status = %row.status,
+                    "hand-steered fleet task: not completed here (unclean end or already settled)");
+                return;
+            }
+            finalize_task(
+                &app_handle,
+                &pool,
+                &task_id,
+                Ok(row.output_lines),
+                &[],
+                row.goal_id.as_deref(),
+                FinalizeOpts {
+                    notify_project: None,
+                    goal_success_message: "Hand-steered fleet session ended cleanly",
+                    outcome_quotes_line_count: false,
+                },
+            );
+        },
+        move |msg| async move {
+            tracing::error!(panic = %msg, "hand-steered fleet task follower died");
+        },
+    );
+    Ok(task)
+}
+
+/// Link a hand-steered fleet session to a new task row for a finding. See
+/// [`link_hand_steered_task`].
+#[tauri::command]
+pub async fn dev_tools_link_fleet_task(
+    state: State<'_, Arc<AppState>>,
+    app: tauri::AppHandle,
+    session_id: String,
+    title: String,
+    project_id: Option<String>,
+    description: Option<String>,
+    source_idea_id: Option<String>,
+) -> Result<crate::db::models::DevTask, AppError> {
+    require_auth(&state).await?;
+    link_hand_steered_task(
+        &state.db,
+        &app,
+        &session_id,
+        &title,
+        project_id.as_deref(),
+        description.as_deref(),
+        source_idea_id.as_deref(),
+    )
 }
 
 // =============================================================================
@@ -1942,6 +2148,8 @@ pub async fn dev_tools_start_auto_run(
     let snapshot_ids: std::collections::HashSet<String> =
         repo::list_tasks(&state.db, Some(&project_id), Some("queued"))?
             .into_iter()
+            // A queued row a fleet session owns is that session's work.
+            .filter(|t| !owned_by_fleet_session(&t.status, t.session_id.as_deref()))
             .map(|t| t.id)
             .collect();
     let snapshot_size = snapshot_ids.len();
@@ -2251,6 +2459,91 @@ mod tests {
     use super::*;
     use personas_core::models::{IdeaPlan, PlanStep};
     use std::path::Path;
+
+    // ── Hand-steered fleet tasks ──────────────────────────────────────────
+
+    /// The orphan defect: a finding sent to Fleet left a queued row the next
+    /// Start batch ran on its own. A row a session owns is never started.
+    #[test]
+    fn a_row_a_fleet_session_owns_is_not_started_by_the_runner() {
+        assert!(owned_by_fleet_session("queued", Some("sess-1")));
+        assert!(owned_by_fleet_session("running", Some("sess-1")));
+        assert!(
+            !owned_by_fleet_session("queued", None),
+            "an unbound queued row is runnable"
+        );
+        assert!(
+            !owned_by_fleet_session("queued", Some("")),
+            "an empty id binds nothing"
+        );
+        assert!(
+            !owned_by_fleet_session("failed", Some("sess-1")),
+            "a settled row may be retried"
+        );
+        assert!(!owned_by_fleet_session("completed", Some("sess-1")));
+    }
+
+    /// The follower completes only a clean end of the session it bound.
+    #[test]
+    fn a_hand_steered_task_completes_only_on_a_clean_end_of_its_own_session() {
+        let exited = |c: Option<i32>| (FleetSessionState::Exited, c, None);
+        let finished = (FleetSessionState::Finished, None, None);
+        let clean = exited(Some(0));
+        assert!(should_complete_hand_steered(
+            Some(&clean),
+            "running",
+            Some("s1"),
+            "s1"
+        ));
+        assert!(should_complete_hand_steered(
+            Some(&finished),
+            "running",
+            Some("s1"),
+            "s1"
+        ));
+        // Unclean ends are the orphaned-task sweep's.
+        assert!(!should_complete_hand_steered(
+            Some(&exited(Some(1))),
+            "running",
+            Some("s1"),
+            "s1"
+        ));
+        assert!(!should_complete_hand_steered(
+            Some(&exited(None)),
+            "running",
+            Some("s1"),
+            "s1"
+        ));
+        assert!(!should_complete_hand_steered(
+            None,
+            "running",
+            Some("s1"),
+            "s1"
+        ));
+        // A row already settled, or re-bound elsewhere, is not overwritten.
+        assert!(!should_complete_hand_steered(
+            Some(&clean),
+            "failed",
+            Some("s1"),
+            "s1"
+        ));
+        assert!(!should_complete_hand_steered(
+            Some(&clean),
+            "completed",
+            Some("s1"),
+            "s1"
+        ));
+        assert!(!should_complete_hand_steered(
+            Some(&clean),
+            "running",
+            Some("s2"),
+            "s1"
+        ));
+        assert!(
+            !should_complete_hand_steered(Some(&clean), "queued", None, "s1"),
+            "unbound by a cancel"
+        );
+    }
 
     // ── The plan is the work ──────────────────────────────────────────────
 

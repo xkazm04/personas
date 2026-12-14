@@ -277,6 +277,12 @@ pub struct KbExtractionProgress {
     pub documents_done: usize,
     #[ts(type = "number")]
     pub entities_found: usize,
+    /// Documents whose extraction call failed (CLI missing, rate limit, bad
+    /// output). The run goes on past them; when every attempted document
+    /// failed the run itself ends `failed`.
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub documents_failed: usize,
     pub current_document: Option<String>,
     pub error: Option<String>,
 }

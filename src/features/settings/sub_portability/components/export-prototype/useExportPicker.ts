@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { listPersonas } from '@/api/agents/personas';
 import { listCredentials } from '@/api/vault/credentials';
 import { listTeams, listTeamMembers } from '@/api/pipeline/teams';
@@ -8,7 +8,8 @@ import { listWorkspaces } from '@/api/devTools/workspaces';
 import { listProfiles as listTwinProfiles } from '@/api/twin/twin';
 import { getExportStats } from '@/api/system/dataPortability';
 import { kpiTrack } from '@/features/teams/sub_kpis/kpiMath';
-import { silentCatch } from '@/lib/silentCatch';
+import { silentCatchNull } from '@/lib/silentCatch';
+import { createKeyedLatestWins } from '@/stores/util/latestWins';
 import type { Persona } from '@/lib/bindings/Persona';
 import type { PersonaTeam } from '@/lib/bindings/PersonaTeam';
 import type { PersonaCredential } from '@/lib/bindings/PersonaCredential';
@@ -38,18 +39,26 @@ type RawInventory = {
   athenaTiers: AthenaTierRow[];
   memberMap: Map<string, string[]>; // teamId → personaIds
   pending: Record<ExportKind, boolean>;
+  failed: Record<ExportKind, boolean>;
 };
 
-function allPending(): Record<ExportKind, boolean> {
+/** Load order of the scope reads (and the order failed scopes are named in). */
+const LOAD_ORDER: ExportKind[] = ['personas', 'teams', 'credentials', 'projects', 'knowledge', 'twins', 'athena'];
+
+function everyKind(value: boolean): Record<ExportKind, boolean> {
   return {
-    personas: true,
-    teams: true,
-    credentials: true,
-    projects: true,
-    knowledge: true,
-    twins: true,
-    athena: true,
+    personas: value,
+    teams: value,
+    credentials: value,
+    projects: value,
+    knowledge: value,
+    twins: value,
+    athena: value,
   };
+}
+
+function allPending(): Record<ExportKind, boolean> {
+  return everyKind(true);
 }
 
 function initialRaw(): RawInventory {
@@ -64,6 +73,7 @@ function initialRaw(): RawInventory {
     athenaTiers: [],
     memberMap: new Map(),
     pending: allPending(),
+    failed: everyKind(false),
   };
 }
 
@@ -102,9 +112,116 @@ export function useExportPicker(isOpen: boolean, onExport: OnExport): ExportPick
   const [includeMemories, setIncludeMemories] = useState(true);
   const [passphrase, setPassphrase] = useState('');
 
+  // One latest-wins slot per scope: a retry supersedes the read it replaces,
+  // and closing the modal supersedes every read still in flight.
+  const guardRef = useRef(createKeyedLatestWins<ExportKind>());
+
+  /** (Re)read one scope. A failed read is recorded as `failed[kind]` and
+   *  KEEPS the rows (and therefore the selection) it already had: it never
+   *  publishes an empty list, which the modal would paint as "nothing here"
+   *  and the export would ship without that scope, silently. Rows that are
+   *  shown and ids that are exported come from the same state, so they
+   *  cannot disagree. */
+  const loadScope = useCallback((kind: ExportKind) => {
+    const guard = guardRef.current;
+    const token = guard.next(kind);
+    const live = () => guard.isCurrent(kind, token);
+
+    setRaw((prev) => ({ ...prev, pending: { ...prev.pending, [kind]: true } }));
+
+    /** Publish a successful read; false when a newer read superseded it. */
+    const settle = (patch: Partial<RawInventory>): boolean => {
+      if (!live()) return false;
+      setRaw((prev) => ({
+        ...prev,
+        ...patch,
+        pending: { ...prev.pending, [kind]: false },
+        failed: { ...prev.failed, [kind]: false },
+      }));
+      return true;
+    };
+    const markFailed = () => {
+      if (!live()) return;
+      setRaw((prev) => ({
+        ...prev,
+        pending: { ...prev.pending, [kind]: false },
+        failed: { ...prev.failed, [kind]: true },
+      }));
+    };
+    /** Every list read resolves to a value (never null) on success, so the
+     *  `null` from `silentCatchNull` is an unambiguous "this read failed". */
+    const read = <T,>(request: Promise<T>, label: string, onData: (rows: T) => void) => {
+      void request.catch(silentCatchNull(label)).then((rows) => {
+        if (rows === null) markFailed();
+        else onData(rows);
+      });
+    };
+
+    switch (kind) {
+      case 'personas':
+        read(listPersonas(), 'useExportPicker:listPersonas', (personas) => {
+          if (settle({ personas })) setSelectedPersonas(new Set(personas.map((p) => p.id)));
+        });
+        return;
+      case 'teams':
+        read(listTeams(), 'useExportPicker:listTeams', (teams) => {
+          if (!settle({ teams })) return;
+          setSelectedTeams(new Set(teams.map((t) => t.id)));
+          for (const t of teams) {
+            void listTeamMembers(t.id)
+              .catch(silentCatchNull('useExportPicker:listTeamMembers'))
+              .then((ms) => {
+                if (!live()) return;
+                setRaw((prev) => {
+                  const memberMap = new Map(prev.memberMap);
+                  memberMap.set(t.id, (ms ?? []).map((m) => m.persona_id));
+                  return { ...prev, memberMap };
+                });
+              });
+          }
+        });
+        // KPIs ride along with their team, so they are read with the teams.
+        void listAllKpis()
+          .catch(silentCatchNull('useExportPicker:listAllKpis'))
+          .then((kpis) => {
+            if (kpis !== null && live()) setRaw((prev) => ({ ...prev, kpis }));
+          });
+        return;
+      case 'credentials':
+        read(listCredentials(), 'useExportPicker:listCredentials', (credentials) => {
+          if (settle({ credentials })) setSelectedCredentials(new Set(credentials.map((c) => c.id)));
+        });
+        return;
+      case 'projects':
+        read(listProjects(), 'useExportPicker:listProjects', (projects) => {
+          if (settle({ projects })) setSelectedProjects(new Set(projects.map((p) => p.id)));
+        });
+        return;
+      case 'knowledge':
+        read(listWorkspaces(), 'useExportPicker:listWorkspaces', (workspaces) => {
+          if (settle({ workspaces })) setSelectedWorkspaces(new Set(workspaces.map((w) => w.id)));
+        });
+        return;
+      case 'twins':
+        read(listTwinProfiles(), 'useExportPicker:listTwinProfiles', (twins) => {
+          settle({ twins });
+        });
+        return;
+      case 'athena':
+        read(getExportStats(), 'useExportPicker:getExportStats', (stats) => {
+          settle({ athenaTiers: athenaRowsFrom(stats) });
+        });
+        return;
+      default: {
+        const _exhaustive: never = kind;
+        return _exhaustive;
+      }
+    }
+  }, []);
+
   useEffect(() => {
     if (!isOpen) return;
-    let cancelled = false;
+    const guard = guardRef.current;
     setPassphrase('');
     setIncludeMemories(true);
     setIncludeKpiSetup(true);
@@ -112,123 +229,15 @@ export function useExportPicker(isOpen: boolean, onExport: OnExport): ExportPick
     setSelectedAthenaTiers(new Set());
     // Keep already-rendered rows (law 1); only mark scopes in-flight so a
     // cold open ghosts and a reopen refreshes behind the previous list.
-    setRaw((prev) => ({ ...prev, pending: allPending() }));
-
-    const settle = (kind: ExportKind, patch: Partial<RawInventory>) => {
-      if (cancelled) return;
-      setRaw((prev) => ({
-        ...prev,
-        ...patch,
-        pending: { ...prev.pending, [kind]: false },
-      }));
-    };
-
-    listPersonas()
-      .then((personas) => {
-        settle('personas', { personas });
-        if (!cancelled) setSelectedPersonas(new Set(personas.map((p) => p.id)));
-      })
-      .catch((e) => {
-        silentCatch('useExportPicker:listPersonas')(e);
-        settle('personas', { personas: [] });
-      });
-
-    listTeams()
-      .then((teams) => {
-        settle('teams', { teams });
-        if (cancelled) return;
-        setSelectedTeams(new Set(teams.map((t) => t.id)));
-        for (const t of teams) {
-          listTeamMembers(t.id)
-            .then((ms) => {
-              if (cancelled) return;
-              setRaw((prev) => {
-                const memberMap = new Map(prev.memberMap);
-                memberMap.set(t.id, ms.map((m) => m.persona_id));
-                return { ...prev, memberMap };
-              });
-            })
-            .catch((e) => {
-              silentCatch('useExportPicker:listTeamMembers')(e);
-              if (cancelled) return;
-              setRaw((prev) => {
-                const memberMap = new Map(prev.memberMap);
-                memberMap.set(t.id, []);
-                return { ...prev, memberMap };
-              });
-            });
-        }
-      })
-      .catch((e) => {
-        silentCatch('useExportPicker:listTeams')(e);
-        settle('teams', { teams: [] });
-      });
-
-    listCredentials()
-      .then((credentials) => {
-        settle('credentials', { credentials });
-        if (!cancelled) setSelectedCredentials(new Set(credentials.map((c) => c.id)));
-      })
-      .catch((e) => {
-        silentCatch('useExportPicker:listCredentials')(e);
-        settle('credentials', { credentials: [] });
-      });
-
-    listAllKpis()
-      .then((kpis) => {
-        if (cancelled) return;
-        setRaw((prev) => ({ ...prev, kpis }));
-      })
-      .catch((e) => {
-        silentCatch('useExportPicker:listAllKpis')(e);
-        if (!cancelled) setRaw((prev) => ({ ...prev, kpis: [] }));
-      });
-
-    listProjects()
-      .then((projects) => {
-        settle('projects', { projects });
-        if (!cancelled) setSelectedProjects(new Set(projects.map((p) => p.id)));
-      })
-      .catch((e) => {
-        silentCatch('useExportPicker:listProjects')(e);
-        settle('projects', { projects: [] });
-      });
-
-    listWorkspaces()
-      .then((workspaces) => {
-        settle('knowledge', { workspaces });
-        if (!cancelled) setSelectedWorkspaces(new Set(workspaces.map((w) => w.id)));
-      })
-      .catch((e) => {
-        silentCatch('useExportPicker:listWorkspaces')(e);
-        settle('knowledge', { workspaces: [] });
-      });
-
-    listTwinProfiles()
-      .then((twins) => {
-        settle('twins', { twins });
-      })
-      .catch((e) => {
-        silentCatch('useExportPicker:listTwinProfiles')(e);
-        settle('twins', { twins: [] });
-      });
-
-    getExportStats()
-      .then((stats) => {
-        settle('athena', { athenaTiers: athenaRowsFrom(stats) });
-      })
-      .catch((e) => {
-        silentCatch('useExportPicker:getExportStats')(e);
-        settle('athena', { athenaTiers: [] });
-      });
+    for (const kind of LOAD_ORDER) loadScope(kind);
 
     return () => {
-      cancelled = true;
+      for (const kind of LOAD_ORDER) guard.next(kind);
     };
-  }, [isOpen]);
+  }, [isOpen, loadScope]);
 
   const inv: ExportInventory = useMemo(() => {
-    const { personas, teams, credentials, kpis, projects, workspaces, twins, athenaTiers, memberMap, pending } = raw;
+    const { personas, teams, credentials, kpis, projects, workspaces, twins, athenaTiers, memberMap, pending, failed } = raw;
 
     // personaId → teams (membership-based).
     const personaTeams = new Map<string, PersonaTeam[]>();
@@ -280,6 +289,8 @@ export function useExportPicker(isOpen: boolean, onExport: OnExport): ExportPick
     return {
       loading: scopePending(pending),
       pending,
+      failed,
+      failedScopes: LOAD_ORDER.filter((k) => failed[k]),
       personas: [...personas].sort(sortPersonas),
       teams: [...teams].sort(
         (a, b) => Number(b.enabled) - Number(a.enabled) || a.name.localeCompare(b.name),
@@ -463,5 +474,6 @@ export function useExportPicker(isOpen: boolean, onExport: OnExport): ExportPick
     passphraseRequired,
     passphraseMissing,
     commit,
+    retry: loadScope,
   };
 }

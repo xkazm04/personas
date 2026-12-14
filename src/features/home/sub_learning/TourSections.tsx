@@ -2,17 +2,17 @@ import { RefreshCw, X } from 'lucide-react';
 import { ContextCard, ContextCards, Hint, KitButton, Section, UnitStrip } from '@/features/shared/components/kit';
 import type { TourDef } from '@/stores/slices/system/tourSlice';
 import { useTranslation } from '@/i18n/useTranslation';
-import { TourCard, completedStepsOf, progressOf, PROGRESS_TONE } from './tourCards';
+import { TourCard, completedStepsOf, progressOf, PROGRESS_TONE, type StepsByTour } from './tourCards';
 import { AskWalkthroughRow } from './AskWalkthroughRow';
 import type { ComposedTourEntry, UseComposedTours } from './useComposedTours';
 
 type Completion = Partial<Record<string, boolean>>;
 
 /** The built-in registry: a level-1 Section whose count and units say how far the user is. */
-export function GuidedToursSection({ tours, completion, stepCompleted, onOpen }: {
+export function GuidedToursSection({ tours, completion, stepsByTour, onOpen }: {
   tours: TourDef[];
   completion: Completion;
-  stepCompleted: Record<string, boolean>;
+  stepsByTour: StepsByTour;
   onOpen: (tour: TourDef) => void;
 }) {
   const { t, tx } = useTranslation();
@@ -22,7 +22,7 @@ export function GuidedToursSection({ tours, completion, stepCompleted, onOpen }:
   // counting every truthy value rendered "12 of 9" once a user finished one.
   const rows = tours.map((tour) => {
     const completed = completion[tour.id] ?? false;
-    const done = completed ? tour.steps.length : completedStepsOf(tour, stepCompleted);
+    const done = completed ? tour.steps.length : completedStepsOf(tour, stepsByTour);
     return { tour, completed, done, progress: progressOf(done, completed) };
   });
   const completedCount = rows.filter((r) => r.completed).length;
@@ -56,10 +56,10 @@ export function GuidedToursSection({ tours, completion, stepCompleted, onOpen }:
 }
 
 /** One composed tour: playable opens its detail; stale is shown muted with a dismiss. */
-function ComposedCard({ entry: { record, def }, completion, stepCompleted, onOpen, onDismiss }: {
+function ComposedCard({ entry: { record, def }, completion, stepsByTour, onOpen, onDismiss }: {
   entry: ComposedTourEntry;
   completion: Completion;
-  stepCompleted: Record<string, boolean>;
+  stepsByTour: StepsByTour;
   onOpen: (tour: TourDef) => void;
   onDismiss: (id: string) => void;
 }) {
@@ -100,7 +100,7 @@ function ComposedCard({ entry: { record, def }, completion, stepCompleted, onOpe
     <TourCard
       tour={def}
       completed={completed}
-      done={completed ? def.steps.length : completedStepsOf(def, stepCompleted)}
+      done={completed ? def.steps.length : completedStepsOf(def, stepsByTour)}
       title={title}
       onPress={() => onOpen(def)}
     />
@@ -112,10 +112,10 @@ function ComposedCard({ entry: { record, def }, completion, stepCompleted, onOpe
  * always renders, ghost cards sit under it only while the first fetch is in flight
  * with nothing to show, and an empty or failed fetch is the Section's empty band.
  */
-export function ComposedToursSection({ composed, completion, stepCompleted, onOpen }: {
+export function ComposedToursSection({ composed, completion, stepsByTour, onOpen }: {
   composed: UseComposedTours;
   completion: Completion;
-  stepCompleted: Record<string, boolean>;
+  stepsByTour: StepsByTour;
   onOpen: (tour: TourDef) => void;
 }) {
   const { t } = useTranslation();
@@ -153,7 +153,7 @@ export function ComposedToursSection({ composed, completion, stepCompleted, onOp
                 key={entry.record.id}
                 entry={entry}
                 completion={completion}
-                stepCompleted={stepCompleted}
+                stepsByTour={stepsByTour}
                 onOpen={onOpen}
                 onDismiss={dismiss}
               />

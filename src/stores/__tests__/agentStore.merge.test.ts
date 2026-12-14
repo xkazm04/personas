@@ -3,11 +3,12 @@ import { useAgentStore } from '../agentStore';
 import { _resetDedupCacheForTests } from '../util/dedupedStorage';
 
 /**
- * Tests for the `persona-ui-agents` persist `merge` migration.
+ * Tests for the `persona-ui-agents` persist `merge`.
  *
- * Source: src/stores/agentStore.ts:50 — migrates persisted `chatMode: 'ops'`
- * (the legacy "ops" hub) to `'advisory'` (the renamed advisory hub) and
- * sanitizes unknown values back to the current default.
+ * Source: src/stores/agentStore.ts — only `selectedPersonaId` is persisted.
+ * The retired persona chat used to persist `activeChatSessionId` and
+ * `chatMode` too, so every blob an older build wrote still carries them; it
+ * must hydrate, and those keys must not come back as state.
  *
  * Strategy: seed localStorage with the persisted shape we want to test, call
  * `useAgentStore.persist.rehydrate()`, then read the merged state. This
@@ -20,66 +21,43 @@ function seedPersistedAgentStore(state: Record<string, unknown>) {
   localStorage.setItem(STORAGE_KEY, JSON.stringify({ state, version: 0 }));
 }
 
-describe('agentStore persist merge — chatMode migration', () => {
+describe('agentStore persist merge', () => {
   beforeEach(() => {
     localStorage.clear();
     _resetDedupCacheForTests();
-    // Reset just the chatMode field so each test starts from the configured default.
-    useAgentStore.setState({ chatMode: 'agent' });
+    useAgentStore.setState({ selectedPersonaId: null });
   });
 
-  it("migrates legacy 'ops' to 'advisory'", async () => {
-    seedPersistedAgentStore({ chatMode: 'ops' });
-    await useAgentStore.persist.rehydrate();
-    expect(useAgentStore.getState().chatMode).toBe('advisory');
-  });
-
-  it("preserves 'advisory' as-is", async () => {
-    seedPersistedAgentStore({ chatMode: 'advisory' });
-    await useAgentStore.persist.rehydrate();
-    expect(useAgentStore.getState().chatMode).toBe('advisory');
-  });
-
-  it("preserves 'agent' as-is", async () => {
-    seedPersistedAgentStore({ chatMode: 'agent' });
-    await useAgentStore.persist.rehydrate();
-    expect(useAgentStore.getState().chatMode).toBe('agent');
-  });
-
-  it('drops unknown chatMode values back to the current default', async () => {
-    // Simulate persisted state from a future schema with a value the current
-    // build doesn't know about. The merge guard ensures we don't render an
-    // unrenderable mode.
-    useAgentStore.setState({ chatMode: 'agent' });
-    seedPersistedAgentStore({ chatMode: 'spaceship' });
-    await useAgentStore.persist.rehydrate();
-    expect(useAgentStore.getState().chatMode).toBe('agent');
-  });
-
-  it('falls back to current default when chatMode is missing entirely', async () => {
-    useAgentStore.setState({ chatMode: 'agent' });
-    seedPersistedAgentStore({ selectedPersonaId: 'p-1' });
-    await useAgentStore.persist.rehydrate();
-    expect(useAgentStore.getState().chatMode).toBe('agent');
-  });
-
-  it('preserves non-chatMode persisted fields verbatim', async () => {
+  it('hydrates a blob an older build wrote with the retired chat keys', async () => {
     seedPersistedAgentStore({
       chatMode: 'ops',
       selectedPersonaId: 'p-42',
       activeChatSessionId: 'sess-1',
     });
     await useAgentStore.persist.rehydrate();
-    const state = useAgentStore.getState();
-    expect(state.chatMode).toBe('advisory');
+    const state = useAgentStore.getState() as unknown as Record<string, unknown>;
     expect(state.selectedPersonaId).toBe('p-42');
-    expect(state.activeChatSessionId).toBe('sess-1');
+    expect('activeChatSessionId' in state).toBe(false);
+    expect('chatMode' in state).toBe(false);
+  });
+
+  it('writes only the selected persona back', async () => {
+    useAgentStore.setState({ selectedPersonaId: 'p-9' });
+    await vi_waitForWrite();
+    const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as { state?: Record<string, unknown> };
+    expect(raw.state).toEqual({ selectedPersonaId: 'p-9' });
+  });
+
+  it('ignores a selectedPersonaId of the wrong type', async () => {
+    useAgentStore.setState({ selectedPersonaId: 'p-1' });
+    seedPersistedAgentStore({ selectedPersonaId: 42 });
+    await useAgentStore.persist.rehydrate();
+    expect(useAgentStore.getState().selectedPersonaId).toBe('p-1');
   });
 
   it('ignores extra keys in a persisted blob instead of rehydrating them as truth', async () => {
     useAgentStore.setState({ isLoading: false, personas: [] });
     seedPersistedAgentStore({
-      chatMode: 'agent',
       selectedPersonaId: 'p-7',
       // An older full-store blob (or a quota-truncated one) carrying transient
       // fields. These must not widen the live slice.
@@ -93,3 +71,10 @@ describe('agentStore persist merge — chatMode migration', () => {
     expect(state.personas).toEqual([]);
   });
 });
+
+/** The deduped storage may defer its write by a tick. */
+async function vi_waitForWrite() {
+  for (let i = 0; i < 20 && !localStorage.getItem(STORAGE_KEY); i++) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}

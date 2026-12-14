@@ -79,3 +79,52 @@ describe('fleetStartSessionListeners — a failed attach can be retried', () => 
     expect(typedListen).toHaveBeenCalledTimes(1);
   });
 });
+
+/**
+ * Every path into `finished` is a parking verdict the registry applies WITHOUT
+ * stamping `last_activity_ms` (registry.rs `apply_transition_parked`). The
+ * state listener used to stamp "now" on every event, so a session the
+ * unattended sweep finished read as active seconds ago in the fleet views.
+ */
+describe('FLEET_SESSION_STATE — last-activity stamp', () => {
+  type Handler = (event: { payload: { session_id: string; state: string; reason?: string } }) => void;
+
+  async function harness() {
+    let state = {} as FleetSlice;
+    const set = (p: unknown) => {
+      state = { ...state, ...(typeof p === 'function' ? (p as (s: FleetSlice) => object)(state) : (p as object)) };
+    };
+    state = createFleetSlice(set as never, (() => state) as never, {} as never);
+    const handlers = new Map<string, Handler>();
+    listen.mockImplementation((name: string, h: Handler) => {
+      handlers.set(name, h);
+      return Promise.resolve(vi.fn());
+    });
+    typedListen.mockResolvedValue(vi.fn());
+    state.fleetStartSessionListeners();
+    await settle();
+    const old = BigInt(1_000);
+    state = {
+      ...state,
+      fleetSessions: [{ id: 's1', name: 'worker', state: 'awaiting_input', lastActivityMs: old } as never],
+    };
+    const emit = (st: string) => handlers.get('fleet-session-state')!({ payload: { session_id: 's1', state: st, reason: 'r' } });
+    const row = () => state.fleetSessions.find((x) => x.id === 's1')!;
+    return { emit, row, old };
+  }
+
+  it('a parked `finished` verdict leaves the row lastActivityMs unchanged', async () => {
+    const { emit, row, old } = await harness();
+    emit('finished');
+    expect(row().state).toBe('finished');
+    expect(row().stateReason).toBe('r');
+    expect(row().lastActivityMs).toBe(old);
+  });
+
+  it('a running / awaiting_input event still refreshes the stamp', async () => {
+    const { emit, row, old } = await harness();
+    emit('running');
+    expect(row().state).toBe('running');
+    expect(row().lastActivityMs > old).toBe(true);
+  });
+});

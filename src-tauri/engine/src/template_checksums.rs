@@ -51,7 +51,7 @@ static CHECKSUM_MANIFEST: LazyLock<HashMap<&'static str, &'static str>> = LazyLo
         "00183627fae9b101",
     );
     m.insert("legal/ai-contract-reviewer.json", "00182fc8863bdfc6");
-    m.insert("legal/contract-lifecycle-use-case.json", "0016a022e45d1544");
+    m.insert("legal/contract-lifecycle-use-case.json", "001ae8f248536088");
     m.insert(
         "marketing/autonomous-cro-experiment-runner.json",
         "0002c936960b8b79",
@@ -71,10 +71,10 @@ static CHECKSUM_MANIFEST: LazyLock<HashMap<&'static str, &'static str>> = LazyLo
         "productivity/daily-standup-compiler.json",
         "000a211bd3d97a56",
     );
-    m.insert("productivity/digital-clone.json", "00048ec76b518ee2");
+    m.insert("productivity/digital-clone.json", "0005fa1716c02013");
     m.insert("productivity/email-morning-digest.json", "0019c09408fb1bd0");
-    m.insert("productivity/idea-harvester.json", "00024d0acab85e27");
-    m.insert("productivity/router.json", "0001ec02412ffdd3");
+    m.insert("productivity/idea-harvester.json", "001842a0f6a19e33");
+    m.insert("productivity/router.json", "000468939f69b383");
     m.insert(
         "productivity/survey-insights-analyzer.json",
         "001e8f4a0282b4ea",

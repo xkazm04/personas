@@ -428,6 +428,159 @@ pub fn prune_old_turns(pool: &UserDbPool) -> Result<usize, AppError> {
     Ok(n)
 }
 
+// ─────────────────────────────────────────────────────────────────────────
+// Turn failure marker: the operator's message that got no answer.
+//
+// The user episode is written BEFORE the model runs and the reply only at the
+// end, so an error or a restart in between leaves a question with nothing under
+// it. The marker is a ledger row (`is_error = 1`) whose `outcome_json` carries
+// the user episode it belongs to: no schema change, and the transcript reads it
+// back with a join on that key.
+// ─────────────────────────────────────────────────────────────────────────
+
+/// `outcome_json` key tying a failed ledger row to the user episode it answers.
+pub const OUTCOME_USER_EPISODE_FIELD: &str = "user_episode_id";
+
+/// `error_reason` of a turn the app stopped under (found at boot, never raised
+/// by `classify_failure`).
+pub const REASON_INTERRUPTED: &str = "interrupted";
+
+/// How the transcript names a turn that did not complete.
+pub const TURN_FAILED: &str = "failed";
+pub const TURN_INTERRUPTED: &str = "interrupted";
+
+/// A user turn is "cut off" only once it is older than the turn timeout: a
+/// younger one may still be running.
+const CUT_OFF_AFTER_MINUTES: i64 = 25;
+
+/// A cut-off turn older than this is history, not news; boot detection leaves it.
+const CUT_OFF_LOOKBACK_DAYS: i64 = 7;
+
+/// Stamp `user_episode_id` into the record's `outcome_json`.
+pub fn tag_user_episode(rec: &mut TurnRecord, user_episode_id: &str) {
+    let mut v: Value = rec
+        .outcome_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| serde_json::json!({}));
+    v[OUTCOME_USER_EPISODE_FIELD] = Value::String(user_episode_id.to_string());
+    rec.outcome_json = serde_json::to_string(&v).ok();
+}
+
+/// For each user episode id that has a failed ledger row, how it failed
+/// ([`TURN_FAILED`] or [`TURN_INTERRUPTED`]). Ids with no row are absent.
+pub fn turn_failures_for_episodes(
+    pool: &UserDbPool,
+    user_episode_ids: &[String],
+) -> Result<std::collections::HashMap<String, &'static str>, AppError> {
+    let mut out = std::collections::HashMap::new();
+    if user_episode_ids.is_empty() {
+        return Ok(out);
+    }
+    let placeholders = vec!["?"; user_episode_ids.len()].join(",");
+    // `json_valid` guards `json_extract`: a hand-written or legacy row with a
+    // non-JSON blob would otherwise fail the whole lookup.
+    let sql = format!(
+        "SELECT CASE WHEN json_valid(outcome_json)
+                     THEN json_extract(outcome_json, '$.{OUTCOME_USER_EPISODE_FIELD}') END AS ep,
+                error_reason
+         FROM companion_turn
+         WHERE is_error = 1
+           AND outcome_json LIKE '%{OUTCOME_USER_EPISODE_FIELD}%'
+           AND ep IN ({placeholders})"
+    );
+    let conn = pool.get()?;
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(user_episode_ids.iter()), |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+    })?;
+    for row in rows {
+        let (ep, reason) = row?;
+        let kind = if reason.as_deref() == Some(REASON_INTERRUPTED) {
+            TURN_INTERRUPTED
+        } else {
+            TURN_FAILED
+        };
+        // A failed row outranks an interrupted one if both somehow exist.
+        let slot = out.entry(ep).or_insert(kind);
+        if kind == TURN_FAILED {
+            *slot = TURN_FAILED;
+        }
+    }
+    Ok(out)
+}
+
+/// Boot detection: mark every operator turn the app stopped under.
+///
+/// A user-origin episode is a cut-off turn when it is the LAST conversation row
+/// of its conversation, older than the 25-minute turn timeout, and no ledger
+/// row already answers it (the failure path writes one, and a completed turn
+/// has an assistant row after it). Each gets one `interrupted` ledger row, so a
+/// second call finds nothing new. Only `User` episodes qualify: proactive,
+/// autonomous, fleet and maintenance turns open with System rows and are never
+/// operator-facing failures.
+pub fn mark_cut_off_turns(pool: &UserDbPool) -> Result<usize, AppError> {
+    mark_cut_off_turns_at(pool, crate::companion::brain::sim_clock::now())
+}
+
+pub(crate) fn mark_cut_off_turns_at(
+    pool: &UserDbPool,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<usize, AppError> {
+    use crate::companion::brain::episodic;
+    let cutoff = (now - chrono::Duration::minutes(CUT_OFF_AFTER_MINUTES)).to_rfc3339();
+    let floor = (now - chrono::Duration::days(CUT_OFF_LOOKBACK_DAYS)).to_rfc3339();
+    let sessions: Vec<String> = {
+        let conn = pool.get()?;
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT session_id FROM companion_node
+             WHERE kind = 'episode'
+               AND body_excerpt IS NOT NULL
+               AND session_id IS NOT NULL
+               AND file_path LIKE '%\\_user.md' ESCAPE '\\'
+               AND created_at < ?1 AND created_at >= ?2
+             LIMIT 200",
+        )?;
+        let rows = stmt.query_map(params![cutoff, floor], |r| r.get::<_, String>(0))?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    let mut marked = 0usize;
+    for session in sessions {
+        // Machine rows (fleet events, correlator notes) can land after the
+        // question; they are not a reply, so look past them.
+        let tail = episodic::list_recent(pool, &session, 12)?;
+        let last = tail
+            .into_iter()
+            .rev()
+            .find(|e| !episodic::is_machine_episode(&e.content));
+        let Some(last) = last else { continue };
+        if last.role != "user" || last.created_at.as_str() >= cutoff.as_str() {
+            continue;
+        }
+        if turn_failures_for_episodes(pool, std::slice::from_ref(&last.id))?.contains_key(&last.id)
+        {
+            continue;
+        }
+        let mut rec = failed_turn_record(
+            "chat",
+            None,
+            None,
+            REASON_INTERRUPTED,
+            "the app stopped before this turn finished",
+            None,
+        );
+        tag_user_episode(&mut rec, &last.id);
+        if record_turn(pool, &rec).is_some() {
+            marked += 1;
+        }
+    }
+    if marked > 0 {
+        tracing::info!(marked, "companion: marked cut-off operator turns at boot");
+    }
+    Ok(marked)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -936,6 +1089,121 @@ mod tests {
         let u = flag_timeout(Some(reported), false).unwrap();
         assert!(u.is_error, "the CLI's own error bit still flags the row");
         assert!(timeout_reason(false).is_none());
+    }
+
+    // -- the failed-turn marker ------------------------------------------
+
+    /// `init_test_user_db` lags `init_user_db`'s ALTERs for four ledger columns
+    /// (fixture drift in the db crate); add them so `record_turn` has the
+    /// production shape. "duplicate column" is the success path once it is fixed.
+    fn full_ledger_user_db() -> UserDbPool {
+        let pool = crate::db::init_test_user_db().expect("user db");
+        let alter = || -> Result<(), AppError> {
+            let conn = pool.get()?;
+            for col in [
+                "prompt_blocks_json TEXT",
+                "total_prompt_chars INTEGER",
+                "prompt_block_hashes_json TEXT",
+                "error_reason TEXT",
+            ] {
+                let _ =
+                    conn.execute_batch(&format!("ALTER TABLE companion_turn ADD COLUMN {col};"));
+            }
+            Ok(())
+        };
+        alter().expect("alter");
+        pool
+    }
+
+    #[test]
+    fn a_failed_row_tagged_with_a_user_episode_reads_back_as_failed() {
+        let pool = test_pool("tl_marker_failed");
+        let mut rec = failed_turn_record("chat", None, None, "timeout", "timed out", None);
+        tag_user_episode(&mut rec, "ep_ask");
+        record_turn(&pool, &rec).expect("row");
+        // An untagged failure and a healthy row must not mark anything.
+        record_turn(
+            &pool,
+            &failed_turn_record("chat", None, None, "other", "boom", None),
+        );
+        let ids = vec!["ep_ask".to_string(), "ep_other".to_string()];
+        let got = turn_failures_for_episodes(&pool, &ids).expect("lookup");
+        assert_eq!(got.get("ep_ask").copied(), Some(TURN_FAILED));
+        assert!(!got.contains_key("ep_other"));
+    }
+
+    #[test]
+    fn an_interrupted_row_reads_back_as_interrupted() {
+        let pool = test_pool("tl_marker_interrupted");
+        let mut rec =
+            failed_turn_record("chat", None, None, REASON_INTERRUPTED, "app stopped", None);
+        tag_user_episode(&mut rec, "ep_cut");
+        record_turn(&pool, &rec).expect("row");
+        let got = turn_failures_for_episodes(&pool, &["ep_cut".to_string()]).expect("lookup");
+        assert_eq!(got.get("ep_cut").copied(), Some(TURN_INTERRUPTED));
+    }
+
+    #[test]
+    fn a_non_json_outcome_blob_does_not_break_the_lookup() {
+        let pool = test_pool("tl_marker_badjson");
+        let mut rec = failed_turn_record("chat", None, None, "other", "x", None);
+        rec.outcome_json = Some("not json, mentions user_episode_id".to_string());
+        record_turn(&pool, &rec).expect("row");
+        let got = turn_failures_for_episodes(&pool, &["ep_x".to_string()]).expect("lookup");
+        assert!(got.is_empty());
+    }
+
+    /// Boot detection over the real episode store: a user question with no
+    /// reply is marked once; a replied one, a young one and a proactive opener
+    /// are not; a second sweep marks nothing.
+    #[test]
+    fn boot_sweep_marks_only_an_old_unanswered_operator_turn_and_only_once() {
+        use crate::companion::brain::episodic::{append_episode, EpisodeRole};
+        let _home = crate::companion::brain::test_home::TestHome::new("tl_cut_off");
+        let pool = full_ledger_user_db();
+
+        let cut =
+            append_episode(&pool, "conv-cut", EpisodeRole::User, "will you answer?").expect("ep");
+        let answered_q = append_episode(&pool, "conv-ok", EpisodeRole::User, "q").expect("ep");
+        append_episode(&pool, "conv-ok", EpisodeRole::Assistant, "a").expect("ep");
+        append_episode(
+            &pool,
+            "conv-bg",
+            EpisodeRole::System,
+            "[proactive: idle_check]",
+        )
+        .expect("ep");
+
+        // Not old enough yet: the turn may still be running.
+        let young = mark_cut_off_turns_at(&pool, chrono::Utc::now()).expect("sweep");
+        assert_eq!(young, 0, "a young unanswered turn is not cut off");
+
+        let later = chrono::Utc::now() + chrono::Duration::minutes(30);
+        assert_eq!(mark_cut_off_turns_at(&pool, later).expect("sweep"), 1);
+        assert_eq!(
+            mark_cut_off_turns_at(&pool, later).expect("sweep"),
+            0,
+            "idempotent: the marker row answers the episode"
+        );
+        let got =
+            turn_failures_for_episodes(&pool, &[cut.clone(), answered_q.clone()]).expect("lookup");
+        assert_eq!(got.get(&cut).copied(), Some(TURN_INTERRUPTED));
+        assert!(!got.contains_key(&answered_q));
+    }
+
+    #[test]
+    fn boot_sweep_skips_a_turn_the_failure_path_already_recorded() {
+        use crate::companion::brain::episodic::{append_episode, EpisodeRole};
+        let _home = crate::companion::brain::test_home::TestHome::new("tl_cut_off_failed");
+        let pool = full_ledger_user_db();
+        let ep = append_episode(&pool, "conv-f", EpisodeRole::User, "q").expect("ep");
+        let mut rec = failed_turn_record("chat", None, None, "timeout", "timed out", None);
+        tag_user_episode(&mut rec, &ep);
+        record_turn(&pool, &rec).expect("row");
+        let later = chrono::Utc::now() + chrono::Duration::minutes(30);
+        assert_eq!(mark_cut_off_turns_at(&pool, later).expect("sweep"), 0);
+        let got = turn_failures_for_episodes(&pool, &[ep.clone()]).expect("lookup");
+        assert_eq!(got.get(&ep).copied(), Some(TURN_FAILED), "stays 'failed'");
     }
 
     fn conn_scalar(pool: &UserDbPool, sql: &str) -> i64 {

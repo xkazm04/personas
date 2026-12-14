@@ -7,13 +7,14 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use chrono::Duration as ChronoDuration;
+use rusqlite::params;
 use serde::Serialize;
 use serde_json::Value;
 use ts_rs::TS;
 
 use super::limits::{
     EPISODE_FETCH_LIMIT, FIRST_CYCLE_LOOKBACK_DAYS, MIN_INTERVAL_HOURS, MIN_STALENESS_CHARS,
-    PRESSURE_THRESHOLD_CHARS, STALENESS_HOURS,
+    PHASE_COMPRESS, PRESSURE_THRESHOLD_CHARS, STALENESS_HOURS,
 };
 use super::parse::parse_ts;
 use super::pressure::thousands;
@@ -195,6 +196,62 @@ pub(super) fn boundary_for(last: Option<&cycle_report::LastCompleted>) -> String
     }
 }
 
+/// Advance `boundary` past a window a FAILED cycle already compressed.
+///
+/// `run_phases` commits compress (facts, procedurals, provenance) before the
+/// reconcile leg runs, and a reconcile failure marks the whole cycle `failed`.
+/// [`boundary_for`] reads only completed cycles, so the next cycle used to
+/// re-run compress over the identical window: two model bills and near-
+/// duplicate facts (measured 2026-11-06: a failed cycle at 15:39 and a rerun at
+/// 15:49 each applied 12 facts over the same window).
+///
+/// So a failed cycle that started after the last completed one, whose
+/// `phases_json` records compress as `completed` and whose stats carry a
+/// `consumed_through`, moves the boundary like a completed one would. The
+/// furthest such `consumed_through` wins. Only the BOUNDARY is honoured: the
+/// 6h floor and `hours_since` still key on the last completed cycle, and the
+/// failed cycle keeps `status = 'failed'` with its error. A cycle whose compress
+/// itself failed is not honoured: its window is genuinely retried.
+///
+/// What is skipped is the reconcile of that cycle's new facts: nothing carries
+/// their ids forward as seeds. They stay as compress wrote them and are only
+/// judged if the rotating sweep window reaches them.
+fn boundary_past_committed_compress(
+    pool: &UserDbPool,
+    last: Option<&cycle_report::LastCompleted>,
+    boundary: String,
+) -> Result<String, AppError> {
+    let conn = pool.get()?;
+    let floor = last.map(|l| l.started_at.clone()).unwrap_or_default();
+    let mut stmt = conn.prepare(
+        "SELECT phases_json, stats_json FROM companion_cycle
+         WHERE status = ?1 AND started_at > ?2",
+    )?;
+    let rows = stmt.query_map(params![cycle_report::STATUS_FAILED, floor], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
+    let mut best = boundary;
+    for row in rows {
+        let (phases_json, stats_json) = row?;
+        let compressed = serde_json::from_str::<Vec<Value>>(&phases_json)
+            .unwrap_or_default()
+            .iter()
+            .any(|p| {
+                p.get("phase").and_then(Value::as_str) == Some(PHASE_COMPRESS)
+                    && p.get("status").and_then(Value::as_str) == Some("completed")
+            });
+        let Some(through) = consumed_through_of(&stats_json).filter(|_| compressed) else {
+            continue;
+        };
+        if let (Some(a), Some(b)) = (parse_ts(&through), parse_ts(&best)) {
+            if a > b {
+                best = through;
+            }
+        }
+    }
+    Ok(best)
+}
+
 /// `consumed_through` out of a cycle's `stats_json`, if it carries one.
 fn consumed_through_of(stats_json: &str) -> Option<String> {
     serde_json::from_str::<Value>(stats_json)
@@ -254,7 +311,8 @@ pub(super) fn measure(pool: &UserDbPool) -> Result<Reading, AppError> {
     });
     let floor_satisfied = hours_since.is_none_or(|h| h >= MIN_INTERVAL_HOURS);
 
-    let boundary = boundary_for(last.as_ref());
+    let boundary =
+        boundary_past_committed_compress(pool, last.as_ref(), boundary_for(last.as_ref()))?;
     let available = episodic::count_conversation_after(pool, &boundary)?;
     let episodes = episodic::list_conversation_after(pool, &boundary, EPISODE_FETCH_LIMIT)?;
     let pressure_chars = episodes.iter().map(|e| e.content.chars().count()).sum();

@@ -798,7 +798,7 @@ pub async fn run_all_healthchecks(pool: &DbPool) -> Result<BulkHealthcheckSummar
 ///
 /// Runs the full sweep at most once per [`CREDENTIAL_HEALTHCHECK_INTERVAL_HOURS`],
 /// tracked via the `CREDENTIAL_HEALTHCHECK_LAST` setting. The timestamp is
-/// refreshed BEFORE the sweep (retry-storm hardening, mirroring `digest_tick`):
+/// refreshed BEFORE the sweep (retry-storm hardening):
 /// if the sweep panics or the app dies mid-run, the next tick still backs off
 /// until the cadence elapses again instead of re-sweeping every tick. A missing
 /// or corrupted timestamp is treated as due (and healed by the pre-sweep write),

@@ -63,12 +63,10 @@ export function useObservabilityData() {
 
   useEffect(() => { void fetchCredentials(); }, [fetchCredentials]);
 
-  const evaluateAlertRules = useOverviewStore((s) => s.evaluateAlertRules);
-
-  // Evaluate alert rules whenever metrics change
-  useEffect(() => {
-    if (observabilityMetrics) evaluateAlertRules();
-  }, [observabilityMetrics, evaluateAlertRules]);
+  // No alert evaluation here. The tab's range and persona filter are a VIEW;
+  // evaluating rules against them fired alerts for whatever the operator was
+  // looking at. The server evaluator is the one authority (alert_evaluator.rs);
+  // BackgroundServices' useGlobalAlertEvaluator delivers its fires as toasts.
 
   // No mount-time fetch — initial data (observabilityMetrics, healingIssues,
   // alertRules, alertHistory) is loaded by useExecutionDashboardPipeline at

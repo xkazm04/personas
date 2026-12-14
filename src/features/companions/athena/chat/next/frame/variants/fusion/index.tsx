@@ -101,6 +101,22 @@ export function FusionFrame({ engine, lifted }: { engine: AthenaChatEngine; lift
     else layer.openWork(id, null);
   };
 
+  // An explicit "open this thread" request (Standup's "Talk it through", an
+  // app-initiated prompt) raises the sheet; the sheet lives in this frame's
+  // state, so `setState('open')` alone would leave it resting on the capsule.
+  // Consumed once, on mount too (the request often mounts the frame), and
+  // only a request does it: mounting without one still rests.
+  // Same moves as `openChat()` with no seed, on the stable `back` so a fold
+  // never re-runs it.
+  const sheetRequested = useAthenaStore((s) => s.chatSheetRequested);
+  const { back } = layer;
+  useEffect(() => {
+    if (!sheetRequested) return;
+    useAthenaStore.getState().clearChatSheetRequest();
+    back();
+    setSheet(true);
+  }, [sheetRequested, back]);
+
   useIslandKeys({
     mode,
     brainOpen,

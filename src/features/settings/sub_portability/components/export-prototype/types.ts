@@ -41,6 +41,12 @@ export interface ExportInventory {
   loading: boolean;
   /** Per-scope in-flight flags — ghosts only when pending && that list is empty. */
   pending: Record<ExportKind, boolean>;
+  /** Per-scope "the last read failed" flags. A failed scope keeps whatever
+   *  rows it already had (none on a cold open); it is never shown as an
+   *  empty, settled list, and the modal names it beside the export. */
+  failed: Record<ExportKind, boolean>;
+  /** The failed scopes in rail order; empty when every read landed. */
+  failedScopes: ExportKind[];
   personas: Persona[];
   teams: PersonaTeam[];
   credentials: PersonaCredential[];
@@ -106,4 +112,6 @@ export interface ExportPicker {
 
   /** Fire the consumer export callback with the current selection. */
   commit: () => void;
+  /** Re-read one scope (after a failed read). */
+  retry: (kind: ExportKind) => void;
 }

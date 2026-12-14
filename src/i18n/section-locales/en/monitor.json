@@ -1603,5 +1603,6 @@
   "live_step_paused": "paused",
   "live_event_channel": "channel",
   "orphan_unassigned": "Unassigned",
-  "orphan_unknown_persona": "Unknown persona"
+  "orphan_unknown_persona": "Unknown persona",
+  "dc_approval_interrupted": "Interrupted, may already have run"
 }

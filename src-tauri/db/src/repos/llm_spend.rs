@@ -266,23 +266,27 @@ pub fn dashboard(pool: &DbPool, window_days: i64) -> Result<LlmSpendDashboard, A
     let conn = pool.get()?;
 
     let totals = conn.query_row(
-        "SELECT COUNT(*),
-                COALESCE(SUM(cost_usd), 0.0),
-                COALESCE(SUM(input_tokens), 0),
-                COALESCE(SUM(output_tokens), 0),
-                COALESCE(SUM(cache_read_tokens), 0),
-                COALESCE(SUM(CASE WHEN is_error = 1 THEN 1 ELSE 0 END), 0)
+        "SELECT COUNT(*) AS calls,
+                COALESCE(SUM(cost_usd), 0.0) AS cost_usd,
+                COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
+                COALESCE(SUM(CASE WHEN is_error = 1 THEN 1 ELSE 0 END), 0) AS error_calls,
+                COALESCE(SUM(CASE WHEN cost_usd IS NULL THEN 1 ELSE 0 END), 0) AS unpriced_calls
          FROM dev_llm_spend
          WHERE created_at >= datetime('now', ?1)",
         params![since],
         |r| {
             Ok(LlmSpendTotals {
-                calls: r.get(0)?,
-                cost_usd: r.get(1)?,
-                input_tokens: r.get(2)?,
-                output_tokens: r.get(3)?,
-                cache_read_tokens: r.get(4)?,
-                error_calls: r.get(5)?,
+                calls: r.get("calls")?,
+                // The sum over PRICED calls; `unpriced_calls` says how many
+                // calls it does not include, so the total cannot read as whole.
+                cost_usd: r.get("cost_usd")?,
+                input_tokens: r.get("input_tokens")?,
+                output_tokens: r.get("output_tokens")?,
+                cache_read_tokens: r.get("cache_read_tokens")?,
+                error_calls: r.get("error_calls")?,
+                unpriced_calls: r.get("unpriced_calls")?,
             })
         },
     )?;
@@ -456,5 +460,32 @@ mod headroom_tests {
         let quiet = approaching(&pool, "never-used", 30, 10.0, WARN).expect("headroom");
         assert_eq!(quiet.used, 0.0);
         assert_eq!(quiet.band, SpendBand::Under);
+    }
+
+    /// A call with no reported cost is stored NULL and summed as nothing: the
+    /// total must say how many calls it leaves out, or it reads as whole.
+    #[test]
+    fn the_dashboard_counts_calls_with_no_reported_cost() -> Result<(), AppError> {
+        let pool = crate::init_test_db()?;
+        for cost in [Some(1.25_f64), None] {
+            record(
+                &pool,
+                &LlmSpendInsert {
+                    source: "scanner".into(),
+                    trigger_kind: "idea_scan".into(),
+                    cost_usd: cost,
+                    ..Default::default()
+                },
+            );
+        }
+        let totals = dashboard(&pool, 30)?.totals;
+        assert_eq!(totals.calls, 2);
+        assert!(
+            (totals.cost_usd - 1.25).abs() < 1e-9,
+            "cost = {}",
+            totals.cost_usd
+        );
+        assert_eq!(totals.unpriced_calls, 1);
+        Ok(())
     }
 }

@@ -1,43 +1,30 @@
 import { useEffect } from 'react';
 import { useOverviewStore } from '@/stores/overviewStore';
-import { getOverviewBundle } from '@/api/overview/observability';
 import { silentCatch } from '@/lib/silentCatch';
 
 /**
- * App-wide alert evaluation. Alerts previously only fired while the Observability
- * tab was open (the only place `evaluateAlertRules` was wired, via
- * useObservabilityData) — so a user who configured alerts but didn't sit on that
- * tab was never notified. This hook lives in BackgroundServices (always mounted)
- * and evaluates on a fixed interval.
+ * App-wide alert DELIVERY. Lives in BackgroundServices (always mounted).
  *
- * It fetches its OWN small alert-window snapshot via `getOverviewBundle` and
- * passes it to `evaluateAlertRules(metricsOverride)` rather than writing the
- * shared `observabilityMetrics`, so it never clobbers the range/persona filter
- * the Observability tab is showing.
+ * It does not evaluate rules. The Rust loop
+ * (src-tauri/src/commands/execution/alert_evaluator.rs) is the one evaluator:
+ * it reads each rule against a 1-day window scoped to the rule's persona,
+ * applies the cooldown, persists the fire, opens the incident and runs with
+ * the UI closed. This loop used to evaluate the same rules a second time over
+ * an 8-day fleet-wide window; it ticked at mount, 30 s before the server's
+ * first pass, fired against the wrong question and its persisted row muted the
+ * server's alert for the hour. Now each tick force-reads `fired_alerts` and
+ * turns rows fired during this session into toasts, once
+ * (`surfaceFiredAlerts`), so a server-fired alert reaches the open app within
+ * one tick.
+ *
+ * The hook keeps its historical name so BackgroundServices does not change.
  *
  * Deliberately NOT routed through `usePolling`/pollingCoordinator visibility
- * gating (long-session hygiene pass, see BackgroundServices): this loop is
- * the client-side half of alert *delivery* — it has to keep evaluating and
- * firing toasts/incidents while the window is minimized, which is exactly the
- * scenario a user configures alerts for. Gating it on `document.hidden` would
- * silently stop notifications the moment the app leaves focus.
+ * gating (long-session hygiene pass, see BackgroundServices): a user configures
+ * alerts for exactly the moment the window is minimized, so gating on
+ * `document.hidden` would silently stop the toasts when the app leaves focus.
  */
-const ALERT_EVAL_INTERVAL_MS = 60_000;
-/**
- * Days of daily buckets this loop fetches per tick.
- *
- * **Sized by the baseline, not by the interval.** `cost_spike` compares the
- * newest bucket against the MEDIAN OF THE PRIOR ones (`readCostSpike` in
- * `alertSlice`), so a one-day window gave it a single sample and no prior at
- * all — the ratio collapsed and the metric operators configure to catch runaway
- * spend was the one metric this always-on loop could never fire. Eight days is
- * today plus a week of priors: enough for a median that a single quiet or
- * expensive day cannot swing, and still one bounded query per minute.
- *
- * Every other metric reads the window's summary and is indifferent to its
- * length. If a future metric needs a longer baseline, raise this WITH it.
- */
-const ALERT_EVAL_WINDOW_DAYS = 8;
+const ALERT_DELIVERY_INTERVAL_MS = 60_000;
 
 export function useGlobalAlertEvaluator(): void {
   useEffect(() => {
@@ -45,31 +32,13 @@ export function useGlobalAlertEvaluator(): void {
     let running = false;
 
     const run = async () => {
-      // Guard against overlapping ticks: if a prior pass (rules/history/bundle
-      // fetch under a slow backend) is still in flight when the next 60s tick
-      // fires, skip it rather than letting two evaluateAlertRules calls race
-      // past the cooldown check and double-fire the same alert.
+      // A slow history read must not overlap the next tick.
       if (running) return;
       running = true;
-      const store = useOverviewStore.getState();
       try {
-        // Rules drive what to evaluate; history feeds the cooldown fallback so
-        // a reload doesn't immediately re-fire. Rules stay TTL-guarded, but
-        // history is force-fetched each tick: the Rust alert evaluator (the
-        // NOC authority, running even with the UI closed) persists its fires
-        // to `fired_alerts`, and only a FRESH history read lets this client
-        // loop's cooldown fallback see them — otherwise both loops could
-        // fire the same rule inside the TTL window (double toast + double
-        // incident). One bounded query per minute — cheap.
-        await store.fetchAlertRules(false);
-        await store.fetchAlertHistory(true);
+        await useOverviewStore.getState().fetchAlertHistory(true);
         if (cancelled) return;
-        const bundle = await getOverviewBundle(ALERT_EVAL_WINDOW_DAYS);
-        if (cancelled) return;
-        useOverviewStore.getState().evaluateAlertRules({
-          summary: bundle.metricsSummary,
-          chartData: bundle.metricsChartData,
-        });
+        useOverviewStore.getState().surfaceFiredAlerts();
       } catch (err) {
         if (!cancelled) silentCatch('useGlobalAlertEvaluator')(err);
       } finally {
@@ -78,7 +47,7 @@ export function useGlobalAlertEvaluator(): void {
     };
 
     void run();
-    const id = setInterval(() => void run(), ALERT_EVAL_INTERVAL_MS);
+    const id = setInterval(() => void run(), ALERT_DELIVERY_INTERVAL_MS);
     return () => {
       cancelled = true;
       clearInterval(id);

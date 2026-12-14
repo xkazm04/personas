@@ -1,6 +1,21 @@
 import type { CredentialMetadata, ConnectorDefinition, Persona, CredentialEvent } from '@/lib/types/types';
 import type { CredentialDependent } from '@/lib/bindings/CredentialDependent';
 import type { PersonaHealthSignal } from '@/stores/slices/overview/personaHealthSlice';
+import { readCredentialHealthState } from '@/lib/credentials/healthState';
+
+/**
+ * The graph's tri-state health: `true` only when a live probe passed, `false`
+ * only when one failed, `null` for everything nobody could judge
+ * (unverifiable, unreachable, untested). Read through the shared resolver,
+ * never the raw `healthcheck_last_success` boolean, which the backend sets to
+ * `true` for a connector that has no live probe at all.
+ */
+function graphHealthOk(cred: CredentialMetadata): boolean | null {
+  const state = readCredentialHealthState(cred);
+  if (state === 'verified') return true;
+  if (state === 'failed') return false;
+  return null;
+}
 
 // ---------------------------------------------------------------------------
 // Agent-node ID contract
@@ -344,7 +359,7 @@ export function simulateRevocation(
       credentialId: c.id,
       credentialName: c.name,
       serviceType: c.service_type,
-      healthOk: c.healthcheck_last_success,
+      healthOk: graphHealthOk(c),
     }))
     .sort((a, b) => Number(!!b.healthOk) - Number(!!a.healthOk));
 
@@ -391,7 +406,7 @@ export function buildCredentialGraph(
       label: cred.name,
       color: connector?.color ?? '#8b5cf6',
       meta: {
-        healthOk: cred.healthcheck_last_success,
+        healthOk: graphHealthOk(cred),
         serviceType: cred.service_type,
         eventCount: events.length,
         dependentCount: deps.length,

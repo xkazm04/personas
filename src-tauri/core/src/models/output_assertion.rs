@@ -213,6 +213,13 @@ pub struct ExecutionAssertionSummary {
     /// assertion failed.
     #[serde(default)]
     pub first_critical_failure: Option<String>,
+    /// Why the assertions could NOT be evaluated (the enabled-assertion list
+    /// failed to load, even after a retry). `None` means they were evaluated,
+    /// or there were none to evaluate — the two zero summaries this keeps
+    /// apart. A run whose assertions were not evaluated keeps its status
+    /// (a transient read never fails a run), but it was not checked.
+    #[serde(default)]
+    pub not_evaluated: Option<String>,
     pub results: Vec<AssertionResult>,
 }
 

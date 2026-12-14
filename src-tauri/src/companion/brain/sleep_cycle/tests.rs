@@ -1449,3 +1449,137 @@ async fn a_cycle_refuses_to_relearn_a_fact_the_user_forgot() {
         "uses_worktrees"
     ));
 }
+
+// ── a failed reconcile must not make the next cycle re-learn the window ──
+
+fn fact_json(key: &str, value: &str, ep: &str) -> String {
+    format!(
+        r#"{{"scope":"user","key":"{key}","value":"{value}","confidence":0.9,"provenance":["{ep}"]}}"#
+    )
+}
+
+/// Compress commits before reconcile runs; a reconcile failure fails the cycle.
+/// The next cycle must start AFTER the window compress already consumed — it
+/// used to re-run compress over it (2026-11-06: 15:39 fail and 15:49 rerun both
+/// applied 12 facts over the same window) — while the failure stays on the
+/// first cycle's record.
+#[tokio::test]
+async fn a_cycle_whose_reconcile_failed_does_not_relearn_the_same_window() {
+    let _home = BrainHome::new("no-relearn");
+    let pool = crate::db::init_test_user_db().unwrap();
+    let eps = seed_episodes(&pool);
+
+    // Two live, similar facts so the reconcile leg is actually called.
+    for (key, value) in [("editor", "prefers vim"), ("editor_now", "prefers neovim")] {
+        semantic::write_fact(
+            &pool,
+            &semantic::FactInput {
+                scope: semantic::FactScope::User,
+                key,
+                value,
+                sources: &eps[..1],
+                importance: 3,
+                confidence: 0.8,
+                supersedes_id: None,
+                contradicts_id: None,
+                expires_at: None,
+            },
+        )
+        .unwrap();
+    }
+
+    // ── cycle 1: compress commits one fact, reconcile returns garbage ──
+    let compress1 = format!(
+        r#"{{"facts":[{}],"procedurals":[]}}"#,
+        fact_json(
+            "worktrees",
+            "uses a git worktree per multi-file task",
+            &eps[0]
+        )
+    );
+    let llm1 = Canned::new(&compress1, "I cannot judge these.");
+    let CycleOutcome::Ran {
+        cycle_id: c1,
+        status,
+    } = run(&pool, &llm1).await
+    else {
+        panic!("expected a run");
+    };
+    assert_eq!(
+        status,
+        cycle_report::STATUS_FAILED,
+        "the failure is not laundered"
+    );
+    let s1 = cycle_stats(&pool, &c1);
+    assert_eq!(
+        s1["facts_applied"], 1,
+        "compress committed before reconcile failed"
+    );
+    assert!(
+        s1["error"].as_str().unwrap().contains("reconcile reply"),
+        "{s1}"
+    );
+    let through1 = s1["consumed_through"].as_str().unwrap().to_string();
+    let phases = cycle_report::get(&pool, &c1).unwrap().unwrap().phases;
+    assert!(phases
+        .iter()
+        .any(|p| p.phase == PHASE_COMPRESS && p.status == "completed"));
+    assert!(phases
+        .iter()
+        .any(|p| p.phase == PHASE_RECONCILE && p.status == "failed"));
+    let body = report_body(&pool, &c1);
+    assert!(body.contains("This cycle FAILED"), "{body}");
+    assert!(
+        body.contains("Reconcile FAILED after compress committed"),
+        "{body}"
+    );
+
+    // Nothing new arrived: the next cycle has nothing to compress (before the
+    // fix it was admitted and re-applied the same window's facts).
+    match admit(&pool, false).expect("admit") {
+        CycleAdmission::Skipped(_) => {}
+        CycleAdmission::Admitted(_) => panic!("the consumed window must not be re-admitted"),
+    }
+
+    // ── cycle 2: fresh conversation only ──
+    let fresh = seed_episodes(&pool);
+    let compress2 = format!(
+        r#"{{"facts":[{}],"procedurals":[]}}"#,
+        fact_json("review_habit", "reads the diff before pushing", &fresh[0])
+    );
+    let llm2 = Canned::new(&compress2, r#"{"supersede":[],"contradictions":[]}"#);
+    let CycleOutcome::Ran {
+        cycle_id: c2,
+        status,
+    } = run(&pool, &llm2).await
+    else {
+        panic!("fresh conversation must admit a cycle");
+    };
+    assert_eq!(status, cycle_report::STATUS_COMPLETED);
+    let s2 = cycle_stats(&pool, &c2);
+    assert_eq!(
+        s2["window_start"].as_str().unwrap(),
+        through1,
+        "starts after the failed cycle's window"
+    );
+    assert_eq!(
+        s2["episodes_in"],
+        fresh.len() as u64,
+        "only the new episodes are read"
+    );
+    assert_eq!(s2["facts_applied"], 1);
+    let keys: Vec<String> = semantic::list_facts(&pool, None, false, 50)
+        .unwrap()
+        .into_iter()
+        .map(|f| f.key)
+        .collect();
+    assert_eq!(
+        keys.iter().filter(|k| *k == "worktrees").count(),
+        1,
+        "{keys:?}"
+    );
+    assert_eq!(keys.len(), 4, "2 seeded + one per window: {keys:?}");
+
+    // The first cycle's record is untouched by the second.
+    assert_eq!(cycle_status(&pool, &c1), cycle_report::STATUS_FAILED);
+}

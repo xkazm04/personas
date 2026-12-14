@@ -449,8 +449,9 @@ pub fn running_by_project(roots: &[ProjectRoot]) -> HashMap<String, i32> {
 /// Compose the report for a standup revision from its event ledger, the
 /// fleet and the projects' git history since `armed_at`.
 ///
-/// Cross-package seam: WP3 implements it; WP1's `standup_end` command and
-/// `standup_open` (the recall of the previous revision) call it.
+/// Cross-package seam: WP3 implements it; WP1's `standup_end` command calls
+/// [`build_with`] for the final report and `standup_current` calls
+/// [`build_live`] for the live one.
 ///
 /// With only the user DB, project roots come from Athena's own registry
 /// (`companion_known_project`); a caller that holds the system DB should call
@@ -458,7 +459,7 @@ pub fn running_by_project(roots: &[ProjectRoot]) -> HashMap<String, i32> {
 /// it from `spawn_blocking`.
 #[cfg(test)]
 pub fn build(pool: &UserDbPool, standup_id: &str) -> Result<StandupReport, AppError> {
-    build_from_roots(pool, &known_project_roots(pool), standup_id)
+    build_from_roots(pool, &known_project_roots(pool), standup_id, &moved_commits)
 }
 
 /// [`build`] with the system DB, so plan items naming a Dev Tools project
@@ -469,13 +470,76 @@ pub fn build_with(
     sys_db: &DbPool,
     standup_id: &str,
 ) -> Result<StandupReport, AppError> {
-    build_from_roots(user_db, &project_roots(user_db, sys_db), standup_id)
+    build_from_roots(
+        user_db,
+        &project_roots(user_db, sys_db),
+        standup_id,
+        &moved_commits,
+    )
 }
+
+/// [`build_with`] for the LIVE read (`standup_current`, re-read on every
+/// `standup://updated`): the same report, but each project's git walk is
+/// served from [`moved_commits_cached`], so a burst of re-reads costs one
+/// `git log` per project per [`MOVED_CACHE_TTL`] instead of one per read.
+/// The ledger and the fleet are read fresh every time, so a parked ask shows
+/// on the next read. The final report (`standup_end`) uses [`build_with`].
+pub fn build_live(
+    user_db: &UserDbPool,
+    sys_db: &DbPool,
+    standup_id: &str,
+) -> Result<StandupReport, AppError> {
+    build_from_roots(
+        user_db,
+        &project_roots(user_db, sys_db),
+        standup_id,
+        &moved_commits_cached,
+    )
+}
+
+/// How long one project's moved commits are reused by [`build_live`].
+pub const MOVED_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+
+type MovedKey = (PathBuf, i64, usize);
+type MovedEntry = (std::time::Instant, Result<Vec<MovedCommit>, String>);
+
+/// The live read's git cache: `(root, since, limit)` -> the answer and when it
+/// was read. A cache, so a poisoned lock is recovered, and an answer (a
+/// failure included) is only ever reused for [`MOVED_CACHE_TTL`].
+static MOVED_CACHE: std::sync::LazyLock<std::sync::Mutex<HashMap<MovedKey, MovedEntry>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+
+/// [`moved_commits`], reused for [`MOVED_CACHE_TTL`] per `(root, since, limit)`.
+pub fn moved_commits_cached(
+    root: &Path,
+    since_ms: i64,
+    limit: usize,
+) -> Result<Vec<MovedCommit>, String> {
+    let key: MovedKey = (root.to_path_buf(), since_ms, limit);
+    {
+        let cache = MOVED_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, answer)) = cache.get(&key) {
+            if at.elapsed() < MOVED_CACHE_TTL {
+                return answer.clone();
+            }
+        }
+    }
+    let answer = moved_commits(root, since_ms, limit);
+    let mut cache = MOVED_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    cache.retain(|_, (at, _)| at.elapsed() < MOVED_CACHE_TTL);
+    cache.insert(key, (std::time::Instant::now(), answer.clone()));
+    answer
+}
+
+/// How a report reads one project's commits since a time (`moved_commits` or
+/// its cached form).
+type GitRead = dyn Fn(&Path, i64, usize) -> Result<Vec<MovedCommit>, String>;
 
 fn build_from_roots(
     user_db: &UserDbPool,
     roots: &[ProjectRoot],
     standup_id: &str,
+    git: &GitRead,
 ) -> Result<StandupReport, AppError> {
     let head = head(user_db, standup_id)?
         .ok_or_else(|| AppError::NotFound(format!("standup {standup_id}")))?;
@@ -488,7 +552,7 @@ fn build_from_roots(
         let Some(root) = roots.iter().find(|r| &r.id == pid) else {
             continue;
         };
-        match moved_commits(&root.root, since, MOVED_COMMITS_CAP) {
+        match git(&root.root, since, MOVED_COMMITS_CAP) {
             Ok(commits) => {
                 moved.insert(pid.clone(), commits);
             }
@@ -990,6 +1054,35 @@ mod tests {
         let future = chrono::Utc::now().timestamp_millis() + 3_600_000;
         assert!(moved_commits(root, future, 10).unwrap().is_empty());
         assert!(moved_commits(&root.join("missing"), 0, 10).is_err());
+    }
+
+    #[test]
+    fn the_live_git_read_is_reused_within_its_ttl() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let git =
+            |args: &[&str]| personas_engine::git_checkpoint::run_git_blocking(root, args).unwrap();
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.email", "t@t"]);
+        git(&["config", "user.name", "t"]);
+        std::fs::write(root.join("a.txt"), "1").unwrap();
+        git(&["add", "a.txt"]);
+        git(&["commit", "-q", "-m", "feat: first"]);
+
+        assert_eq!(moved_commits_cached(root, 0, 10).unwrap().len(), 1);
+        std::fs::write(root.join("a.txt"), "2").unwrap();
+        git(&["commit", "-q", "-am", "fix: second"]);
+        assert_eq!(
+            moved_commits_cached(root, 0, 10).unwrap().len(),
+            1,
+            "inside the TTL the cached answer is served"
+        );
+        assert_eq!(
+            moved_commits_cached(root, 1, 10).unwrap().len(),
+            2,
+            "another window is its own entry"
+        );
+        assert_eq!(moved_commits(root, 0, 10).unwrap().len(), 2, "uncached");
     }
 
     #[test]

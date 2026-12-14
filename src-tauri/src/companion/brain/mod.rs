@@ -19,6 +19,7 @@ pub mod goals;
 pub mod graph;
 pub mod health;
 pub mod identity;
+pub mod identity_seed;
 pub mod keyword;
 /// Headless driver for this module, for the `memory-year` benchmark harness.
 /// Feature-gated: nothing in the shipped app compiles it.
@@ -27,6 +28,7 @@ pub mod memory_sim;
 pub mod oneshot;
 pub mod procedural;
 pub mod profile_synthesis;
+pub mod quarantine;
 pub mod recall_synthesis;
 pub mod reflection;
 pub mod retrieval;

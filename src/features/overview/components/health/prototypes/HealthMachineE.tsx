@@ -17,13 +17,11 @@ type View = 'attention' | 'all';
 const ROW_CAP = 40;
 
 /**
- * Prototype E, "Machine" (kit batch home-3, builder FG) - and the DEFAULT.
+ * Prototype E, "Machine" (kit batch home-3, builder FG) - System Check's one layout.
  *
- * It is the fusion with ONE thing changed: layer 1 stops being six cards and becomes a figure.
- * Everything else is deliberately identical - C's attention list under it, C's Segmented, the
- * environment filter, the drawer on a row, the install flows, the six independent load cycles. 2b
- * asked for the figure to replace the card board, not the list, and 2c asked for every behaviour to
- * survive, so the diff against `HealthFusionD` is exactly the board.
+ * It was the fusion study with ONE thing changed: layer 1 stops being six cards and becomes a
+ * figure. Everything else was kept identical - the attention list under it, the Segmented, the
+ * environment filter, the drawer on a row, the install flows, the six independent load cycles.
  *
  * **Why this is a figure and not a tidier board.** 6c's own test: ask what is lost if the thing is
  * replaced by a labelled list of the same numbers. The board loses nothing - it IS a labelled list
@@ -35,8 +33,8 @@ const ROW_CAP = 40;
  * machine is a silhouette you read before any colour, and "where is it weak" is answered by where
  * the line steps down. Six marks in a grid cannot say that, because a grid has no load path.
  *
- * **The other three prototypes and the fusion stay mounted** behind the dev switch (2d): the owner
- * compares, and the field this one was composed from must still be one keypress away.
+ * The four studies it was composed from (fusion, board, spine, triage) and the dev switch between
+ * them were retired on 2026-12-08, once the owner confirmed this layout.
  */
 export function HealthMachineE({ board, deps }: { board: HealthBoard; deps: HealthActionDeps }) {
   const { t, tx } = useTranslation();

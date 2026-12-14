@@ -313,8 +313,19 @@ pub type BackendFuture<'a> = Pin<Box<dyn Future<Output = Result<Outcome, Refusal
 /// that can choose to be allowed.
 ///
 /// A backend may still assume the action it was handed passed rules 1-5 for
-/// the call site the gate DID see. This is what it re-checks the ones it
-/// causes itself against.
+/// the call site the gate DID see. This is what it re-checks the navigations
+/// IT issues (`tabs::navigate`, `tabs::create`) against.
+///
+/// **Corrected 2026-12-08: navigations the PAGE causes are not re-checked.**
+/// This comment used to say the backend re-runs rule 1 for redirects,
+/// `window.open` and a page rewriting its own location; `tabs::create`'s
+/// `on_navigation` has always answered `true`. The operator chose to keep it
+/// that way (sign-in redirects through unlisted identity providers must keep
+/// working for the operator) and to close the gap at the gate instead: for a
+/// Whitelist session the MCP gate asks the backend where the tab a call lands
+/// on IS ([`BrowserBackend::resolve_target`]) and decides against that live
+/// origin, so a page that walked itself off the list can be looked at by the
+/// operator but not read or written by an agent until it is back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallContext {
     pub principal: Principal,
@@ -332,14 +343,37 @@ impl CallContext {
     }
 }
 
+/// The tab a call lands on, and where that tab is right now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TabTarget {
+    pub id: u32,
+    /// The tab's live url, from the backend's own tab registry (kept current
+    /// by every navigation, page-caused ones included), never from a param.
+    pub url: String,
+}
+
 /// Hands and eyes. Policy (whitelist, overrides, budget, leases, the
 /// approval gate) runs BEFORE `call`; a backend that receives an action may
-/// assume it was allowed, and re-checks only the navigations it causes itself
+/// assume it was allowed, and re-checks only the navigations it issues itself
 /// — against [`CallContext`], never against a principal of its own choosing.
 pub trait BrowserBackend: Send + Sync {
     fn kind(&self) -> BackendKind;
     /// Can this backend act right now (extension connected / a tab open)?
     fn available(&self) -> bool;
+    /// Which tab a call naming `tab` (`None` = the backend's current tab)
+    /// would land on, and where that tab is now. The gate decides a Whitelist
+    /// call against THIS, not against where the session last navigated.
+    ///
+    /// The default refuses: a backend with no tab registry cannot say which
+    /// page a call lands on, and a call that cannot be tied to a tab is
+    /// refused rather than waved through. (The paired extension is not a
+    /// registered backend at all; a Whitelist call that would reach it over
+    /// the Phase 1 relay is refused by the gate for the same reason.)
+    fn resolve_target(&self, _tab: Option<u32>) -> Result<TabTarget, Refusal> {
+        Err(Refusal::new(RefusalCode::NoBackend).with_hint(
+            "this backend cannot say which page the call lands on; open the page in Browser > Webview",
+        ))
+    }
     /// Perform one action against `tab` (`None` = the backend's current tab).
     fn call<'a>(
         &'a self,

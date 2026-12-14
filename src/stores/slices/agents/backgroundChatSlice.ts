@@ -1,16 +1,15 @@
 /**
- * Background chat slice — runs Lab-style chat sessions without occupying
- * the foreground ChatTab state. Used by the "respond with feedback" flow on
- * persona messages: the user submits feedback on a message, a new advisory
- * chat session is started against that message's persona, and the execution
- * runs in the background with live-tracking in the ProcessActivityDrawer.
+ * Background chat slice — the "improve with feedback" flow on a report: the
+ * user submits feedback, a new advisory chat session is started against the
+ * report's persona, and the execution runs in the background with
+ * live-tracking in the Monitor's activity rows. Each feedback chat is keyed by
+ * a feedbackId and lives in its own state slot.
  *
- * Isolation goal: the user's currently-open Lab chat must NOT be clobbered
- * when they submit feedback on a message. Each background chat is keyed by
- * a feedbackId and lives in its own state slot. When the user later opens
- * the chat (via ProcessActivityDrawer row or TitleBar notification), the
- * background entry is "adopted" — promoted into the main chatSlice so the
- * user can continue the conversation natively.
+ * The reply is shown inline on the report that asked (`useFeedbackReply`):
+ * the slot answers while this session tracks the turn, and the session's
+ * `chat_messages` rows answer after a restart. The persona chat tab and its
+ * foreground chat slice, which this slice used to hand the session to, are
+ * retired.
  *
  * The turn itself is the desktop's ONE chat turn (`start_chat_turn` ->
  * `chat_turn::start` in Rust, the same path as the foreground chat and a
@@ -41,8 +40,7 @@ export type BackgroundChatStatus =
   | "starting"
   | "running"
   | "completed"
-  | "failed"
-  | "adopted";
+  | "failed";
 
 export interface BackgroundChatState {
   feedbackId: string;
@@ -56,8 +54,20 @@ export interface BackgroundChatState {
   startedAt: number;
   completedAt?: number;
   assistantReplyPreview?: string;
+  /** The whole reply as streamed, so the report that asked can show it the
+   *  moment the run ends - before the Rust completion hook's row lands. */
+  assistantReply?: string;
+  /** The run's terminal status when it ended without a reply. */
+  terminalStatus?: string;
   errorMessage?: string;
 }
+
+/**
+ * Where a feedback chat's activity row and notifications lead: the report that
+ * asked, on Overview > Reports, whose feedback section shows the reply inline.
+ * The persona editor's chat tab these used to name no longer exists.
+ */
+export const FEEDBACK_CHAT_DESTINATION = { section: "overview", tab: "messages" } as const;
 
 export interface StartFeedbackChatOpts {
   personaId: string;
@@ -69,11 +79,18 @@ export interface StartFeedbackChatOpts {
 
 export interface BackgroundChatSlice {
   backgroundChats: Record<string, BackgroundChatState>;
+  /** Bumped whenever a `chat_messages` row lands (the `chat-changed` push), so
+   *  a report waiting on its feedback reply re-reads it: the Rust completion
+   *  hook writes the reply row after the run's terminal status. */
+  chatRowsVersion: number;
 
   startFeedbackChat: (opts: StartFeedbackChatOpts) => Promise<string>;
-  abortFeedbackChat: (feedbackId: string) => void;
-  adoptBackgroundChat: (feedbackId: string) => { personaId: string; sessionId: string } | null;
-  clearBackgroundChat: (feedbackId: string) => void;
+  /**
+   * Called by `eventBridge` on every `chat-changed` push. The name is the
+   * retired persona chat's (it re-read the open thread); it now only bumps
+   * `chatRowsVersion`. Renaming it is an eventBridge edit.
+   */
+  refreshActiveChat: () => Promise<void>;
 }
 
 // ---------------------------------------------------------------------------
@@ -152,6 +169,7 @@ export const createBackgroundChatSlice: StateCreator<
   BackgroundChatSlice
 > = (set, get) => ({
   backgroundChats: {},
+  chatRowsVersion: 0,
 
   startFeedbackChat: async ({ personaId, personaName, sourceMessageId, instruction, title }) => {
     const feedbackId = newFeedbackId();
@@ -183,21 +201,15 @@ export const createBackgroundChatSlice: StateCreator<
         "feedback-chat",
         feedbackId,
         title,
-        {
-          section: "personas",
-          tab: "chat",
-          personaId,
-          chatSessionId: sessionId,
-        },
+        { ...FEEDBACK_CHAT_DESTINATION },
       );
     } catch (err) { silentCatch("stores/slices/agents/backgroundChatSlice:catch2")(err); }
 
     try {
-      // The whole turn, in Rust: the user row (discoverable via
-      // listChatSessions once adopted), the session context in advisory mode
-      // and named after the report, the `_advisory` first-turn input (on
-      // follow-up turns after adoption chatSlice resumes the Claude session),
-      // the run, and the assistant row when it completes.
+      // The whole turn, in Rust: the user row, the session context in
+      // advisory mode and named after the report, the `_advisory` first-turn
+      // input, the run, and the assistant row when it completes (which the
+      // report reads back through `feedbackReply.ts`).
       const turn = await startChatTurn({
         personaId,
         sessionId,
@@ -222,7 +234,7 @@ export const createBackgroundChatSlice: StateCreator<
       });
 
       // 5. Install isolated per-execution listeners writing into this
-      //    background slot, NOT global chatSlice state.
+      //    background slot, NOT the global execution state.
       setupBackgroundExecListeners(feedbackId, personaId, sessionId, executionId, set, get);
 
       return feedbackId;
@@ -254,52 +266,13 @@ export const createBackgroundChatSlice: StateCreator<
     }
   },
 
-  abortFeedbackChat: (feedbackId) => {
-    releaseCleanup(feedbackId);
-    set((s) => {
-      const cur = s.backgroundChats[feedbackId];
-      if (!cur) return s;
-      return {
-        backgroundChats: {
-          ...s.backgroundChats,
-          [feedbackId]: { ...cur, status: "failed", completedAt: Date.now(), errorMessage: "Cancelled" },
-        },
-      };
-    });
-    void import("@/stores/overviewStore").then(({ useOverviewStore }) => {
-      useOverviewStore.getState().processEnded("feedback-chat", "cancelled", feedbackId);
-    });
-  },
-
-  /**
-   * Promote a background chat into a regular (foreground) chat session. The
-   * caller should then call restoreChatSession(personaId, sessionId) to load
-   * it into the main chatSlice. Returns null if the feedbackId is unknown.
-   */
-  adoptBackgroundChat: (feedbackId) => {
-    const cur = get().backgroundChats[feedbackId];
-    if (!cur) return null;
-    // Mark as adopted so it's no longer shown in "pending background" lists.
-    set((s) => ({
-      backgroundChats: {
-        ...s.backgroundChats,
-        [feedbackId]: { ...s.backgroundChats[feedbackId]!, status: "adopted" },
-      },
-    }));
-    return { personaId: cur.personaId, sessionId: cur.sessionId };
-  },
-
-  clearBackgroundChat: (feedbackId) => {
-    releaseCleanup(feedbackId);
-    set((s) => {
-      const { [feedbackId]: _removed, ...rest } = s.backgroundChats;
-      return { backgroundChats: rest };
-    });
+  refreshActiveChat: async () => {
+    set((s) => ({ chatRowsVersion: s.chatRowsVersion + 1 }));
   },
 });
 
 // ---------------------------------------------------------------------------
-// Per-execution event listeners (isolated from the foreground chatSlice)
+// Per-execution event listeners (isolated from the global execution state)
 // ---------------------------------------------------------------------------
 
 type SetFn = (partial: Partial<AgentStore> | ((s: AgentStore) => Partial<AgentStore>)) => void;
@@ -308,7 +281,7 @@ type GetFn = () => AgentStore;
 /**
  * Installs listeners that accumulate output for a background chat execution
  * and finalize it when the execution reaches a terminal state. Does NOT touch
- * global chat state (chatStreaming, executionOutput, activeExecutionId, etc.).
+ * the global execution state (executionOutput, activeExecutionId, etc.).
  */
 function setupBackgroundExecListeners(
   feedbackId: string,
@@ -377,6 +350,8 @@ function setupBackgroundExecListeners(
                 status: succeeded ? "completed" : "failed",
                 completedAt: Date.now(),
                 assistantReplyPreview: succeeded ? firstLine(fullResponse) : undefined,
+                assistantReply: succeeded ? fullResponse : undefined,
+                terminalStatus: succeeded ? undefined : terminalStatus,
                 errorMessage: succeeded ? undefined : `Execution ended: ${terminalStatus}`,
               },
             },
@@ -396,6 +371,15 @@ function setupBackgroundExecListeners(
         // Fire notifications — OS only if app unfocused, bell always.
         const cur = get().backgroundChats[feedbackId];
         const personaName = cur?.personaName ?? "Agent";
+        // Both outcomes open the report that asked: its feedback section
+        // shows the reply (or the failure) inline, read back from the
+        // session's chat rows after a restart.
+        const destination = {
+          redirectSection: FEEDBACK_CHAT_DESTINATION.section,
+          redirectTab: FEEDBACK_CHAT_DESTINATION.tab,
+          reportId: cur?.sourceMessageId,
+          chatSessionId: sessionId,
+        };
         if (succeeded) {
           const title = `${personaName} replied to your feedback`;
           const body = firstLine(fullResponse);
@@ -407,9 +391,7 @@ function setupBackgroundExecListeners(
             status: "success",
             title,
             summary: body,
-            redirectSection: "personas",
-            redirectTab: "chat",
-            chatSessionId: sessionId,
+            ...destination,
           });
         } else {
           const title = `Feedback chat failed`;
@@ -422,9 +404,7 @@ function setupBackgroundExecListeners(
             status: "failed",
             title,
             summary: body,
-            redirectSection: "personas",
-            redirectTab: "chat",
-            chatSessionId: sessionId,
+            ...destination,
           });
         }
 

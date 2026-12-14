@@ -1103,6 +1103,39 @@ pub fn fetch_tombstones(
         .map_err(AppError::Database)
 }
 
+/// One deleted memory, as `memory_tombstones` recorded it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryTombstone {
+    pub memory_id: String,
+    /// RFC3339 with milliseconds; the read is ordered on it.
+    pub deleted_at: String,
+}
+
+/// Memory deletions recorded in `(cursor_prev, horizon]`, oldest first - the
+/// same window contract as [`fetch_tombstones`]. `deleted_at` is RFC3339 with
+/// milliseconds (written by `repos::core::memories`), compared with
+/// `julianday` so two deletes in one second stay ordered.
+pub fn fetch_memory_tombstones(
+    pool: &DbPool,
+    cursor_prev: &str,
+    horizon: &str,
+) -> Result<Vec<MemoryTombstone>, AppError> {
+    let conn = pool.get()?;
+    let mut stmt = conn.prepare(
+        "SELECT memory_id, deleted_at FROM memory_tombstones \
+         WHERE julianday(deleted_at) > julianday(?1) AND julianday(deleted_at) <= julianday(?2) \
+         ORDER BY julianday(deleted_at), memory_id",
+    )?;
+    let it = stmt.query_map(params![cursor_prev, horizon], |r| {
+        Ok(MemoryTombstone {
+            memory_id: r.get("memory_id")?,
+            deleted_at: r.get("deleted_at")?,
+        })
+    })?;
+    it.collect::<Result<Vec<_>, _>>()
+        .map_err(AppError::Database)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

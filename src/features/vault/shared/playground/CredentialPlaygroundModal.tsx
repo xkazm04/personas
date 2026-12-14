@@ -13,6 +13,7 @@ import type { CredentialMetadata, ConnectorDefinition } from '@/lib/types/types'
 import { PlaygroundHeader } from './PlaygroundHeader';
 import { PlaygroundTabContent } from './PlaygroundTabContent';
 import { silentCatch } from '@/lib/silentCatch';
+import { readCredentialHealthState } from '@/lib/credentials/healthState';
 import { useTranslation } from '@/i18n/useTranslation';
 
 
@@ -73,15 +74,18 @@ export function CredentialPlaygroundModal({ credential, connector, onClose, onDe
 
   const isGoogleOAuthFlow = connector ? isGoogleOAuthConnector(connector, credential.service_type) : false;
 
-  // The persisted fallback carries no probe `state` and is not a live verdict:
-  // flag it stale so the banner labels it as a stored result instead of
-  // presenting yesterday's boolean as today's connection.
+  // The persisted fallback is not a live verdict: flag it stale so the banner
+  // labels it as a stored result. Its typed state comes from the shared
+  // resolver, never the bare boolean, which the backend sets to `true` for a
+  // connector with no live probe (that read as "verified (stored)").
+  const storedHealthState = readCredentialHealthState(credential);
   const effectiveHealthcheckResult = useMemo(() =>
-    healthcheckResult ?? (credential.healthcheck_last_success === null ? null : {
-      success: credential.healthcheck_last_success,
+    healthcheckResult ?? (storedHealthState === 'untested' ? null : {
+      success: credential.healthcheck_last_success ?? storedHealthState === 'verified',
       message: credential.healthcheck_last_message ?? '',
+      state: storedHealthState,
       isStale: true,
-    }), [healthcheckResult, credential.healthcheck_last_success, credential.healthcheck_last_message]);
+    }), [healthcheckResult, storedHealthState, credential.healthcheck_last_success, credential.healthcheck_last_message]);
 
   const handleOAuthConsent = useCallback((values: Record<string, string>) => {
     const extraScopes = values.scopes?.trim() ? values.scopes.trim().split(/\s+/) : undefined;

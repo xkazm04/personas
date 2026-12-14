@@ -128,3 +128,45 @@ describe('isWithinActiveWindow (overnight window)', () => {
     expect(isWithinActiveWindow(overnight, new Date('2026-06-15T12:00:00Z'))).toBe(false);
   });
 });
+
+// The engine's rule (Rust `ActiveWindow::is_active_at`): an overnight window
+// belongs to the day it opened, so its after-midnight tail is tested against the
+// PREVIOUS weekday. 2026-06-15 is a Monday (weekday 1).
+describe('isWithinActiveWindow (overnight tail on the weekday boundary)', () => {
+  const mondayNights = { enabled: true, days: [1], start_hour: 22, start_minute: 0, end_hour: 6, end_minute: 0 };
+
+  // [label, expected, utc instant for timezone 'UTC', utc instant for 'Asia/Tokyo' (UTC+9, no DST), local wall clock]
+  const table: Array<[string, boolean, string, string, [number, number, number, number]]> = [
+    ['Tuesday 05:00 (Monday night tail)', true, '2026-06-16T05:00:00Z', '2026-06-15T20:00:00Z', [2026, 5, 16, 5]],
+    ['Monday 05:00 (Sunday night tail, Sunday not active)', false, '2026-06-15T05:00:00Z', '2026-06-14T20:00:00Z', [2026, 5, 15, 5]],
+    ['Monday 23:00 (Monday window open)', true, '2026-06-15T23:00:00Z', '2026-06-15T14:00:00Z', [2026, 5, 15, 23]],
+    ['Tuesday 23:00 (Tuesday not active)', false, '2026-06-16T23:00:00Z', '2026-06-16T14:00:00Z', [2026, 5, 16, 23]],
+    ['Tuesday 06:00 (tail closed)', false, '2026-06-16T06:00:00Z', '2026-06-15T21:00:00Z', [2026, 5, 16, 6]],
+    ['Monday 21:59 (not yet open)', false, '2026-06-15T21:59:00Z', '2026-06-15T12:59:00Z', [2026, 5, 15, 21]],
+  ];
+
+  it.each(table)('%s -> %s in UTC', (_label, expected, utc) => {
+    expect(isWithinActiveWindow({ ...mondayNights, timezone: 'UTC' }, new Date(utc))).toBe(expected);
+  });
+
+  it.each(table)('%s -> %s in Asia/Tokyo', (_label, expected, _utc, tokyo) => {
+    expect(isWithinActiveWindow({ ...mondayNights, timezone: 'Asia/Tokyo' }, new Date(tokyo))).toBe(expected);
+  });
+
+  it.each(table)('%s -> %s without a timezone (system local)', (label, expected, _utc, _tokyo, [y, m, d, h]) => {
+    const minute = label.includes('21:59') ? 59 : 0;
+    expect(isWithinActiveWindow(mondayNights, new Date(y, m, d, h, minute))).toBe(expected);
+  });
+
+  it('the badge reads the same verdicts', () => {
+    const trig = mk(true, { ...mondayNights, timezone: 'UTC' });
+    expect(getTriggerArmState(trig, new Date('2026-06-16T05:00:00Z'))).toBe('armed');
+    expect(getTriggerArmState(trig, new Date('2026-06-15T05:00:00Z'))).toBe('sleeping');
+  });
+
+  it('wraps Sunday night into Monday morning', () => {
+    const sundayNights = { ...mondayNights, days: [0], timezone: 'UTC' };
+    expect(isWithinActiveWindow(sundayNights, new Date('2026-06-15T05:00:00Z'))).toBe(true); // Monday 05:00
+    expect(isWithinActiveWindow(sundayNights, new Date('2026-06-14T05:00:00Z'))).toBe(false); // Sunday 05:00 (Saturday tail)
+  });
+});

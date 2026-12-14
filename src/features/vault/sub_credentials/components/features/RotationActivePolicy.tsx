@@ -8,6 +8,7 @@ import { STATUS_COLORS } from '@/lib/utils/designTokens';
 import { Button } from '@/features/shared/components/buttons';
 import { PillGroup } from '@/features/shared/components/forms/PillGroup';
 import { RotationCountdownRing } from './RotationCountdownRing';
+import { RotationAnomalyToggle } from './RotationAnomalyToggle';
 import { useTranslation } from '@/i18n/useTranslation';
 import { extractMessage } from '@/lib/silentCatch';
 
@@ -186,6 +187,12 @@ export function RotationActivePolicy({
           </Button>
         )}
       </div>
+      <RotationAnomalyToggle
+        credentialId={credentialId}
+        rotationStatus={rotationStatus}
+        onRefresh={onRefresh}
+        onError={onError}
+      />
     </div>
   );
 }

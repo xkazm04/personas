@@ -4,7 +4,7 @@
 
 # Shared Component Catalog
 
-**179 reusable components** live under `src/features/shared/components/`.
+**174 reusable components** live under `src/features/shared/components/`.
 **Check this list before building any UI** — import what exists; do not hand-roll
 a spinner, empty state, button, modal, tooltip, badge, copy-button, relative-time
 or number-format. Import as `@/features/shared/components/<category>/<Name>`.
@@ -55,7 +55,6 @@ or number-format. Import as `@/features/shared/components/<category>/<Name>`.
 | `DensityToggle` | DensityToggle - a per-list two-choice row density picker (Normal and Comfortable); the app itself has one density since 2026-11-07 |
 | `DesignConnectorGrid` | _(add a `@catalog` tag)_ |
 | `DragHandle` | Visual size of the grip icon. |
-| `DropIndicator` | Orientation of the list the indicator sits in. |
 | `EmptyArt` | Small animated empty-state illustration (19 motifs: agents, vault, launch, archive, stream, search, inbox ...). Tokens-only colour |
 | `EmptyIllustration` | Compact empty state for a card or panel: small animated art (from art or the icon), heading, caption. |
 | `FacetedDecisionTable` | Left group-rail + toolbar + DataGrid table over a derived slash-path facet tree. |
@@ -148,11 +147,9 @@ or number-format. Import as `@/features/shared/components/<category>/<Name>`.
 | `ColorContrastPreview` | ColorContrastPreview — two-line "Aa" readability check for a picked color against the theme's foreground and background, with a WC |
 | `ColorPicker` | Color selection control. |
 | `ColumnDropdownFilter` | Filter options — first option should represent "no filter" (e. |
-| `DesignInput` | _(add a `@catalog` tag)_ |
 | `DirectoryPickerInput` | Directory path field with a native browse button, recent-path chips |
 | `FormErrorSummary` | Extra classes on the banner container (e. |
 | `FormField` | Labeled form-field wrapper (label + hint + error) around any input. |
-| `FormFieldGroup` | _(add a `@catalog` tag)_ |
 | `KeyValueEditor` | Editable list of key/value pairs. |
 | `Listbox` | Accessible select/listbox dropdown. Use instead of raw <select> or custom dropdowns. |
 | `NumberStepper` | Numeric input with +/- steppers. |
@@ -163,9 +160,7 @@ or number-format. Import as `@/features/shared/components/<category>/<Name>`.
 | `PopupColorPicker` | _(add a `@catalog` tag)_ |
 | `SettingRow` | Label + description + toggle settings row with one consistent type ramp; shared across plugin setup panels. |
 | `Slider` | Fires continuously while dragging / on every keyboard step (the live "draft"). |
-| `SortableColumnHeader` | _(add a `@catalog` tag)_ |
 | `SuccessCheck` | SVG checkmark whose stroke draws in via the . |
-| `TableSelector` | _(add a `@catalog` tag)_ |
 | `ThemedSelect` | Extra wrapper classes (width, margin, etc. |
 | `useAnchoredPortalPosition` | True when the menu was flipped above the trigger for lack of room below. |
 | `useAsyncFieldValidation` | link . |
@@ -278,4 +273,4 @@ or number-format. Import as `@/features/shared/components/<category>/<Name>`.
 | `TerminalStrip` | _(add a `@catalog` tag)_ |
 
 ---
-_179 components, 35 without a `@catalog` description._
+_174 components, 31 without a `@catalog` description._

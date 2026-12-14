@@ -12,6 +12,7 @@ import { CopyButton } from '@/features/shared/components/buttons/CopyButton';
 import { Numeric } from '@/features/shared/components/display/Numeric';
 import { useTranslation } from '@/i18n/useTranslation';
 import { silentCatch } from '@/lib/silentCatch';
+import { createLatestWins } from '@/stores/util/latestWins';
 import type { SidecarInstallProgress, TtsEngineId } from '@/api/companion';
 import { synthesize, play } from '../voicePlayback';
 import { useTtsSettings } from '../useTtsSettings';
@@ -305,6 +306,9 @@ export function useVoicePreview(voiceId: string, engine: TtsEngineId, logPrefix:
   const [previewState, setPreviewState] = useState<PreviewState>('idle');
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const urlRef = useRef<string | null>(null);
+  // One token per preview run. A stop, a new run or an unmount mints a new one,
+  // so a synthesize that resolves after it is dropped instead of played.
+  const [runs] = useState(createLatestWins);
 
   const cleanup = useCallback(() => {
     audioRef.current?.pause();
@@ -315,14 +319,22 @@ export function useVoicePreview(voiceId: string, engine: TtsEngineId, logPrefix:
     }
   }, []);
 
-  useEffect(() => cleanup, [cleanup]);
+  useEffect(
+    () => () => {
+      runs.next();
+      cleanup();
+    },
+    [cleanup, runs],
+  );
 
   const onPreview = useCallback(async () => {
     if (previewState === 'playing' || previewState === 'synth') {
+      runs.next();
       cleanup();
       setPreviewState('idle');
       return;
     }
+    const token = runs.next();
     setPreviewState('synth');
     try {
       const url = await synthesize(
@@ -332,19 +344,26 @@ export function useVoicePreview(voiceId: string, engine: TtsEngineId, logPrefix:
         settings,
         engine,
       );
+      if (!runs.isCurrent(token)) {
+        // Stopped (or unmounted) while synthesizing: never play, free the clip.
+        URL.revokeObjectURL(url);
+        return;
+      }
       urlRef.current = url;
       const { audio, done } = play(url);
       audioRef.current = audio;
       setPreviewState('playing');
       await done.catch(silentCatch(`${logPrefix}.preview.play`));
+      if (!runs.isCurrent(token)) return;
       cleanup();
       setPreviewState('idle');
     } catch (e) {
       silentCatch(`${logPrefix}.preview.synth`)(e);
+      if (!runs.isCurrent(token)) return;
       cleanup();
       setPreviewState('idle');
     }
-  }, [previewState, cleanup, t, voiceId, settings, engine, logPrefix]);
+  }, [previewState, cleanup, runs, t, voiceId, settings, engine, logPrefix]);
 
   return { previewState, onPreview };
 }

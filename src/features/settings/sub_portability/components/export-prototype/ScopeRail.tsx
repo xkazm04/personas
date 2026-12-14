@@ -1,5 +1,5 @@
 import { PressSurface } from '@/features/shared/components/buttons/PressSurface';
-import { Bot, Users, KeyRound, FolderGit2, BookOpen, Fingerprint, Sparkles, Boxes, Eraser, Lock, type LucideIcon } from 'lucide-react';
+import { Bot, Users, KeyRound, FolderGit2, BookOpen, Fingerprint, Sparkles, Boxes, Eraser, Lock, AlertTriangle, type LucideIcon } from 'lucide-react';
 import { useTranslation } from '@/i18n/useTranslation';
 import type { ExportKind, ExportPicker } from './types';
 import { ENCRYPTED_SCOPES } from './types';
@@ -31,6 +31,31 @@ export const SCOPES: ExportKind[] = [
 
 const ENCRYPTED = new Set<string>(ENCRYPTED_SCOPES);
 
+type ScopeLabels = Record<
+  'scope_personas' | 'scope_teams' | 'scope_credentials' | 'scope_projects' | 'scope_knowledge' | 'scope_twins' | 'scope_athena',
+  string
+>;
+
+/** The rail label of a scope. Exhaustive switch: the old ternary chain fell
+ *  through to the knowledge label, so a new scope would have silently
+ *  rendered "Knowledge". Exported so the modal names failed scopes with the
+ *  same words the rail uses. */
+export function scopeLabelOf(p: ScopeLabels, k: ExportKind): string {
+  switch (k) {
+    case 'personas': return p.scope_personas;
+    case 'teams': return p.scope_teams;
+    case 'credentials': return p.scope_credentials;
+    case 'projects': return p.scope_projects;
+    case 'knowledge': return p.scope_knowledge;
+    case 'twins': return p.scope_twins;
+    case 'athena': return p.scope_athena;
+    default: {
+      const _exhaustive: never = k;
+      return _exhaustive;
+    }
+  }
+}
+
 export function ScopeRail({
   scope,
   onScope,
@@ -43,23 +68,7 @@ export function ScopeRail({
   const { t, tx } = useTranslation();
   const p = t.settings.portability.proto;
 
-  // Exhaustive switch — the old ternary chain fell through to the knowledge
-  // label, so a new scope would have silently rendered "Knowledge".
-  const scopeLabel = (k: ExportKind): string => {
-    switch (k) {
-      case 'personas': return p.scope_personas;
-      case 'teams': return p.scope_teams;
-      case 'credentials': return p.scope_credentials;
-      case 'projects': return p.scope_projects;
-      case 'knowledge': return p.scope_knowledge;
-      case 'twins': return p.scope_twins;
-      case 'athena': return p.scope_athena;
-      default: {
-        const _exhaustive: never = k;
-        return _exhaustive;
-      }
-    }
-  };
+  const scopeLabel = (k: ExportKind): string => scopeLabelOf(p, k);
 
   const setAll = (on: boolean) => {
     for (const k of SCOPES) picker.setMany(k, picker.allIds[k], on);
@@ -83,6 +92,13 @@ export function ScopeRail({
                 {tx(p.selected_of, { selected: c.selected, total: c.total })}
               </span>
             </span>
+            {picker.inv.failed[key] && (
+              <AlertTriangle
+                className="w-3.5 h-3.5 text-status-error flex-shrink-0"
+                aria-label={p.inventory_failed_title}
+                data-testid={`portability-scope-failed-${key}`}
+              />
+            )}
             {ENCRYPTED.has(key) && (
               <Lock className="w-3 h-3 text-status-warning flex-shrink-0" aria-label={p.encrypted_scope} />
             )}

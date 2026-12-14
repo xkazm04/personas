@@ -1,17 +1,30 @@
-import type { ReactNode } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import { ContextCard, type Tone } from '@/features/shared/components/kit';
 import type { TourDef } from '@/stores/slices/system/tourSlice';
 import { useTranslation } from '@/i18n/useTranslation';
 
+/** Completed-step maps keyed by tour id (`tourStepsByTour`, active tour overlaid live). */
+export type StepsByTour = Record<string, Record<string, boolean> | undefined>;
+
 /**
- * Steps of THIS tour the user has already finished.
- *
- * `tourStepCompleted` is the LAST ACTIVE tour's map, so it has to be filtered
- * by this tour's own step ids - counting all truthy values reports another
- * tour's progress (the same trap `TourLauncher` documents).
+ * Steps of THIS tour the user has already finished, read from the tour's OWN
+ * saved map. `tourStepCompleted` is only the active tour's map, so feeding it
+ * to every card drew a paused tour as never started. Still filtered by this
+ * tour's step ids: tier-partner tours share step ids, and the carry-over
+ * between them happens at `startTour`, not in the display.
  */
-export function completedStepsOf(tour: TourDef, stepCompleted: Record<string, boolean>): number {
-  return tour.steps.filter((s) => stepCompleted[s.id]).length;
+export function completedStepsOf(tour: TourDef, stepsByTour: StepsByTour): number {
+  const own = stepsByTour[tour.id] ?? {};
+  return tour.steps.filter((s) => own[s.id]).length;
+}
+
+/** Every tour's saved steps, with the active tour's live map laid over its own entry. */
+export function useStepsByTour(
+  byTour: Record<string, Record<string, boolean>>,
+  activeId: string,
+  activeSteps: Record<string, boolean>,
+): StepsByTour {
+  return useMemo(() => ({ ...byTour, [activeId]: activeSteps }), [byTour, activeId, activeSteps]);
 }
 
 export type TourProgress = 'done' | 'progress' | 'fresh';

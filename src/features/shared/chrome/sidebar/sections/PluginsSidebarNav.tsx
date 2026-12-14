@@ -66,7 +66,6 @@ export function PluginsSidebarNav() {
   const setTwinTab = useSystemStore((s) => s.setTwinTab);
   const fleetSessions = useSystemStore((s) => s.fleetSessions);
   const fleetWaitingCount = fleetSessions.filter((s) => s.state === 'awaiting_input').length;
-  const studioJobActive = useSystemStore((s) => s.studioJobActive);
   const revitalizeRunning = useSystemStore((s) => s.obsidianRevitalizeRunning);
   const enabledPlugins = useSystemStore((s) => s.enabledPlugins);
   const tier = useTier();
@@ -139,9 +138,6 @@ export function PluginsSidebarNav() {
         </span>
       );
     }
-    if (plugin.id === 'twin' && studioJobActive) {
-      return <PulseDot color="bg-violet-500 border border-violet-600/50" ping="bg-violet-500/40" title={t.twin.studioInProgress} />;
-    }
     if (plugin.id === 'obsidian-brain' && revitalizeRunning) {
       return <PulseDot color="bg-fuchsia-500 border border-fuchsia-600/50" ping="bg-fuchsia-500/40" title={t.plugins.obsidian_brain.revitalize_badge_running} />;
     }
@@ -182,9 +178,6 @@ export function PluginsSidebarNav() {
     }
     if (plugin === 'obsidian-brain' && id === 'revitalize' && revitalizeRunning) {
       return <PulseDot color="bg-fuchsia-500 border border-fuchsia-600/50" ping="bg-fuchsia-500/40" title={t.plugins.obsidian_brain.revitalize_badge_running} />;
-    }
-    if (plugin === 'twin' && id === 'setup' && studioJobActive) {
-      return <PulseDot color="bg-violet-500 border border-violet-600/50" ping="bg-violet-500/40" title={t.twin.studioInProgress} />;
     }
     return null;
   };

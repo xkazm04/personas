@@ -13,6 +13,7 @@ import type { PersonaReportDelivery } from '@/lib/bindings/PersonaReportDelivery
 import type { PersonaManualReview } from '@/lib/bindings/PersonaManualReview';
 import type { PersonaMemory } from '@/lib/bindings/PersonaMemory';
 import { buildFeedbackInstruction, buildFeedbackChatTitle } from './feedbackInstruction';
+import { rememberFeedbackSession } from './feedbackReply';
 
 type T = ReturnType<typeof useTranslation>['t'];
 type Tx = ReturnType<typeof useTranslation>['tx'];
@@ -199,13 +200,17 @@ export function useReportFeedback(message: PersonaReport) {
       const instruction = buildFeedbackInstruction(message, feedbackText);
       const title = buildFeedbackChatTitle(message);
 
-      await startFeedbackChat({
+      const feedbackId = await startFeedbackChat({
         personaId: message.persona_id,
         personaName: persona?.name ?? message.persona_name ?? undefined,
         sourceMessageId: message.id,
         instruction,
         title,
       });
+      // Link the report to the turn's session so its reply can be read back
+      // from chat_messages after a restart (see feedbackReply.ts).
+      const slot = useAgentStore.getState().backgroundChats[feedbackId];
+      if (slot) rememberFeedbackSession(message.id, slot.personaId, slot.sessionId);
 
       setImproving('sent');
     } catch {

@@ -18,7 +18,7 @@ import { Layers } from 'lucide-react';
 import { Numeric } from '@/features/shared/components/display/Numeric';
 import { useTranslation } from '@/i18n/useTranslation';
 import type { CoverageTier, TopicCoverage } from '../../sub_training/topicCoverage';
-import { TRAINING_TOPIC_PRESETS } from '../../sub_training/useTrainingSession';
+import { TRAINING_TOPIC_PRESETS } from '../../sub_training/topicPresets';
 import { LayerFrame } from './LayerFrame';
 
 const PIPS: Record<CoverageTier, number> = { thin: 1, some: 2, covered: 3 };

@@ -46,7 +46,11 @@ export function useFieldValidation(
   effectiveFields: CredentialTemplateField[],
   mergedOAuthValues: Record<string, string>,
   flow: ReturnType<typeof deriveCredentialFlow>,
-  healthResult: { success?: boolean; healthcheckConfig?: Record<string, unknown> | null } | null,
+  healthResult: {
+    success?: boolean;
+    state?: string | null;
+    healthcheckConfig?: Record<string, unknown> | null;
+  } | null,
 ) {
   const hasFieldValidationErrors = useMemo(() => {
     return effectiveFields.some((field) => {
@@ -68,7 +72,7 @@ export function useFieldValidation(
   const canSaveCredential = !hasFieldValidationErrors && isSaveReady(
     flow,
     mergedOAuthValues,
-    healthResult?.success === true,
+    healthResult,
     healthResult?.healthcheckConfig ?? null,
   );
 

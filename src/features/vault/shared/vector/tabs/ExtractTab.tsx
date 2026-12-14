@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { Sparkles, Play } from 'lucide-react';
 import Button from '@/features/shared/components/buttons/Button';
 import { useTranslation } from '@/i18n/useTranslation';
@@ -11,12 +11,12 @@ import type { KnowledgeBase, KbExtractionSchema } from '@/api/vault/database/vec
 // silently instead of failing the type-check.
 import type { KbExtractionProgress } from '@/lib/bindings/KbExtractionProgress';
 import { KbErrorNotice } from '../KbErrorNotice';
-import { kbInferSchema, kbRunExtraction } from '@/api/vault/database/vectorKb';
+import { kbInferSchema, kbListExtractionRuns, kbRunExtraction } from '@/api/vault/database/vectorKb';
 import { SchemaEditor } from '../extract/SchemaEditor';
 import { EntityTable } from '../extract/EntityTable';
 import { EntityToolbar } from '../extract/EntityToolbar';
 import { useEntityBrowser } from '../extract/useEntityBrowser';
-import { extractMessage } from '@/lib/silentCatch';
+import { extractMessage, silentCatch } from '@/lib/silentCatch';
 
 /**
  * Structured-extraction tab: the two-pass flow (infer schema -> review/edit ->
@@ -56,6 +56,24 @@ export function ExtractTab({ kb }: { kb: KnowledgeBase }) {
     }
   }, [kb.id, browser]);
   useTypedTauriEvent(EventName.KB_EXTRACTION_PROGRESS, onExtractionProgress, 'ExtractTab:extractionProgress');
+
+  // The terminal event is gone once the modal closes; the run ledger keeps
+  // the outcome. Reopening the tab after a failed run says so without a
+  // re-run. (A `running` row is not restored: a run cut off by an app exit
+  // stays `running` in the ledger, and restoring it would lock Run for good.
+  // A run that is really still going re-announces itself on its next event.)
+  useEffect(() => {
+    let cancelled = false;
+    kbListExtractionRuns(kb.id)
+      .then((runs) => {
+        const latest = runs[0];
+        if (cancelled || latest?.status !== 'failed' || !latest.errorMessage) return;
+        const reason = latest.errorMessage;
+        setError((prev) => prev ?? reason);
+      })
+      .catch(silentCatch('ExtractTab:listExtractionRuns'));
+    return () => { cancelled = true; };
+  }, [kb.id]);
 
   const handleInfer = useCallback(async () => {
     setInferring(true);
@@ -139,6 +157,15 @@ export function ExtractTab({ kb }: { kb: KnowledgeBase }) {
             done: progress.documentsDone,
             total: progress.documentsTotal,
             count: progress.entitiesFound,
+          })}
+        </p>
+      )}
+
+      {progress?.status === 'completed' && progress.documentsFailed > 0 && (
+        <p className="typo-caption text-status-warning" data-testid="extract-partial-failure">
+          {tx(sh.extract_partial_failure, {
+            failed: progress.documentsFailed,
+            total: progress.documentsTotal,
           })}
         </p>
       )}

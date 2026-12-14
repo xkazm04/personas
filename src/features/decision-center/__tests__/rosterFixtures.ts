@@ -27,6 +27,8 @@ export function incidentRow(over: Partial<AuditIncident> = {}): AuditIncident {
     resolvedAt: null,
     resolutionNote: null,
     continuedAt: null,
+    continuationOutcome: null,
+    continuationExecutionId: null,
     createdAt: '2026-10-01T10:00:00Z',
     ...over,
   };

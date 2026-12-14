@@ -1,27 +1,14 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle, ChevronRight, KeyRound, RefreshCw, Terminal } from 'lucide-react';
+import { AlertTriangle } from 'lucide-react';
 import { useTranslation } from '@/i18n/useTranslation';
 import { listCliSpecs, refreshCredentialCliNow, type CliSpecInfo } from '@/api/auth/cliCapture';
 import { silentCatch, toastCatch } from '@/lib/silentCatch';
 import { useToastStore } from '@/stores/toastStore';
 import { useVaultStore } from '@/stores/vaultStore';
-import { STATUS_PALETTE, type StatusToken } from '@/lib/design/statusTokens';
-import AsyncButton from '@/features/shared/components/buttons/AsyncButton';
-import Button from '@/features/shared/components/buttons/Button';
-import { ATTENTION_REASON_KEY, type ConnectorAttentionItem, type ConnectorAttentionKind } from '@/lib/credentials/connectorAttention';
+import { STATUS_PALETTE } from '@/lib/design/statusTokens';
+import type { ConnectorAttentionItem } from '@/lib/credentials/connectorAttention';
 import { useConnectorAttention } from './useConnectorAttention';
-
-const KIND_TONE: Record<ConnectorAttentionKind, StatusToken> = {
-  reauth: STATUS_PALETTE.error,
-  cli_expired: STATUS_PALETTE.warning,
-  healthcheck_failed: STATUS_PALETTE.warning,
-};
-
-const KIND_ICON: Record<ConnectorAttentionKind, typeof AlertTriangle> = {
-  reauth: KeyRound,
-  cli_expired: Terminal,
-  healthcheck_failed: AlertTriangle,
-};
+import { ConnectorAttentionRow } from './ConnectorAttentionRow';
 
 /**
  * Structured "needs attention" list at the top of the Connections list.
@@ -31,9 +18,10 @@ const KIND_ICON: Record<ConnectorAttentionKind, typeof AlertTriangle> = {
  * (`deriveConnectorAttention`), so there is no dismiss: a row leaves the list
  * when its connector is healthy again or deleted. The same derivation feeds
  * the pinned section of the notification tray, so the two never disagree.
+ * A revoked Google grant reconnects in its row, bound to the same account.
  */
 export function ConnectorAttentionList({ onOpen }: { onOpen: (credentialId: string) => void }) {
-  const { t, tx } = useTranslation();
+  const { t } = useTranslation();
   const a = t.vault.connector_attention;
   const items = useConnectorAttention();
 
@@ -48,6 +36,16 @@ export function ConnectorAttentionList({ onOpen }: { onOpen: (credentialId: stri
       setCliSpecs([]);
     });
   }, [hasCliItem, cliSpecs]);
+
+  // An armed reconnect (`autoReconnectCredentialId`) is consumed by the row of
+  // its credential. When the credential is loaded but needs no attention, no
+  // row will ever consume it: drop it, so it cannot fire on a LATER revocation.
+  const armedId = useVaultStore((s) => s.autoReconnectCredentialId);
+  const armedIsLoaded = useVaultStore((s) => armedId !== null && s.credentials.some((c) => c.id === armedId));
+  const armedHasRow = armedId !== null && items.some((i) => i.credentialId === armedId);
+  useEffect(() => {
+    if (armedIsLoaded && !armedHasRow) useVaultStore.getState().setAutoReconnectCredentialId(null);
+  }, [armedIsLoaded, armedHasRow]);
 
   if (items.length === 0) return null;
 
@@ -76,60 +74,17 @@ export function ConnectorAttentionList({ onOpen }: { onOpen: (credentialId: stri
         <span className="ml-auto typo-caption text-foreground">{a.subtitle}</span>
       </header>
       <ul className="divide-y divide-primary/5">
-        {items.map((item) => {
-          const tone = KIND_TONE[item.kind];
-          const Icon = KIND_ICON[item.kind];
-          const spec = item.kind === 'cli_expired'
-            ? cliSpecs?.find((s) => s.service_type === item.serviceType) ?? null
-            : null;
-          return (
-            <li
-              key={item.credentialId}
-              data-testid="connector-attention-row"
-              className="flex items-start gap-3 px-4 py-2.5"
-            >
-              <span className={`mt-0.5 shrink-0 p-1 rounded-interactive ${tone.bg}`}>
-                <Icon className={`w-3.5 h-3.5 ${tone.text}`} />
-              </span>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-baseline gap-2 min-w-0">
-                  <span className="typo-card-label truncate">{item.credentialName}</span>
-                  <span className="typo-caption text-foreground truncate">{item.serviceType}</span>
-                </div>
-                <div className={`typo-caption ${tone.text}`}>{a[ATTENTION_REASON_KEY[item.kind]]}</div>
-                {item.detail && (
-                  <div className="typo-caption text-foreground break-words line-clamp-2">{item.detail}</div>
-                )}
-                {spec && <div className="typo-caption text-foreground">{spec.auth_instruction}</div>}
-              </div>
-              <div className="shrink-0 self-center">
-                {item.kind === 'cli_expired' ? (
-                  <AsyncButton
-                    size="xs"
-                    variant="secondary"
-                    icon={<RefreshCw className="w-3 h-3" />}
-                    className="whitespace-nowrap"
-                    onClick={() => retryCliCapture(item)}
-                  >
-                    {a.retry_capture}
-                  </AsyncButton>
-                ) : (
-                  <Button
-                    size="xs"
-                    variant="secondary"
-                    iconRight={<ChevronRight className="w-3 h-3" />}
-                    className="whitespace-nowrap"
-                    onClick={() => onOpen(item.credentialId)}
-                    data-testid="reauth-reconnect"
-                    aria-label={tx(a.open_aria, { name: item.credentialName })}
-                  >
-                    {item.kind === 'reauth' ? a.reconnect : a.review}
-                  </Button>
-                )}
-              </div>
-            </li>
-          );
-        })}
+        {items.map((item) => (
+          <ConnectorAttentionRow
+            key={item.credentialId}
+            item={item}
+            cliSpec={item.kind === 'cli_expired'
+              ? cliSpecs?.find((s) => s.service_type === item.serviceType) ?? null
+              : null}
+            onOpen={onOpen}
+            onRetryCli={retryCliCapture}
+          />
+        ))}
       </ul>
     </section>
   );

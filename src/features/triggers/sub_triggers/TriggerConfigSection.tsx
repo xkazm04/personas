@@ -1,6 +1,8 @@
 import { Zap, AlertTriangle } from 'lucide-react';
 import type { PersonaTrigger } from '@/lib/types/types';
-import { parseTriggerConfig, getWebhookUrl, getPollingUrl, IS_WEBHOOK_LOCALHOST } from '@/lib/utils/platform/triggerConstants';
+import { parseTriggerConfig, parseRawConfig, withAuthorPolicy, getWebhookUrl, getPollingUrl, IS_WEBHOOK_LOCALHOST } from '@/lib/utils/platform/triggerConstants';
+import { AuthorPolicyField } from './configs/WebhookConfig';
+import { usePipelineStore } from '@/stores/pipelineStore';
 import { formatInterval } from '@/lib/utils/formatters';
 import { CheckCircle2, Copy } from 'lucide-react';
 import type { useTriggerDetail } from '@/features/triggers/hooks/useTriggerDetail';
@@ -17,6 +19,7 @@ interface ConfigSectionProps {
 export function ConfigSection({ trigger, credentialEventsList, detail }: ConfigSectionProps) {
   const { t } = useTranslation();
   const config = parseTriggerConfig(trigger.trigger_type, trigger.config);
+  const updateTrigger = usePipelineStore((s) => s.updateTrigger);
 
   return (
     <div className="typo-body text-ink-1 space-y-1">
@@ -61,6 +64,17 @@ export function ConfigSection({ trigger, credentialEventsList, detail }: ConfigS
           {config.webhook_secret && (
             <div className="typo-body text-ink-1">{t.triggers.hmac_colon} {'--------'}{config.webhook_secret.slice(-4)}</div>
           )}
+          <AuthorPolicyField
+            key={trigger.id}
+            policy={config.author_policy}
+            onSave={(policy) =>
+              // Built from the RAW config so every other key (secret,
+              // rate_limit, active_window, ...) survives the edit.
+              updateTrigger(trigger.persona_id, trigger.id, {
+                config: withAuthorPolicy(parseRawConfig(trigger.config), policy),
+              })
+            }
+          />
           {IS_WEBHOOK_LOCALHOST && (
             <div className="flex items-center gap-1.5 typo-body text-status-warning mt-1">
               <AlertTriangle className="w-3 h-3 shrink-0" />

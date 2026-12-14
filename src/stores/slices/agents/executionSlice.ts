@@ -27,7 +27,6 @@ import { InvokeTimeoutError } from "@/lib/tauriInvoke";
 
 import { executionSink } from "@/lib/execution/executionSink";
 import { TERMINAL_STATUS_SET, type ExecutionState } from "@/lib/execution/executionState";
-import { classifyLine } from "@/lib/utils/terminalColors";
 import { createRunLifecycle } from "./runLifecycle";
 import { trackRecentAgent } from "@/hooks/agents/useRecentAgents";
 import { en } from "@/i18n/en";
@@ -582,19 +581,6 @@ export const createExecutionSlice: StateCreator<AgentStore, [], [], ExecutionSli
     } catch (err) {
       reportError(err, "Failed to cancel execution", set, { action: "cancelExecution" });
     } finally {
-      // If a chat stream is active, finalize it before clearing state. Use the
-      // stream-pinned session/persona so a mid-stream thread switch can't make
-      // this finalize into the wrong thread.
-      const { chatStreaming: streaming, streamingChatSessionId: sid, streamingChatPersonaId: pid, executionOutput: out } = get();
-      if (streaming && sid && pid) {
-        const textLines = out.filter((l) => classifyLine(l) === 'text');
-        const fullResponse = textLines.join('\n').trim();
-        // Cancel is a non-completed terminal state — pass 'cancelled' so the
-        // chat finalize surfaces an error instead of persisting the partial
-        // (truncated) reply as an authoritative assistant answer (agent-chat #1).
-        void get().finishChatStream(fullResponse, pid, sid, get().activeExecutionId ?? undefined, 'cancelled');
-      }
-
       // If another path (e.g. clearExecutionOutput) already tore this
       // execution's state down — or a new execution has since started — skip
       // the redundant teardown below. Without this guard, an un-awaited
@@ -667,21 +653,6 @@ export const createExecutionSlice: StateCreator<AgentStore, [], [], ExecutionSli
         completedOutputs.delete(oldest);
         completedOutputFinishedAt.delete(oldest);
       }
-    }
-
-    // If a chat stream is active, finalize it now -- this runs at the store
-    // level so it works even when ChatTab is unmounted (e.g. user switched tabs).
-    // Use the stream-pinned session/persona, NOT activeChatSessionId — the user
-    // may have switched threads while the reply was streaming, and finalizing
-    // against the live active session would misattribute the reply.
-    const { chatStreaming, executionOutput: output, streamingChatSessionId, streamingChatPersonaId } = get();
-    if (chatStreaming && streamingChatSessionId && streamingChatPersonaId) {
-      const textLines = output.filter((l) => classifyLine(l) === 'text');
-      const fullResponse = textLines.join('\n').trim();
-      // Forward the terminal status so the chat finalize only persists a clean
-      // assistant message when the turn actually 'completed'; failed/cancelled/
-      // incomplete/unknown turns surface an error instead (agent-chat #1).
-      void get().finishChatStream(fullResponse, streamingChatPersonaId, streamingChatSessionId, get().activeExecutionId ?? undefined, _status);
     }
 
     // Capture context for drift detection before resetting state.

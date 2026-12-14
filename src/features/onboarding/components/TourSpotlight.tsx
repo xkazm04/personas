@@ -24,6 +24,9 @@ const BORDER_RADIUS = 12;
  */
 export default function TourSpotlight() {
   const tourActive = useTourStore((s) => s.tourActive);
+  // A minimized tour has been put away: no dimming, no tracking, until restored.
+  const tourMinimized = useTourStore((s) => s.tourMinimized);
+  const shown = tourActive && !tourMinimized;
   const highlightTestId = useTourStore((s) => s.tourHighlightTestId);
   const setHighlightMissing = useTourStore((s) => s.setHighlightMissing);
 
@@ -34,7 +37,7 @@ export default function TourSpotlight() {
 
   const rect = useTrackedElementRect(highlightTestId, {
     padding: PADDING,
-    active: tourActive,
+    active: shown,
     onMissing,
   });
 
@@ -60,7 +63,7 @@ export default function TourSpotlight() {
     return () => window.clearTimeout(id);
   }, [highlightTestId]);
 
-  if (!tourActive || !rect) return null;
+  if (!shown || !rect) return null;
 
   const glide = transitioning
     ? 'x 0.35s ease, y 0.35s ease, width 0.35s ease, height 0.35s ease'

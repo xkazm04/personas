@@ -2,6 +2,7 @@ import { useState, useEffect, useId } from 'react';
 import Button from '@/features/shared/components/buttons/Button';
 import { Key } from 'lucide-react';
 import { deleteAppSetting, getAppSettingsBulk, setAppSetting } from "@/api/system/settings";
+import { getByomProviderKeyStatus, setByomProviderKey, type ByomKeyProvider } from "@/api/system/providerKeys";
 import { useToastStore } from '@/stores/toastStore';
 import { createLogger } from "@/lib/log";
 import { useTranslation } from '@/i18n/useTranslation';
@@ -17,6 +18,12 @@ export interface ConfigField {
   type: 'text' | 'password';
   placeholder: string;
   autoFocus?: boolean;
+  /**
+   * A provider key kept in the OS keyring. Write-only: it is never read back
+   * into the field, a blank field keeps the stored key, and removing it is the
+   * BYOM settings page's job.
+   */
+  secretProvider?: ByomKeyProvider;
 }
 
 interface ConfigurationPopupProps {
@@ -66,18 +73,27 @@ export function ConfigurationPopup({
   const [confirmingRemove, setConfirmingRemove] = useState(false);
   const [loadError, setLoadError] = useState(false);
 
+  // Keyring-backed fields that already hold a key (presence only, never the value).
+  const [storedSecrets, setStoredSecrets] = useState<ReadonlySet<string>>(() => new Set());
+
   useEffect(() => {
+    const plain = fields.filter((f) => !f.secretProvider);
+    const secret = fields.filter((f) => f.secretProvider);
     // Single bulk read instead of one IPC per field (fields is small, but the
     // fan-out is gratuitous when a bulk reader exists). See architect perf scan.
-    getAppSettingsBulk(fields.map((f) => f.key))
-      .then((map) => {
+    Promise.all([
+      plain.length ? getAppSettingsBulk(plain.map((f) => f.key)) : Promise.resolve({} as Record<string, string | null>),
+      secret.length ? getByomProviderKeyStatus() : Promise.resolve(null),
+    ])
+      .then(([map, status]) => {
         const updated: Record<string, string> = {};
-        fields.forEach((f) => {
+        plain.forEach((f) => {
           const v = map[f.key];
           if (v) updated[f.key] = v;
         });
         setValues((prev) => ({ ...prev, ...updated }));
         setStoredKeys(new Set(Object.keys(updated)));
+        setStoredSecrets(new Set(secret.filter((f) => f.secretProvider && status?.[f.secretProvider]).map((f) => f.key)));
       })
       .catch((err) => {
         silentCatch('ConfigurationPopup:loadSettings')(err);
@@ -92,6 +108,7 @@ export function ConfigurationPopup({
       await Promise.all(
         fields.map((f) => {
           const v = values[f.key]?.trim();
+          if (f.secretProvider) return v ? setByomProviderKey(f.secretProvider, v) : Promise.resolve();
           if (v) return setAppSetting(f.key, v);
           return storedKeys.has(f.key) ? deleteAppSetting(f.key) : Promise.resolve();
         })
@@ -112,7 +129,7 @@ export function ConfigurationPopup({
 
   const styles = ACCENT_STYLES[accent];
   // Something to write: a typed value, or a stored one the person has cleared.
-  const canSave = fields.some((f) => values[f.key]?.trim() || storedKeys.has(f.key));
+  const canSave = fields.some((f) => values[f.key]?.trim() || (!f.secretProvider && storedKeys.has(f.key)));
   // Saving deletes these, and a deleted key cannot be got back: Save asks first.
   const clearsStoredKey = fields.some((f) => storedKeys.has(f.key) && !values[f.key]?.trim());
 
@@ -150,7 +167,7 @@ export function ConfigurationPopup({
                 onChange={(e) =>
                   setValues((prev) => ({ ...prev, [field.key]: e.target.value }))
                 }
-                placeholder={loaded ? field.placeholder : t.common.loading}
+                placeholder={!loaded ? t.common.loading : storedSecrets.has(field.key) ? t.settings.byom.stored : field.placeholder}
                 disabled={!loaded}
                 autoFocus={field.autoFocus}
                 className={`w-full px-3 py-2 bg-surface-1 border border-hair rounded-modal typo-body text-ink-1 placeholder:text-ink-3 focus-visible:outline-none focus-visible:ring-2 ${styles.ring} transition-all disabled:is-disabled`}

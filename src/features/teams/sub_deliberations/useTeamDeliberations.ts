@@ -162,6 +162,10 @@ export function useTeamDeliberations(teamId: string) {
     [teamId, refreshList],
   );
 
+  // Every verb below is fired as `void d.verb(id)` from a press, so a verb that
+  // lets a rejection escape turns a refused IPC into an unhandled rejection: a
+  // crash entry the operator never sees, and a rail that simply does not
+  // change. Each one ends in `toastCatch`, as the sibling verbs always did.
   const advance = useCallback(
     async (id: string) => {
       setAdvancing(true);
@@ -169,6 +173,8 @@ export function useTeamDeliberations(teamId: string) {
         await advanceTeamDeliberation(id);
         await refreshDetail(id);
         await refreshList();
+      } catch (e) {
+        toastCatch('useTeamDeliberations.advance')(e);
       } finally {
         setAdvancing(false);
       }
@@ -341,23 +347,32 @@ export function useTeamDeliberations(teamId: string) {
     [refreshDetail, refreshList],
   );
 
-  const approve = useCallback(
-    async (id: string) => {
-      await approveDeliberationProposal(id);
-      await refreshDetail(id);
-      await refreshList();
+  // The converged proposal's two verbs share one in-flight latch. A double
+  // click on Approve used to post twice, and the second press came back as
+  // "already approved or is no longer pending". The ref closes the window
+  // before React has re-rendered with `proposalBusy`; the state is for the UI.
+  const proposalInFlight = useRef(false);
+  const [proposalBusy, setProposalBusy] = useState(false);
+  const decideProposal = useCallback(
+    async (id: string, verb: 'approve' | 'dismiss') => {
+      if (proposalInFlight.current) return;
+      proposalInFlight.current = true;
+      setProposalBusy(true);
+      try {
+        await (verb === 'approve' ? approveDeliberationProposal(id) : dismissDeliberationProposal(id));
+        await refreshDetail(id);
+        await refreshList();
+      } catch (e) {
+        toastCatch(verb === 'approve' ? 'useTeamDeliberations.approve' : 'useTeamDeliberations.dismiss')(e);
+      } finally {
+        proposalInFlight.current = false;
+        setProposalBusy(false);
+      }
     },
     [refreshDetail, refreshList],
   );
-
-  const dismiss = useCallback(
-    async (id: string) => {
-      await dismissDeliberationProposal(id);
-      await refreshDetail(id);
-      await refreshList();
-    },
-    [refreshDetail, refreshList],
-  );
+  const approve = useCallback((id: string) => decideProposal(id, 'approve'), [decideProposal]);
+  const dismiss = useCallback((id: string) => decideProposal(id, 'dismiss'), [decideProposal]);
 
   // Memoized so the value has an identity that only changes when something in
   // it changed. A fresh object literal per render is safe to READ, but it is a
@@ -380,6 +395,7 @@ export function useTeamDeliberations(teamId: string) {
       advancing,
       actionBusy,
       decisionBusy,
+      proposalBusy,
       trackBusy,
       running,
       create,
@@ -398,7 +414,7 @@ export function useTeamDeliberations(teamId: string) {
     }),
     [
       list, selectedId, detail, agenda, turns, tracks, loading, busy, advancing,
-      actionBusy, decisionBusy, trackBusy, running, create, advance, runToBudget,
+      actionBusy, decisionBusy, proposalBusy, trackBusy, running, create, advance, runToBudget,
       stopRun, approveAction, skipAction, resolveEscalation, split, merge,
       runAllTracks, approve, dismiss, refreshList,
     ],

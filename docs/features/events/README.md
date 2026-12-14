@@ -189,6 +189,17 @@ startup. A persona reacting to a scrape Signal pulls the records with the
 
 - `TriggerAddForm`, `TriggerTypeSelector`, and config components create typed trigger configs.
 - Config families include webhook, schedule, polling, file watcher, event listener, clipboard, app focus, and composite triggers.
+- **Who can wake a webhook trigger (2026-12-08).** A signed GitHub/GitLab delivery wakes the
+  agent only if its author passes `decide_author` (`src-tauri/src/engine/webhook.rs`), which
+  reads `allowed_authors` from the trigger config. Absent (the default) = only the account that
+  owns the repository or project; `["*"]` = anyone; a list of logins = exactly those; an empty
+  list `[]` = nobody. A delivery that names no author is not gated. The trigger detail's
+  "Who can wake it" control (`AuthorPolicyField` in `configs/WebhookConfig.tsx`) reads and
+  writes that key over the raw config, so every other key survives the edit. A denied delivery
+  is answered 202 (no retry) and shows in the Request inspector as "not run", counted in its
+  header. Smee and cloud-relay deliveries are NOT author-gated yet (see the 2026-12-08 builder
+  report: the smee relay has no place to store an allowlist without a migration, and the cloud
+  relay never receives the delivery body).
 - **One vocabulary (2026-08-17).** The ten trigger types are declared once, in Rust,
   as `personas_core::models::TriggerKind`. Everything derives from it: the door
   validator (`VALID_TRIGGER_TYPES`), the SQL `CHECK` on

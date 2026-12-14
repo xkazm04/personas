@@ -222,19 +222,10 @@ fn u64_field(value: Option<&serde_json::Value>, key: &str) -> u64 {
 const REVITALIZE_CLASS: personas_core::model_class::CallClass =
     personas_core::model_class::CallClass::Synthesis;
 
-/// Spawn the Claude CLI with the vault as CWD and stream display lines to
-/// `on_line`. Mirrors `n8n_transform::run_claude_prompt_text_inner`, minus
-/// the temp-dir CWD (the vault IS the working set here) and the n8n-specific
-/// section accumulator.
-async fn run_claude_in_vault(
-    prompt_text: String,
-    vault_path: &Path,
-    on_line: &(dyn Fn(&str) + Send + Sync),
-    timeout_secs: u64,
-) -> Result<String, String> {
-    let route = REVITALIZE_CLASS.route();
-    let cli_args = crate::engine::cli_process::headless_claude_args(route.model, route.effort, &[]);
-
+/// The revitalize pass's Claude CLI command, rooted at the vault. Its env goes
+/// through `apply_cli_env`, which ends in `force_subscription_auth`: the pass
+/// runs on the subscription even when the parent env exports an API key.
+fn build_vault_command(cli_args: &crate::engine::types::CliArgs, vault_path: &Path) -> Command {
     let mut cmd = Command::new(&cli_args.command);
     cmd.args(&cli_args.args)
         .current_dir(vault_path)
@@ -250,12 +241,24 @@ async fn run_claude_in_vault(
         cmd.creation_flags(0x08000000);
     }
 
-    for key in &cli_args.env_removals {
-        cmd.env_remove(key);
-    }
-    for (key, val) in &cli_args.env_overrides {
-        cmd.env(key, val);
-    }
+    crate::engine::cli_process::apply_cli_env(&mut cmd, cli_args);
+    cmd
+}
+
+/// Spawn the Claude CLI with the vault as CWD and stream display lines to
+/// `on_line`. Mirrors `n8n_transform::run_claude_prompt_text_inner`, minus
+/// the temp-dir CWD (the vault IS the working set here) and the n8n-specific
+/// section accumulator.
+async fn run_claude_in_vault(
+    prompt_text: String,
+    vault_path: &Path,
+    on_line: &(dyn Fn(&str) + Send + Sync),
+    timeout_secs: u64,
+) -> Result<String, String> {
+    let route = REVITALIZE_CLASS.route();
+    let cli_args = crate::engine::cli_process::headless_claude_args(route.model, route.effort, &[]);
+
+    let mut cmd = build_vault_command(&cli_args, vault_path);
 
     let mut child = cmd.spawn().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
@@ -587,4 +590,52 @@ pub fn obsidian_revitalize_cancel(
 ) -> Result<(), AppError> {
     require_auth_sync(&state)?;
     REVITALIZE_JOBS.cancel_or_preempt(&app, &job_id, RevitalizeExtra::default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The revitalize command removes the three API-account names even when
+    /// the CLI args try to set them, so an exported key can never reach the
+    /// child (an explicit removal also beats the inherited parent env).
+    #[test]
+    fn vault_command_strips_api_auth_even_over_overrides() {
+        let cli_args = crate::engine::types::CliArgs {
+            command: "claude".into(),
+            args: vec![],
+            env_overrides: vec![
+                ("ANTHROPIC_API_KEY".into(), "sk-poisoned".into()),
+                ("ANTHROPIC_AUTH_TOKEN".into(), "tok-poisoned".into()),
+                (
+                    "ANTHROPIC_BASE_URL".into(),
+                    "https://api.example.com".into(),
+                ),
+                ("PERSONAS_TEST_CONTROL".into(), "1".into()),
+            ],
+            env_removals: vec![],
+            cwd: None,
+        };
+        let cmd = build_vault_command(&cli_args, Path::new("."));
+        let env: Vec<(String, Option<String>)> = cmd
+            .as_std()
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|v| v.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        for key in crate::engine::cli_process::CLI_SUBSCRIPTION_RESERVED_ENV {
+            assert!(
+                env.contains(&(key.to_string(), None)),
+                "{key} must be explicitly removed: {env:?}"
+            );
+        }
+        assert!(
+            env.contains(&("PERSONAS_TEST_CONTROL".into(), Some("1".into()))),
+            "other overrides still apply"
+        );
+    }
 }

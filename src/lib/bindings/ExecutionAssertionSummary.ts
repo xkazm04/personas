@@ -16,4 +16,12 @@ criticalFailures: number,
  * error message when a downgrade occurs. `None` when no critical
  * assertion failed.
  */
-firstCriticalFailure: string | null, results: Array<AssertionResult>, };
+firstCriticalFailure: string | null, 
+/**
+ * Why the assertions could NOT be evaluated (the enabled-assertion list
+ * failed to load, even after a retry). `None` means they were evaluated,
+ * or there were none to evaluate — the two zero summaries this keeps
+ * apart. A run whose assertions were not evaluated keeps its status
+ * (a transient read never fails a run), but it was not checked.
+ */
+notEvaluated: string | null, results: Array<AssertionResult>, };

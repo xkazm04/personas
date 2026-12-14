@@ -136,6 +136,8 @@ pub(super) fn shard(
         commands::companion::brain::companion_get_brain_item,
         commands::companion::brain::companion_delete_brain_item,
         commands::companion::brain::companion_reconcile_episodes,
+        commands::companion::brain::companion_quarantine_brain_residue,
+        commands::companion::brain::companion_seed_identity,
         commands::companion::brain::companion_save_identity,
         commands::companion::brain::companion_correct_identity_claim,
         commands::companion::brain::companion_reembed_missing,
@@ -233,13 +235,11 @@ pub(super) fn shard(
         // forecast sits in WP2's file beside the host series.
         commands::companion::standup::standup_current,
         commands::companion::standup::standup_open,
-        commands::companion::standup::standup_propose,
         commands::companion::standup::standup_update_item,
         commands::companion::standup::standup_set_away_rules,
         commands::companion::standup::standup_arm,
         commands::companion::standup::standup_end,
         commands::companion::standup::standup_events,
-        commands::companion::standup::standup_history,
         commands::companion::standup::standup_discuss,
         commands::fleet::host_utilization::standup_forecast,
     ])

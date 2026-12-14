@@ -19,7 +19,6 @@ vi.mock('@/lib/tauriInvoke', () => ({
 
 import {
   auditWiki, compileWiki, draftReply, generateBio, materializeTwinStyle, reflectOnTwin, rollTwinStyles,
-  simulateAnswer,
 } from '@/api/twin/twin';
 
 function rust(path: string): string {
@@ -37,7 +36,6 @@ function legacyBudgetMs(): number {
 
 const CASES: Array<[string, string, () => Promise<unknown>]> = [
   ['twin_generate_bio', 'generate_bio', () => generateBio('n', null, 'k')],
-  ['twin_simulate_answer', 'simulate_answer', () => simulateAnswer('t', 'q')],
   ['twin_draft_reply', 'draft_reply', () => draftReply('t', 'email' as never)],
   ['twin_compile_wiki', 'compile_wiki', () => compileWiki('t')],
   ['twin_audit_wiki', 'audit_wiki', () => auditWiki('t')],

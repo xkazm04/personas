@@ -28,22 +28,24 @@ pub fn clear_claude_session_id(pool: &UserDbPool, session_id: &str) -> Result<()
 ///
 /// Scope (deliberate):
 ///   - SQL: deletes episode rows from `companion_node`, plus their
-///     companion_embedding entries. **Doctrine, identity, and any other node
+///     companion_embedding and `companion_fts` rows, in one transaction.
+///     **Doctrine, identity, and any other node
 ///     kinds are preserved** — earlier versions of this function blindly
 ///     truncated all vec0 rows, which silently wiped doctrine and forced a
 ///     full re-ingest on the next start.
 ///   - Disk: renames `<brain>/episodes/` to `<brain>/episodes-archive-<ts>/`
 ///     so the markdown source-of-truth isn't actually destroyed (no-data-
 ///     loss principle), but the next turn sees an empty episodes dir.
-///     A fresh empty `episodes/` is recreated. **Global-wipe only** — the
-///     markdown dir isn't partitioned by conversation, so a scoped wipe
-///     leaves disk untouched (SQL is what the UI binds to).
+///     A fresh empty `episodes/` is recreated. A scoped wipe moves just that
+///     conversation's files (matched by frontmatter `session`) into the same
+///     kind of `episodes-archive-<ts>/` folder, so the reconciler cannot
+///     re-index them.
 ///   - Identity, constitution, doctrine, semantic facts: untouched.
 pub fn wipe_transcript(pool: &UserDbPool, conversation_id: Option<&str>) -> Result<(), AppError> {
     let conn = pool.get()?;
 
-    // Collect episode IDs first; we need them for the FTS + vec0 deletes
-    // before we drop the parent node rows.
+    // Collect episode IDs first; the purge needs them for the vec0 + FTS
+    // deletes before the parent node rows go.
     let episode_ids: Vec<String> = {
         let (sql, args): (&str, Vec<&dyn rusqlite::ToSql>) = match conversation_id.as_ref() {
             Some(cid) => (
@@ -65,25 +67,24 @@ pub fn wipe_transcript(pool: &UserDbPool, conversation_id: Option<&str>) -> Resu
     };
 
     if !episode_ids.is_empty() {
-        let placeholders = episode_ids
-            .iter()
-            .map(|_| "?")
-            .collect::<Vec<_>>()
-            .join(",");
-        let p: Vec<&dyn rusqlite::ToSql> = episode_ids
-            .iter()
-            .map(|s| s as &dyn rusqlite::ToSql)
-            .collect();
+        // One transaction over vector + keyword + node rows. The keyword row
+        // used to be skipped here (the doc comment claimed otherwise), which
+        // left the wiped conversation's full text in `companion_fts`.
+        crate::companion::brain::episodic::purge_nodes(&conn, &episode_ids)?;
+    }
 
-        // vec0 table is created lazily; this is best-effort.
-        let _ = conn.execute(
-            &format!("DELETE FROM companion_embedding WHERE node_id IN ({placeholders})"),
-            p.as_slice(),
-        );
-        let _ = conn.execute(
-            &format!("DELETE FROM companion_node WHERE id IN ({placeholders})"),
-            p.as_slice(),
-        );
+    // A scoped wipe archives only that conversation's markdown: left in
+    // `episodes/`, the reconciler would index it straight back.
+    if let Some(cid) = conversation_id {
+        match crate::companion::brain::episodic::archive_conversation_markdown(cid) {
+            Ok(n) if n > 0 => {
+                tracing::info!(files = n, conversation = %cid, "companion: wiped conversation - markdown archived");
+            }
+            Ok(_) => {}
+            Err(e) => {
+                tracing::warn!(error = %e, conversation = %cid, "companion: could not archive wiped conversation markdown");
+            }
+        }
     }
 
     // Archive the on-disk episodes folder — global wipe only (the markdown
@@ -137,4 +138,68 @@ pub(super) fn upsert_claude_session_id(
         params![session_id, claude_session_id],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::companion::brain::episodic::{
+        append_episode, reconcile_orphaned_episodes, EpisodeRole,
+    };
+    use crate::companion::brain::test_home::TestHome;
+    use personas_db::PoolExt;
+
+    fn scalar(pool: &UserDbPool, sql: &str) -> i64 {
+        pool.conn("transcript_test::scalar")
+            .unwrap()
+            .query_row(sql, [], |r| r.get(0))
+            .unwrap()
+    }
+
+    /// Fail-before: the wipe left the full text in `companion_fts` AND the
+    /// markdown in `episodes/`, so the next reconcile re-indexed the wiped
+    /// conversation.
+    #[test]
+    fn a_wiped_conversation_stays_gone_after_a_reconcile() {
+        let _home = TestHome::new("wipe_stays_gone");
+        let pool = crate::db::init_test_user_db().unwrap();
+        append_episode(&pool, "doomed", EpisodeRole::User, "secret plan alpha").unwrap();
+        append_episode(&pool, "doomed", EpisodeRole::Assistant, "noted alpha").unwrap();
+        append_episode(&pool, "other", EpisodeRole::User, "unrelated beta").unwrap();
+
+        wipe_transcript(&pool, Some("doomed")).unwrap();
+
+        assert_eq!(
+            scalar(
+                &pool,
+                "SELECT COUNT(*) FROM companion_fts WHERE companion_fts MATCH 'alpha'"
+            ),
+            0,
+            "no search row for the wiped text"
+        );
+        let report = reconcile_orphaned_episodes(&pool).unwrap();
+        assert_eq!(report.indexed, 0, "nothing to resurrect");
+        assert_eq!(
+            scalar(
+                &pool,
+                "SELECT COUNT(*) FROM companion_node WHERE session_id = 'doomed'"
+            ),
+            0
+        );
+        assert_eq!(
+            scalar(
+                &pool,
+                "SELECT COUNT(*) FROM companion_node WHERE session_id = 'other'"
+            ),
+            1
+        );
+        assert_eq!(
+            scalar(
+                &pool,
+                "SELECT COUNT(*) FROM companion_fts WHERE companion_fts MATCH 'beta'"
+            ),
+            1,
+            "the other conversation keeps its row"
+        );
+    }
 }

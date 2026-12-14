@@ -28,7 +28,7 @@ export function HealthcheckResultDisplay({
 }) {
   const { t, tx } = useTranslation();
   const [showDetails, setShowDetails] = useState(false);
-  const translated = useMemo(() => translateHealthcheckMessage(message, t, tx), [message, t, tx]);
+  const translated = useMemo(() => translateHealthcheckMessage(message, t, tx, state), [message, t, tx, state]);
   const hasDifferentRaw = translated.raw !== translated.friendly;
   const hasSuggestion = translated.suggestion.length > 0;
   const outcome = resolveProbeOutcome({ success, state });

@@ -9,7 +9,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { createCoreState, type SystemStore } from "./storeTypes";
-import type { DesignSubTab } from "@/lib/types/types";
+import { SETTINGS_TABS, type DesignSubTab } from "@/lib/types/types";
 import { createDedupedJSONStorage } from "./util/dedupedStorage";
 import { ALL_SIDEBAR_SECTIONS } from "@/lib/navigation/registry";
 import { COMPANIONS_PAGES, type CompanionsPage } from "@/features/companions/types";
@@ -261,6 +261,15 @@ export const useSystemStore = create<SystemStore>()(
         // survived a restart with no way out but clearing localStorage.
         if (!(ALL_SIDEBAR_SECTIONS as readonly string[]).includes(state.sidebarSection)) {
           state.sidebarSection = 'home';
+        }
+
+        // Same guard for the persisted Settings tab: an id this build does not
+        // know (a tab retired since, or one a NEWER build wrote before a
+        // rollback) indexed SettingsPage's tab table to undefined and React
+        // threw rendering it, on every open and across restarts. INVARIANT for
+        // the cast: JSON.parse output, real type unknown.
+        if (!(SETTINGS_TABS as readonly string[]).includes(state.settingsTab)) {
+          state.settingsTab = 'account';
         }
 
         // Guard against onboarding schema drift: if a persisted step id no

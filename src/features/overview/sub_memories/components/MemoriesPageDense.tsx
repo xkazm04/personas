@@ -104,7 +104,7 @@ export default function MemoriesPageDense() {
   const [deleteAllCount, setDeleteAllCount] = useState(0);
   const personas = useAgentStore((s) => s.personas);
   const {
-    memories, memoriesTotal, memoriesLoading, memoriesError, memoryStats, fetchMemories, deleteMemory, reviewMemories, reflectMemories,
+    memories, memoriesTotal, memoriesLoading, memoriesError, memoryStats, fetchMemories, refetchMemories, deleteMemory, reviewMemories, reflectMemories,
     memoryReviewRunning, memoryReviewResult, memoryReviewError, clearMemoryReviewResult,
   } = useOverviewStore(useShallow((s) => ({
     memories: s.memories,
@@ -113,6 +113,7 @@ export default function MemoriesPageDense() {
     memoriesError: s.memoriesError,
     memoryStats: s.memoryStats,
     fetchMemories: s.fetchMemories,
+    refetchMemories: s.refetchMemories,
     deleteMemory: s.deleteMemory,
     reviewMemories: s.reviewMemories,
     reflectMemories: s.reflectMemories,
@@ -619,7 +620,8 @@ export default function MemoriesPageDense() {
           onConfirm={async () => {
             try {
               await deleteAllMemories();
-              await fetchMemories();
+              // Same filters as the table on screen, not the default page.
+              await refetchMemories();
             } catch (e) {
               toastCatch('MemoriesPageDense:deleteAll', mui.delete_all_error)(e);
             } finally {

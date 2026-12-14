@@ -64,6 +64,12 @@ interface AdoptionAnswerCardProps {
   onToggleDim?: (nextActive: boolean) => void;
 }
 
+function unansweredFirst(questions: TransformQuestionResponse[], userAnswers: Record<string, string>): string[] {
+  const unanswered = questions.filter((q) => !userAnswers[q.id]);
+  const answered = questions.filter((q) => !!userAnswers[q.id]);
+  return [...unanswered, ...answered].map((q) => q.id);
+}
+
 /**
  * Inline answer card overlay rendered on top of the Persona Sigil when
  * the user clicks a pending petal. Reuses QuestionnaireHeroQuestion for
@@ -95,41 +101,41 @@ export function AdoptionAnswerCard({
 }: AdoptionAnswerCardProps) {
   const { t, tx } = useTranslation();
 
-  // Order: unanswered first (most urgent), answered last. Stable within
-  // each group by source order. The user lands on the first unanswered
-  // question; pressing Next advances through them.
+  // Order: unanswered first (most urgent), answered last, stable within each
+  // group by source order. The order is FROZEN when the dim opens or its
+  // question set changes, never on an answer: re-sorting per keystroke moved
+  // the question being typed into to the tail and swapped another one in
+  // under the cursor. The user lands on the first unanswered question;
+  // pressing Next advances through them.
+  const setKey = `${dim}::${questions.map((q) => q.id).join('|')}`;
+  const [frozen, setFrozen] = useState(() => ({ key: setKey, order: unansweredFirst(questions, userAnswers) }));
+  // The active question is held by id, not by position.
+  const [activeId, setActiveId] = useState<string | null>(null);
+  if (frozen.key !== setKey) {
+    // Adjusting state while rendering (React's documented pattern for state
+    // derived from a prop change): re-sort and land on the first unanswered.
+    setFrozen({ key: setKey, order: unansweredFirst(questions, userAnswers) });
+    setActiveId(null);
+  }
   const orderedQuestions = useMemo(() => {
-    const unanswered = questions.filter((q) => !userAnswers[q.id]);
-    const answered = questions.filter((q) => !!userAnswers[q.id]);
-    return [...unanswered, ...answered];
-  }, [questions, userAnswers]);
-
-  const [activeIdx, setActiveIdx] = useState(0);
-
-  // Re-anchor when the dim or question set changes (e.g. user clicked a
-  // different petal). Land on the first unanswered question in the new
-  // ordering — unless the parent has pinned a specific question id (the
-  // pin-sync effect below claims it on the next render).
-  useEffect(() => {
-    setActiveIdx(0);
-  }, [dim, questions.length]);
+    const byId = new Map(questions.map((q) => [q.id, q]));
+    return frozen.order.flatMap((id) => byId.get(id) ?? []);
+  }, [frozen.order, questions]);
 
   // Pin sync — when the parent updates `pinnedQuestionId` (story-thread
-  // or header-band click), jump local activeIdx to that question's
-  // position in the current ordering. No-op when the pin is null or
-  // points at a question that isn't in the current dim's bucket. The
-  // dim-change effect above runs FIRST (resetting to 0); this pin
-  // effect runs after and reclaims the correct slot.
+  // or header-band click), hold that question. No-op when the pin is null
+  // or points at a question that isn't in the current dim's bucket.
   useEffect(() => {
     if (!pinnedQuestionId) return;
-    const idx = orderedQuestions.findIndex((q) => q.id === pinnedQuestionId);
-    if (idx >= 0) setActiveIdx(idx);
+    if (orderedQuestions.some((q) => q.id === pinnedQuestionId)) setActiveId(pinnedQuestionId);
   }, [pinnedQuestionId, orderedQuestions]);
 
   // Derived BEFORE the empty-questions bail so the keyboard hook below sits
   // above every early return — hooks cannot be called conditionally. Each
   // derivation therefore tolerates an undefined active question.
-  const activeQuestion = orderedQuestions[activeIdx] ?? orderedQuestions[0];
+  const heldIdx = orderedQuestions.findIndex((q) => q.id === activeId);
+  const activeIdx = heldIdx >= 0 ? heldIdx : 0;
+  const activeQuestion = orderedQuestions[activeIdx];
   const isBlocked = !!activeQuestion && blockedQuestionIds.has(activeQuestion.id);
   const isAutoDetected = !!activeQuestion && autoDetectedIds.has(activeQuestion.id);
   const answer = activeQuestion ? (userAnswers[activeQuestion.id] ?? '') : '';
@@ -147,7 +153,7 @@ export function AdoptionAnswerCard({
       const clamped = Math.max(0, Math.min(orderedQuestions.length - 1, idx));
       const target = orderedQuestions[clamped];
       if (!target) return;
-      setActiveIdx(clamped);
+      setActiveId(target.id);
       onQuestionChange?.(target.id);
     },
     [orderedQuestions, onQuestionChange],

@@ -12,7 +12,8 @@ persona's live `{{param.*}}` parameters.
 > [Dead code](#dead-code--reachable-from-no-ui) rather than described as if it
 > ran. An earlier revision of this file documented that dead path as the main
 > surface; if you are looking for `RecipeManager`, it was never mounted and was
-> deleted on 2026-09-25 (see Dead code).
+> deleted on 2026-09-25, and the commands only it called were retired on
+> 2026-12-08 (see Backend command surface).
 
 ## The pipeline that actually ships
 
@@ -195,8 +196,8 @@ say which recipe it is based on. Matching stops once the build runs.
 score clears `engine::recipe_matcher::SUGGESTION_THRESHOLD`, 0.90) counts as a
 *suggestion*: it logs one `impression` per `recipe_id`, selecting it logs an
 `accept`, dismissing it a `dismiss`. Lower-scored starters are browsing and log
-nothing. Events land in `recipe_suggestion_events` and roll up via
-`get_recipe_suggestion_stats` into
+nothing. Events land in `recipe_suggestion_events` and roll up via the repo function
+`compute_stats` (no IPC door since 2026-12-08) into
 `RecipeSuggestionStats { impressions, accepts, dismisses, accept_rate, decisive_count, sample_size, mode_2_eligible }`.
 The `mode_2_eligible` gate (`accept_rate ≥ 0.5` and `decisive_count ≥ 20` over
 the last 50 events) lives as constants in
@@ -213,92 +214,59 @@ but no UI reads it.
 
 ## Backend command surface
 
-Registered Tauri commands, annotated by whether any live UI can reach them.
-"Dead" here means the only caller sits in a tree with no mounted consumer.
+Registered Tauri commands, annotated by who calls them. Measured 2026-12-08 by
+grepping each command name as a quoted string across `src/`, `scripts/` and
+`tests/` (positive control: `list_recipes` in `src/api/recipes/recipes.ts`).
 
-> **Two different reachability metrics exist and they disagree by design — check
-> which one a claim is using before acting on it.** By *call-site presence*
-> (does the command name appear anywhere in `src/`?) only **4 of 32** recipe
-> commands are unreachable: `adopt_recipe_for_persona`,
-> `derive_recipes_from_template`, `get_recipe_outcome_tallies`,
-> `list_recipe_suggestion_events`. By *mount reachability* — the metric this
-> table uses, and the one that matters to a user — most of the write, execution
-> and versioning families are dead, because their only callers live inside the
-> `src/features/recipes/**` tree, which was never mounted and was deleted on
-> 2026-09-25. A grep for the command name will tell
-> you the first number and quietly mislead you about the second.
-
-| Family | Commands | Reachable from UI? |
+| Family | Commands | Caller |
 | --- | --- | --- |
-| Read | `list_recipes`, `get_recipe` | **Yes** — catalog, `RecipeAlternativeModal` (build-sheet starters), `CompositionXray`, `useHydratedDesignResult` |
-| Suggestions | `match_recipes_to_intent` | **Yes** — build-sheet recipe starters, alternative modal |
-| Suggestion telemetry | `log_recipe_suggestion_event`, `get_recipe_suggestion_stats` | `log_…` **yes** — build-sheet starters; `get_…_stats` **no UI caller** since the "Run now" gate was removed 2026-09-23 |
-| Promotion | `promote_use_case_to_recipe` | **Yes** — `UseCaseDetailExpanded` "Save as recipe" |
-| Parameter sync | `sync_capability_parameters` (persona params family) | **Yes** — `useAdoption` adopt + remove |
-| Parameter coverage | `get_recipe_parameter_coverage` | **Yes** — `useAdoption` adopt (post-adopt gap notice) |
-| Outcome attribution | `get_recipe_outcome_tallies` | Backend only — registered, no UI surface yet |
-| CRUD (write) | `create_recipe`, `update_recipe`, `delete_recipe` | **No** (its only callers were `features/recipes/sub_editor`, `sub_manager`, deleted 2026-09-25) |
-| Persona links | `link_recipe_to_persona`, `unlink_recipe_from_persona`, `get_persona_recipes` | **No** (its only caller was `features/recipes/sub_list/LinkedRecipesSection`, deleted 2026-09-25) |
-| Execution | `execute_recipe`, `start_recipe_execution`, `cancel_recipe_execution` | **No** (its only caller was `features/recipes/sub_playground`, deleted 2026-09-25) |
-| Versioning | `get_recipe_versions`, `start_recipe_versioning`, `cancel_recipe_versioning`, `accept_recipe_version`, `revert_recipe_version` | **No** (its only caller was `features/recipes/sub_playground/tabs/RecipeVersionsTab`, deleted 2026-09-25) |
-| Generation | `get_credential_recipes`, `start_recipe_generation`, `cancel_recipe_generation` | **No** — `RecipeCreateFlow.tsx` has zero consumers |
-| Use-case generation | `get_use_case_recipes` | **No** — zero references in `src/` |
-| Derivation | `derive_recipes_from_template`, `list_recipes_by_template` | **No** — dev/migration-time only, zero `src/` callers |
-| Adoption (parallel) | `adopt_recipe_for_persona`, `unadopt_recipe_from_persona` | **No** — see dead trio below |
-| Eligibility (parallel) | recipe eligibility scoring | **No** — see dead trio below |
+| Read | `list_recipes`, `get_recipe` | Catalog, `RecipeAlternativeModal` (build-sheet starters), `CompositionXray`, `useHydratedDesignResult` |
+| Suggestions | `match_recipes_to_intent` | Build-sheet recipe starters, alternative modal |
+| Suggestion telemetry | `log_recipe_suggestion_event` | Build-sheet starters |
+| Parameter sync | `sync_capability_parameters` (persona params family) | `useAdoption` adopt + remove |
+| Parameter coverage | `get_recipe_parameter_coverage` | `useAdoption` adopt (post-adopt gap notice) |
+| Charters | `mint_recipe_charter`, `retire_recipe_charters` (`commands/core/responsibilities.rs`) | `useAdoption` adopt + remove |
+| Outcome attribution | `get_recipe_outcome_tallies` | Backend only: the read side of the shipped provenance stamp, no UI surface yet |
+| CRUD (write) | `create_recipe`, `delete_recipe` | Vault playground recipes tab (`useCredentialRecipes.ts`) |
+| Generation | `get_credential_recipes`, `start_recipe_generation`, `cancel_recipe_generation` | Vault playground recipes tab (`useCredentialRecipes.ts`, `RecipeCreateFlow.tsx`, `useRecipeGenerator`) |
+| Derivation | `derive_recipes_from_template` | Dev-time only: `scripts/migrate-template-usecases-to-recipes.py` calls it through the test-automation bridge. No `src/` caller |
 
-The execution state machine, cancellation race, and terminal-event guarantees
-for `start_recipe_execution` are documented in the module header of
-`src-tauri/src/commands/recipes/mod.rs`. That contract is accurate for the Rust
-side — it simply has no live caller today.
+### Retired 2026-12-08
+
+Sixteen commands with no caller anywhere were removed, with the code only they
+used. Their `src/features/recipes/**` consumers had been deleted on 2026-09-25.
+
+| Family | Retired commands | What went with them |
+| --- | --- | --- |
+| Update / promote | `update_recipe`, `promote_use_case_to_recipe` | Nothing else (the repo `update` stays: the boot seeder uses it) |
+| Persona links | `link_recipe_to_persona`, `unlink_recipe_from_persona`, `get_persona_recipes` | Repo `link_to_persona` / `unlink_from_persona` / `get_for_persona`, `PersonaRecipeLink`, `CreatePersonaRecipeLinkInput` |
+| Execution | `execute_recipe`, `start_recipe_execution`, `cancel_recipe_execution` | `recipe_execution.rs`, the `{{key}}` renderer in `crud.rs`, `useRecipeExecution`, `RecipeExecutionInput`, `RecipeExecutionResult` |
+| Versioning | `get_recipe_versions`, `start_recipe_versioning`, `cancel_recipe_versioning`, `accept_recipe_version`, `revert_recipe_version` | `recipe_versioning.rs`, the repo version fns, `useRecipeVersioning`, `RecipeVersion`, `RecipeVersionDraft` |
+| Suggestion read side | `get_recipe_suggestion_stats`, `list_recipe_suggestion_events` | Nothing else: `compute_stats` / `list_recent` in `db::repos::resources::recipe_suggestions` stay as the repo-level read over a live write path |
+| Parallel adoption | `adopt_recipe_for_persona` | `recipe_adoption.rs`, `engine/src/recipe_eligibility.rs`, `AdoptionResult`, `RecipeEligibility`, `RecipeEligibilityState` |
+
+**The `persona_recipe_links` and `recipe_versions` tables stay in the schema**,
+with every migration that created them. Nothing writes them now. `delete_recipe`
+and the boot seeder's `retire_stale` still delete from both, and `retire_stale`
+still reads `persona_recipe_links` as a guard. Dropping them would need a guarded
+empty-only migration and buys nothing a user sees.
 
 ## Dead code — reachable from no UI
 
-Named explicitly so the next reader does not mistake volume for aliveness. **A
-deletion direction is backlogged; do not delete piecemeal.** Item 1 was deleted
-by owner decision on 2026-09-25; items 2 and 3 still stand.
-
 ### 1. `src/features/recipes/**`: the superseded recipe manager (DELETED 2026-09-25)
 
-29 files, 2,797 LOC, **zero JSX consumers outside its own subtree** and **zero
-`data-testid` anywhere in it**. `RecipeManager` was exported from
-`sub_manager/index.ts` and imported by nothing. The tree held the recipe list,
-editor (`SchemaFieldBuilder`, `TagChipInput`), playground modal with its tabs,
-the `useRecipeViewFSM` state machine, and `LinkedRecipesSection`. It was
-superseded by `src/features/templates/sub_recipes/` (the catalog above), and
-`node scripts/style/reachability.mjs` confirmed no import path from
-`src/main.tsx` reached it before it was removed with its i18n keys
-(`recipes.*` except `yes`, `no`, `composer_suggestion` and the already-unread
-`no_executions`; the `recipe_shared`
-section). The `src/api` recipe wrappers and the Rust commands were left in place.
+29 files, 2,797 LOC, **zero JSX consumers outside its own subtree**. It was
+superseded by `src/features/templates/sub_recipes/` (the catalog above) and
+removed with its i18n keys. The Rust commands only it called were retired on
+2026-12-08 (above).
 
-Consequences: every write-side, execution, versioning and linking command is
-unreachable, and the mode-2 "Run now" handoff has no landing site.
-
-`src/features/vault/shared/playground/tabs/RecipeCreateFlow.tsx` is separately
-orphaned (zero consumers), which is what strands the generation commands.
-
-### 2. The parallel Rust adoption pipeline
-
-`commands/recipes/recipe_adoption.rs` (`adopt_recipe_for_persona` /
-`unadopt_recipe_from_persona`), `commands/recipes/recipe_eligibility.rs`
-(tool-hint scoring) and the `persona_recipe_links` table
-(`db/src/migrations/schema.rs:1033`, repo methods in
-`db/src/repos/resources/recipes.rs`) form a fully-built adoption pipeline with
-**zero frontend callers**. The shipped spine is the `design_context` path above;
-the frontend connector-based eligibility (`sub_recipes/eligibility.ts`) is the
-one in use. Do not half-wire the Rust pipeline — either converge onto it
-wholesale or leave it be.
-
-### 3. The mode-2 "Run now" handoff
+### 2. The mode-2 "Run now" handoff
 
 `pipelineStore.pendingPlaygroundRecipeId` / `setPendingPlayground` /
 `consumePendingPlayground` — its only writer (`CommandPanelComposer.tsx`, the
 legacy composer's "Run now") was deleted 2026-09-23, and the slot itself was
 removed from `stores/slices/pipeline/recipeSlice.ts` on 2026-10-20 with the
-slice's other zero-caller actions (create/update/delete/link/unlink/
-fetchPersonaRecipes; Recipes UI calls `@/api/recipes/recipes` directly). See the
-build-sheet section above.
+slice's other zero-caller actions. See the build-sheet section above.
 
 ## Recipe outcome attribution
 
@@ -308,7 +276,7 @@ stamped at insert time in
 **read** from the persona's existing `design_context.useCases[]` provenance
 (`source_recipe_id` written by catalog adopt, `source_recipe_version` pinned by
 the promote/Foundry path) — there is no new adoption-time write path, and the
-dead `persona_recipe_links` table is not involved.
+unwritten `persona_recipe_links` table is not involved.
 
 Provenance is **denormalized onto the execution row, not joined live**, because
 `design_context` is mutable: detaching a capability deletes the use case, and a
@@ -336,7 +304,8 @@ Migration `persona_executions_recipe_provenance` is additive and guarded on both
 
 Note that `recipe_suggestion_events` measures something different (recipe-suggestion
 impressions and clicks), and `dev_llm_spend`'s coarse `source: "recipe"` tag
-comes from the dead playground execution path. Neither is an outcome signal.
+came from the playground execution path retired 2026-12-08 (generation still
+tags it). Neither is an outcome signal.
 
 ## Relationship to templates and personas
 

@@ -13,21 +13,21 @@ use std::sync::Arc;
 
 use tauri::{AppHandle, State};
 
-use crate::companion::standup::{
-    service, AwayRules, Standup, StandupEvent, StandupItemPatch, StandupSummary,
-};
+use crate::companion::standup::{service, AwayRules, Standup, StandupEvent, StandupItemPatch};
 use crate::error::AppError;
 use crate::ipc_auth::require_auth;
 use crate::AppState;
 
-/// The live standup (the newest `draft` or `armed` revision), if any.
+/// The standup the page shows: the live one (the newest `draft` or `armed`
+/// revision, with its live report), else the last ended revision with its
+/// final report until the next open, else none.
 #[tauri::command]
 pub async fn standup_current(
     state: State<'_, Arc<AppState>>,
     app: AppHandle,
 ) -> Result<Option<Standup>, AppError> {
     require_auth(&state).await?;
-    service::current(&app).await
+    service::current_or_last_ended(&app).await
 }
 
 /// Open a standup: a fresh revision 1, or revision n+1 copied from the armed
@@ -39,18 +39,6 @@ pub async fn standup_open(
 ) -> Result<Standup, AppError> {
     require_auth(&state).await?;
     service::open(&app).await
-}
-
-/// Run the proposal job over the revision's projects. Returns at once; the
-/// cards fill in as `standup://updated` events arrive.
-#[tauri::command]
-pub async fn standup_propose(
-    state: State<'_, Arc<AppState>>,
-    app: AppHandle,
-    standup_id: String,
-) -> Result<Standup, AppError> {
-    require_auth(&state).await?;
-    service::propose(&app, &standup_id).await
 }
 
 /// Apply one item patch (pick / edit / skip / window / priority / time).
@@ -109,17 +97,6 @@ pub async fn standup_events(
 ) -> Result<Vec<StandupEvent>, AppError> {
     require_auth(&state).await?;
     service::events(&app, &standup_id, limit).await
-}
-
-/// Past revisions, newest first, at most `limit`.
-#[tauri::command]
-pub async fn standup_history(
-    state: State<'_, Arc<AppState>>,
-    app: AppHandle,
-    limit: i32,
-) -> Result<Vec<StandupSummary>, AppError> {
-    require_auth(&state).await?;
-    service::history(&app, limit).await
 }
 
 /// Open (or reuse) an Athena conversation bound to one item's project and

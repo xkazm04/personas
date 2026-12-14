@@ -26,13 +26,27 @@ import { Tooltip } from '@/features/shared/components/display/Tooltip';
 
 // --- Helpers ---------------------------------------------------------------
 
-function statusColor(code: number): string {
+/**
+ * Received and answered 2xx, but nothing ran: the engine published no event
+ * and said why (e.g. the author gate: "Author 'x' is not allowed to wake this
+ * trigger"). It is answered 202 so the sender does not retry, which made it
+ * read as a green success here.
+ */
+export function isReceivedNotRun(entry: Pick<WebhookRequestLog, 'statusCode' | 'eventId' | 'errorMessage'>): boolean {
+  return entry.statusCode >= 200 && entry.statusCode < 300 && !entry.eventId && !!entry.errorMessage;
+}
+
+function statusColor(entry: WebhookRequestLog): string {
+  const code = entry.statusCode;
+  if (isReceivedNotRun(entry)) return 'text-status-warning';
   if (code >= 200 && code < 300) return 'text-status-success';
   if (code >= 400 && code < 500) return 'text-status-warning';
   return 'text-status-error';
 }
 
-function statusBg(code: number): string {
+function statusBg(entry: WebhookRequestLog): string {
+  const code = entry.statusCode;
+  if (isReceivedNotRun(entry)) return 'bg-status-warning/10 border-status-warning/15';
   if (code >= 200 && code < 300) return 'bg-status-success/10 border-status-success/15';
   if (code >= 400 && code < 500) return 'bg-status-warning/10 border-status-warning/15';
   return 'bg-status-error/10 border-status-error/15';
@@ -67,6 +81,10 @@ interface RequestRowProps {
 
 function RequestRow({ entry, isExpanded, onToggle, onReplay, onCopyCurl, isReplaying, replayResult, copiedCurl }: RequestRowProps) {
   const { t } = useTranslation();
+  // The log keeps only a redaction marker for the body; Replay and cURL read the
+  // real body back from the event the request published. A request that was
+  // not accepted published no event, so its body was never kept.
+  const replayable = !!entry.eventId;
   return (
     <div className="rounded-modal bg-background/30 border border-hair overflow-hidden">
       <Button
@@ -79,9 +97,12 @@ function RequestRow({ entry, isExpanded, onToggle, onReplay, onCopyCurl, isRepla
           ? <ChevronDown className="w-3 h-3 text-ink-1 flex-shrink-0" />
           : <ChevronRight className="w-3 h-3 text-ink-1 flex-shrink-0" />}
       >
-        <span className={`px-1.5 py-0.5 rounded-interactive typo-caption border ${statusBg(entry.statusCode)} ${statusColor(entry.statusCode)}`}>
+        <span className={`px-1.5 py-0.5 rounded-interactive typo-caption border ${statusBg(entry)} ${statusColor(entry)}`}>
         {entry.statusCode}
         </span>
+        {isReceivedNotRun(entry) && (
+        <span className="typo-caption text-status-warning">{t.triggers.author_gate.not_run}</span>
+        )}
         <span className="typo-code text-ink-1">{entry.method}</span>
         {entry.eventId && (
         <Tooltip content={entry.eventId}><span className="typo-code text-status-success truncate max-w-[120px]">
@@ -125,7 +146,7 @@ function RequestRow({ entry, isExpanded, onToggle, onReplay, onCopyCurl, isRepla
                 <Button
                   type="button"
                   onClick={(e) => { e.stopPropagation(); onReplay(); }}
-                  disabled={isReplaying}
+                  disabled={isReplaying || !replayable}
                   tooltip={t.triggers.replay_label}
                   variant="secondary"
                   size="sm"
@@ -133,6 +154,7 @@ function RequestRow({ entry, isExpanded, onToggle, onReplay, onCopyCurl, isRepla
                 >{isReplaying ? t.triggers.replaying_label : t.triggers.replay_label}</Button>
                 <CopyButton
                   copied={copiedCurl}
+                  disabled={!replayable}
                   onCopy={() => { onCopyCurl(); }}
                   label="Copy as cURL"
                   copiedLabel="Copied!"
@@ -147,6 +169,9 @@ function RequestRow({ entry, isExpanded, onToggle, onReplay, onCopyCurl, isRepla
                   </span>
                 )}
               </div>
+              {!replayable && (
+                <div className="typo-caption text-ink-2">{t.triggers.replay_unavailable_not_kept}</div>
+              )}
             </div>
           </div>
         )}
@@ -219,7 +244,12 @@ export function WebhookRequestInspector({ triggerId }: WebhookRequestInspectorPr
     try {
       const curl = await webhookRequestToCurl(logId);
       copy(logId, curl);
-    } catch (err) { silentCatch("features/triggers/sub_triggers/WebhookRequestInspector:catch1")(err); }
+    } catch (err) {
+      // A pruned event makes the body unrecoverable; say so on the row
+      // instead of copying nothing in silence.
+      silentCatch("features/triggers/sub_triggers/WebhookRequestInspector:catch1")(err);
+      setReplayResult({ id: logId, success: false, message: err instanceof Error ? err.message : String(err) });
+    }
   };
 
   const handleClear = async () => {
@@ -233,6 +263,7 @@ export function WebhookRequestInspector({ triggerId }: WebhookRequestInspectorPr
   };
 
   const errorCount = logs.filter(l => l.statusCode >= 400).length;
+  const notRunCount = logs.filter(isReceivedNotRun).length;
 
   return (
     <>
@@ -245,6 +276,9 @@ export function WebhookRequestInspector({ triggerId }: WebhookRequestInspectorPr
         )}
         {errorCount > 0 && (
           <span className="text-status-error typo-caption ml-1">{errorCount} errors</span>
+        )}
+        {notRunCount > 0 && (
+          <span className="text-status-warning typo-caption ml-1"><span className="num">{notRunCount}</span> {t.triggers.author_gate.not_run}</span>
         )}
       </Button>
 

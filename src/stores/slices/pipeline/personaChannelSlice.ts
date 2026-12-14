@@ -7,7 +7,7 @@ import {
 } from "@/api/pipeline/personaChannel";
 import { silentCatch } from "@/lib/silentCatch";
 import type { PersonaChannelItem } from "@/lib/bindings/PersonaChannelItem";
-import { mergeHeadBy } from "./channelSlice";
+import { mergeHeadWindow } from "./channelSlice";
 
 /* ----------------------------------------------------------------------------
  * PERSONA CHANNEL SLICE — the single owner of persona-conversation state.
@@ -199,10 +199,14 @@ export const createPersonaChannelSlice: StateCreator<PipelineStore, [], [], Pers
         const prev =
           s.personaChannels[personaId] ??
           { ...EMPTY_PERSONA_CHANNEL, lastSeenAt: readPersonaLastSeen(personaId) };
-        const items = mergeHeadBy(prev.items, head, samePersonaItem);
-        // A short FIRST page is the whole channel — nothing older exists.
-        const exhausted =
-          prev.items.length === 0 && head.length < PERSONA_CHANNEL_PAGE ? true : prev.exhausted;
+        // A full head with no row in common resets the window rather than
+        // stitching over a hole (see `mergeHeadWindow`).
+        const { items, reset } = mergeHeadWindow(prev.items, head, samePersonaItem, PERSONA_CHANNEL_PAGE);
+        // A short FIRST page is the whole channel — nothing older exists. A
+        // reset window has unfetched rows below it by definition.
+        const exhausted = reset
+          ? false
+          : prev.items.length === 0 && head.length < PERSONA_CHANNEL_PAGE ? true : prev.exhausted;
         // The server row with an echo's id has arrived — the echo retires.
         const present = new Set(items.map((i) => i.id));
         const echoes = prev.echoes.filter((e) => !present.has(e.id));

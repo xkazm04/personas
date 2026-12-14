@@ -66,20 +66,34 @@ use crate::error::AppError;
 
 use super::Nudge;
 
+/// One evaluator's candidates, or none when it failed. The failure is logged
+/// with the evaluator's name: a broken query or a schema drift would otherwise
+/// read exactly like "nothing to report", and Athena would go quiet on that
+/// topic with no trace. One failing evaluator never blocks the others.
+fn or_logged(evaluator: &str, result: Result<Vec<Nudge>, AppError>) -> Vec<Nudge> {
+    result.unwrap_or_else(|e| {
+        tracing::warn!(evaluator, error = %e, "proactive trigger evaluator failed; skipped this pass");
+        Vec::new()
+    })
+}
+
 /// Run every trigger evaluator and return the union of candidates.
 /// Order matters lightly: goals → backlog → cadence so a budget-
 /// limited evaluation surfaces objectives before commitments before
 /// rituals (the rough priority order most users assume).
 pub fn collect_all(pool: &UserDbPool, autonomous: bool) -> Result<Vec<Nudge>, AppError> {
     let mut out = Vec::new();
-    out.extend(goal_target_approaching(pool).unwrap_or_default());
-    out.extend(backlog_aging(pool).unwrap_or_default());
-    out.extend(cadence_due(pool).unwrap_or_default());
-    out.extend(on_this_day(pool).unwrap_or_default());
+    out.extend(or_logged(
+        "goal_target_approaching",
+        goal_target_approaching(pool),
+    ));
+    out.extend(or_logged("backlog_aging", backlog_aging(pool)));
+    out.extend(or_logged("cadence_due", cadence_due(pool)));
+    out.extend(or_logged("on_this_day", on_this_day(pool)));
     // Welcome-back: on the first evaluation after an app restart, surface any
     // open threads so the conversation resumes instead of sitting silent.
     // Fires once per process; stays quiet when there is nothing open.
-    out.extend(conversation_resume(pool).unwrap_or_default());
+    out.extend(or_logged("conversation_resume", conversation_resume(pool)));
     // Fleet triggers are gated on autonomous mode. With Athena's autonomy OFF she
     // should not be managing the fleet at all — no nudges, no re-checking loop;
     // the user is driving the CLIs themselves. The passive reminders above (goals,
@@ -325,11 +339,20 @@ pub fn dev_goal_nudges(sys_db: &DbPool) -> Vec<Nudge> {
     let now = Utc::now();
     let projects = match dt::list_projects(sys_db, None) {
         Ok(p) => p,
-        Err(_) => return Vec::new(),
+        Err(e) => {
+            tracing::warn!(evaluator = "dev_goal_nudges", error = %e, "proactive trigger evaluator failed to list projects; skipped this pass");
+            return Vec::new();
+        }
     };
     let mut out = Vec::new();
     for proj in &projects {
-        let goals = dt::list_goals_by_project(sys_db, &proj.id, None).unwrap_or_default();
+        let goals = match dt::list_goals_by_project(sys_db, &proj.id, None) {
+            Ok(g) => g,
+            Err(e) => {
+                tracing::warn!(evaluator = "dev_goal_nudges", project_id = %proj.id, error = %e, "proactive trigger evaluator failed to list a project's goals; skipped it");
+                continue;
+            }
+        };
         for g in goals {
             if g.status == "done" || g.status == "completed" {
                 continue;
@@ -1375,5 +1398,59 @@ mod conversation_resume_tests {
         );
         assert!(second.is_empty(), "the second look is the latched one");
         Ok(())
+    }
+}
+
+// ── collect_all failure isolation ─────────────────────────────
+
+#[cfg(test)]
+mod collect_all_isolation_tests {
+    use super::*;
+
+    /// A failing evaluator degrades to empty (and is logged) without
+    /// short-circuiting the pass: the backlog reminder still arrives when the
+    /// goals read is broken.
+    #[test]
+    fn one_failing_evaluator_does_not_block_the_others() -> Result<(), AppError> {
+        let pool = crate::db::init_test_user_db()?;
+        {
+            let conn = pool.get()?;
+            let three_days_ago = (Utc::now() - Duration::days(3)).to_rfc3339();
+            conn.execute(
+                "INSERT INTO companion_backlog_item (id, kind, summary, status, created_at)
+                 VALUES ('b_old', 'self_promise', 'I will check the deploy', 'pending', ?1)",
+                params![three_days_ago],
+            )?;
+            // Schema drift stand-in: the goals evaluator's table is gone.
+            conn.execute_batch("DROP TABLE companion_goal")?;
+        }
+        assert!(
+            goal_target_approaching(&pool).is_err(),
+            "precondition: the goals evaluator really fails"
+        );
+        let out = collect_all(&pool, false)?;
+        assert!(
+            out.iter()
+                .any(|n| n.trigger_kind == "backlog_aging"
+                    && n.trigger_ref.as_deref() == Some("b_old")),
+            "the backlog evaluator still ran: {:?}",
+            out.iter().map(|n| &n.trigger_kind).collect::<Vec<_>>()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn or_logged_passes_success_through_and_degrades_failure_to_empty() {
+        let ok = or_logged(
+            "t",
+            Ok(vec![Nudge {
+                trigger_kind: "k".into(),
+                trigger_ref: None,
+                message: "m".into(),
+            }]),
+        );
+        assert_eq!(ok.len(), 1);
+        let failed = or_logged("t", Err(AppError::Internal("boom".into())));
+        assert!(failed.is_empty());
     }
 }

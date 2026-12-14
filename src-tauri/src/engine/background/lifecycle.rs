@@ -256,10 +256,6 @@ pub fn start_loops(
         // Runs due saved scrape configs on their cron schedule (embedded Pumper).
         #[cfg(feature = "scraper")]
         Box::new(subscription::ScraperScheduleSubscription { pool: pool.clone() }),
-        Box::new(subscription::DigestSubscription {
-            pool: pool.clone(),
-            app: app.clone(),
-        }),
         // Autonomous goal advancement — default-OFF; gated on the
         // AUTONOMOUS_GOAL_ADVANCEMENT setting inside its tick.
         Box::new(subscription::GoalAdvanceSubscription {

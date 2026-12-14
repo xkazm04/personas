@@ -15,6 +15,12 @@ export interface ConnectorAttentionItem {
   kind: ConnectorAttentionKind;
   /** Last healthcheck message, when the probe left one. */
   detail: string | null;
+  /**
+   * Provider account the credential is bound to (`account_email` on the
+   * ledger), for a `reauth` item: the reconnect is pinned to it. Null when
+   * never recorded, and for every other kind.
+   */
+  accountEmail: string | null;
 }
 
 /** The subset of a credential the derivation reads. */
@@ -33,6 +39,12 @@ export const ATTENTION_REASON_KEY = {
   cli_expired: 'reason_cli_expired',
   healthcheck_failed: 'reason_healthcheck_failed',
 } as const satisfies Record<ConnectorAttentionKind, string>;
+
+/** `account_email` from the ledger, when it is a non-empty string. */
+function boundAccountEmail(meta: Record<string, unknown>): string | null {
+  const v = meta.account_email;
+  return typeof v === 'string' && v.trim() !== '' ? v : null;
+}
 
 const KIND_ORDER: Record<ConnectorAttentionKind, number> = {
   reauth: 0,
@@ -73,6 +85,7 @@ export function deriveConnectorAttention(
       serviceType: c.service_type,
       kind,
       detail: kind === 'healthcheck_failed' ? c.healthcheck_last_message : null,
+      accountEmail: kind === 'reauth' && meta ? boundAccountEmail(meta) : null,
     });
   }
   return items.sort(

@@ -60,8 +60,7 @@ export async function startStandupChat(view: StandupView, t: Translations, tx: F
   const title = standupChatTitle(view, t, tx);
   const existing = store.conversations.find((c) => c.title === title);
   if (existing) {
-    store.setActiveConversationId(existing.id);
-    store.setState('open');
+    store.openConversation(existing.id);
     return;
   }
   const text = standupBrief(view, t, tx);

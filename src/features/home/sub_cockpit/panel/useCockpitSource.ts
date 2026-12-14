@@ -73,17 +73,27 @@ export function useCockpitSource() {
   // settled by definition and the ghost is skipped entirely.
   const rosterPending = (personas?.length ?? 0) === 0 && !rosterSettled;
 
+  // Has the spec read answered successfully at least once? `null` is the steady answer for a
+  // never-composed cockpit, so `!spec` cannot tell "first read in flight" from "answered: none".
+  // Only the first read may produce the ghost; a refetch (window focus, compose event) runs
+  // under the body already shown, so alt-tabbing back never unmounts the starter grid or the
+  // empty hero. A refetch that fails after a good answer keeps that body and is only recorded.
+  const answeredRef = useRef(false);
+  const [answered, setAnswered] = useState(false);
   const load = useCallback(() => {
     setLoading(true);
-    setError(null);
+    if (!answeredRef.current) setError(null);
     companionGetCockpit()
       .then((s) => {
+        answeredRef.current = true;
+        setAnswered(true);
         setSpec(s);
+        setError(null);
         setLoading(false);
       })
       .catch((err: unknown) => {
         silentCatch('companion_get_cockpit')(err);
-        setError(err);
+        if (!answeredRef.current) setError(err);
         setLoading(false);
       });
   }, []);
@@ -160,7 +170,7 @@ export function useCockpitSource() {
     ? 'contextual'
     : parseFailed || (error && !spec)
       ? 'error'
-      : (loading || rosterPending) && !spec
+      : ((loading && !answered) || rosterPending) && !spec
         ? 'loading'
         : persistent
           ? 'composed'

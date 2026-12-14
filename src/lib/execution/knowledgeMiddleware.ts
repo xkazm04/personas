@@ -38,17 +38,26 @@ function compileGuidance(entries: ExecutionKnowledge[]): string {
     }
   }
 
-  const failures = entries.filter((e) => e.knowledge_type === 'failure_pattern');
+  // Failure patterns are admitted by the backend on observation count and
+  // recency, NOT on `confidence`: their confidence is a success rate and is
+  // always 0 for a row that only ever records failures. Never gate them on it.
+  const failures = entries
+    .filter((e) => e.knowledge_type === 'failure_pattern')
+    .sort((a, b) => b.failure_count - a.failure_count);
   if (failures.length > 0) {
     lines.push('Known failure patterns to avoid:');
     for (const f of failures.slice(0, 3)) {
+      let text: string;
       try {
+        // Invariant: the Rust writer stores `{ sample_error }` JSON here; any
+        // other shape falls back to the pattern key.
         const data = JSON.parse(f.pattern_data) as { sample_error?: string };
-        lines.push(`  - ${data.sample_error?.slice(0, 80) ?? f.pattern_key}`);
+        text = data.sample_error?.slice(0, 80) ?? f.pattern_key;
       } catch {
         // intentional: non-critical -- JSON parse fallback
-        lines.push(`  - ${f.pattern_key}`);
+        text = f.pattern_key;
       }
+      lines.push(`  - ${text} (seen ${f.failure_count} times recently)`);
     }
   }
 

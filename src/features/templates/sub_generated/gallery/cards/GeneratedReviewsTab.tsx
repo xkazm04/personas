@@ -33,6 +33,7 @@ import { silentCatch } from '@/lib/silentCatch';
 import { useTranslation } from '@/i18n/useTranslation';
 import { isTauriError } from '@/lib/types/tauriError';
 import { useToastStore } from '@/stores/toastStore';
+import { ConfirmDialog } from '@/features/shared/components/feedback/ConfirmDialog';
 
 
 interface Props {
@@ -130,13 +131,17 @@ export default function GeneratedReviewsTab({
 
   // Keep compare selections current across refresh/rebuild, and drop a
   // template from the tray once it is deleted so the tray never compares a ghost.
+  // Delete only asks here; the confirm dialog below runs it, and only a delete
+  // that succeeded uncompares and closes the detail modal showing it.
   const { refreshFrom: refreshCompare, remove: removeFromCompare } = compare;
   useEffect(() => { refreshCompare(gallery.allItems); }, [gallery.allItems, refreshCompare]);
-  const { handleDeleteReview } = actions;
-  const handleDeleteAndUncompare = useCallback(async (id: string) => {
-    await handleDeleteReview(id);
+  const { requestDelete } = actions;
+  const handleRequestRowDelete = useCallback(async (id: string) => { requestDelete(id); }, [requestDelete]);
+  const handleDeleted = (id: string) => {
     removeFromCompare(id);
-  }, [handleDeleteReview, removeFromCompare]);
+    if (modals.find('detail')?.review.id === id) modals.close('detail');
+  };
+  const pendingDelete = actions.pendingDelete;
 
   const compareColumns = useMemo(
     () => buildComparison(compare.selected, actions.connectorReadiness),
@@ -336,8 +341,8 @@ export default function GeneratedReviewsTab({
           modals={modals}
           onToggleExpand={handleToggleExpand}
           onViewFlows={onViewFlows}
-          onDeleteReview={handleDeleteAndUncompare}
-onAddCredential={actions.handleAddCredential}
+          onDeleteReview={handleRequestRowDelete}
+          onAddCredential={actions.handleAddCredential}
           rebuildReviewId={rebuild.reviewId}
           rebuildPhase={rebuild.phase}
           onResetRebuild={handleResetRebuild}
@@ -370,7 +375,7 @@ onAddCredential={actions.handleAddCredential}
           onClose={() => modals.close('detail')}
           review={modals.find('detail')?.review ?? null}
           onAdopt={(review) => modals.open({ type: 'adopt', review })}
-          onDelete={handleDeleteAndUncompare}
+          onDelete={(id) => requestDelete(id, modals.find('detail')?.review.test_case_name)}
           onViewFlows={(review) => {
             modals.close('detail');
             onViewFlows(review);
@@ -410,7 +415,7 @@ onAddCredential={actions.handleAddCredential}
         modals={modals}
         credentials={credentials}
         connectorDefinitions={connectorDefinitions}
-        onDeleteReview={actions.handleDeleteReview}
+        onDeleteReview={handleRequestRowDelete}
         onPersonaCreated={handlePersonaCreated}
         onViewFlows={onViewFlows}
         rebuild={rebuild}
@@ -419,6 +424,19 @@ onAddCredential={actions.handleAddCredential}
         onCredentialSave={actions.handleCredentialSave}
         onCredentialModalClose={actions.clearCredentialModal}
       />
+
+      {pendingDelete && (
+        <ConfirmDialog
+          danger
+          title={pendingDelete.name
+            ? tx(t.templates.row_actions.delete_confirm_title, { name: pendingDelete.name })
+            : t.templates.row_actions.delete_confirm_title_unnamed}
+          body={t.templates.row_actions.delete_confirm_body}
+          confirmLabel={t.templates.row_actions.delete_template}
+          onConfirm={() => actions.confirmDelete(handleDeleted)}
+          onCancel={actions.cancelDelete}
+        />
+      )}
     </div>
   );
 }

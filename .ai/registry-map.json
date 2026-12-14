@@ -3069,7 +3069,11 @@
           "revision": 17,
           "changedAt": "2026-10-14",
           "confidence": "probable",
-          "state": "unknown"
+          "state": "deviation",
+          "evidence": "src/features/agents/sub_connectors/libs/useConnectorStatuses.ts:127 Suppose the operator explicitly links credential X to a slot and X is later deleted. The link then resolves to null and quietly falls back to the newest auto-matched credential (comment at lines 125-126), so the connector row names, auto-tests and reports readiness for a credential the operator never picked. The standard reserves fallbacks for defaulted values, never for ones the operator supplied.",
+          "evaluatedAt": "2026-11-11",
+          "evaluatedAgainst": "sha256-b2:641cb6bf0b2c6916",
+          "evaluatedRevision": 17
         },
         {
           "subject": "credential-vault",
@@ -3826,7 +3830,11 @@
           "revision": 3,
           "changedAt": "2026-10-14",
           "confidence": "probable",
-          "state": "unknown"
+          "state": "not-applicable",
+          "evidence": "src/features/agents/sub_editor/libs/useEditorSave.ts:185 The editor saves by sending typed PersonaOperation ops through the agent store into the app's SQLite rows. It never writes a document file. A search of components/, hooks/ and libs/ found no writeFile, showSaveFilePicker, format_version/formatVersion or schemaVersion. The one portable artifact it touches (the .persona.json gallery bundle) is serialized behind a backend command, not in this context.",
+          "evaluatedAt": "2026-11-12",
+          "evaluatedAgainst": "sha256-b2:1104f28404244275",
+          "evaluatedRevision": 3
         },
         {
           "subject": "sql-console",
@@ -5001,8 +5009,12 @@
           "revision": 3,
           "changedAt": "2026-10-31",
           "confidence": "probable",
-          "state": "unknown",
-          "priorNotApplicable": 5
+          "state": "not-applicable",
+          "priorNotApplicable": 5,
+          "evidence": "src/api/__tests__/system.test.ts:3 These files are Vitest unit tests that mock Tauri `invoke` to check the IPC wrappers. They do not embed or package a guest-language runtime, so the subject's precondition (an embeddable engine split into standards packages, an extras layer and a CLI) does not hold. I searched src/api and src/api/__tests__ for WinterTC, boa_engine, boa_runtime, deno_core, quickjs, JsValue, register_extensions and 'guest language' and found 0 hits, and no Cargo.toml in the repo depends on boa_, deno_core, rquickjs or v8.",
+          "evaluatedAt": "2026-11-15",
+          "evaluatedAgainst": "sha256-b2:72be2b66c8d50db7",
+          "evaluatedRevision": 3
         },
         {
           "subject": "settings",
@@ -5880,8 +5892,8 @@
           "revision": 6,
           "changedAt": "2026-10-05",
           "confidence": "probable",
-          "state": "unknown",
-          "priorNotApplicable": 3
+          "priorNotApplicable": 3,
+          "state": "unknown"
         },
         {
           "subject": "generated-workflow-candidates",
@@ -5934,7 +5946,11 @@
           "revision": 7,
           "changedAt": "2026-09-04",
           "confidence": "probable",
-          "state": "unknown"
+          "state": "not-applicable",
+          "evidence": "src/api/system/tierUsage.ts:9 The context is a set of pass-through Tauri IPC wrappers (tier/rate-bucket usage, host metrics, cloud, design, templates) that read limits and load computed in the Rust backend and size nothing themselves; a search of the context's files and of all of src/api for shard, runway, horizontal, replica and vertical returned zero hits, and the only 'ceiling'/'limit'/'worker' hits are an IPC timeout bound, list pagination and a re-exported cloud binding type, so no capacity ceiling, sizing axis, distribution choice, execution-model adoption or growth-driven migration is decided here.",
+          "evaluatedAt": "2026-11-14",
+          "evaluatedAgainst": "sha256-b2:43b2188e6c19354d",
+          "evaluatedRevision": 7
         },
         {
           "subject": "mcp-tools",
@@ -7694,7 +7710,11 @@
           "revision": 2,
           "changedAt": "2026-11-03",
           "confidence": "probable",
-          "state": "unknown"
+          "state": "not-applicable",
+          "evidence": "src-tauri/src/commands/contest/mod.rs:3 Every contest write lands in the owner's own local files: arena folders under the project root, a local `node contest.mjs` instrument and the local Obsidian mirror. No remote system the tool does not own is written, and no command-plan preview is confirmed, so the subject's precondition does not hold; a grep of the context directory for digest, etag, if_match, preview_id and idempotency found nothing, and its only reqwest use is test code hitting its own loopback preview server.",
+          "evaluatedAt": "2026-11-12",
+          "evaluatedAgainst": "sha256-b2:6da64121343a1af5",
+          "evaluatedRevision": 2
         },
         {
           "subject": "terminal-multiplexing",
@@ -8191,7 +8211,11 @@
           "revision": 2,
           "changedAt": "2026-11-03",
           "confidence": "probable",
-          "state": "unknown"
+          "state": "deviation",
+          "evidence": "src-tauri/src/commands/curator/dispatch.rs:98 The curator's per-class autonomy level (L0-L3 for research/forge/conform/sweep/method) is a lookup of an operator-set app_settings value. It is recorded on the dispatch row but gates nothing. A dated hardcoded standing authorization lets dispatched runs push to default branches unread, and nothing in the context (grep for demot/revert/reopen/quarantin/shadow/lease found nothing) lowers that standing on evidence or earns it from a record.",
+          "evaluatedAt": "2026-11-12",
+          "evaluatedAgainst": "sha256-b2:099fcd1b5be5fcbf",
+          "evaluatedRevision": 2
         },
         {
           "subject": "quality-gates",
@@ -8245,7 +8269,11 @@
           "revision": 3,
           "changedAt": "2026-09-04",
           "confidence": "probable",
-          "state": "unknown"
+          "state": "not-applicable",
+          "evidence": "src-tauri/src/commands/curator/process.rs:109 Curator's external work (registry node scripts, headless workers) runs as out-of-process subprocesses with a wall-clock timeout, not as an engine embedded in the host process. A search of src-tauri/src/commands/curator/ for interpreter, guest, quickjs, rhai, wasmtime and 'eval(' found nothing, so the subject's precondition does not hold.",
+          "evaluatedAt": "2026-11-11",
+          "evaluatedAgainst": "sha256-b2:a59e479b7cea486b",
+          "evaluatedRevision": 3
         },
         {
           "subject": "prompt-assembly",
@@ -12766,7 +12794,11 @@
           "revision": 2,
           "changedAt": "2026-09-25",
           "confidence": "probable",
-          "state": "unknown"
+          "state": "not-applicable",
+          "evidence": "src/features/shared/components/display/Numeric.tsx:6 This context holds read-only display primitives (times, numbers, tooltips, modals, overlays) that render values already in memory and read no document containers; a search of its directories for pdf, ocr, docx, tesseract and extractText found no hits, so the subject's precondition of turning uploaded documents into text does not hold.",
+          "evaluatedAt": "2026-11-12",
+          "evaluatedAgainst": "sha256-b2:ee97c74f3f5e0c28",
+          "evaluatedRevision": 2
         },
         {
           "subject": "test-harness",
@@ -14174,7 +14206,11 @@
           "revision": 8,
           "changedAt": "2026-10-27",
           "confidence": "probable",
-          "state": "unknown"
+          "state": "deviation",
+          "evidence": "src/features/agents/sub_executions/detail/inspector/TraceInspector.tsx:303 Errored-span cards render the trace's raw error text (written unmasked by Tracer::end_span in src-tauri/core/src/trace.rs:379 from engine/CLI error strings) with no masking pass, while the same class of run error is passed through sanitizeErrorForDisplay in ErrorExplanationCard, so this context masks error text at one egress and leaves it verbatim at its neighbour.",
+          "evaluatedAt": "2026-11-14",
+          "evaluatedAgainst": "sha256-b2:33b072141695f2eb",
+          "evaluatedRevision": 8
         },
         {
           "subject": "production-trace-scoring",
@@ -14190,7 +14226,11 @@
           "revision": 8,
           "changedAt": "2026-10-25",
           "confidence": "probable",
-          "state": "unknown"
+          "state": "not-applicable",
+          "evidence": "src/features/agents/sub_executions/detail/inspector/useTraceData.ts:122 This context only fetches and shows one execution's trace for a person to inspect; it never runs a model judge over live traffic. A case-insensitive rg over every file under src/features/agents/sub_executions/detail (tests included) found no 'judge', 'rubric', 'score' or 'sampl'. The 'settled' and 'verdict' hits are UI loading state and a span-collapse memo, not judging.",
+          "evaluatedAt": "2026-11-14",
+          "evaluatedAgainst": "sha256-b2:95adbc351991715b",
+          "evaluatedRevision": 8
         },
         {
           "subject": "agent-instruction-files",
@@ -14383,7 +14423,11 @@
           "revision": 5,
           "changedAt": "2026-09-25",
           "confidence": "probable",
-          "state": "unknown"
+          "state": "not-applicable",
+          "evidence": "src/features/agents/sub_executions/replay/PipelineWaterfall.tsx:3 Here \"pipeline\" means the fixed run stages of one agent execution (PIPELINE_STAGES in src/lib/execution/pipeline.ts: initiate, validate, create_record, spawn_engine, ...), which a read-only replay UI draws as a waterfall. Nothing in this context writes, generates, scopes or gates a CI delivery plan. A search of replay/ and libs/ for approval, checkpoint, workflow, generator and path filter found no matches.",
+          "evaluatedAt": "2026-11-12",
+          "evaluatedAgainst": "sha256-b2:809d2a648d853f13",
+          "evaluatedRevision": 5
         }
       ],
       "governance": "governed"
@@ -15790,7 +15834,11 @@
           "revision": 3,
           "changedAt": "2026-11-03",
           "confidence": "probable",
-          "state": "unknown"
+          "state": "not-applicable",
+          "evidence": "src/features/agents/sub_glyph/commandPanel/composer/ComposerConnectorsPickerModal.tsx:36 The 'composer' here is a set of person-driven picker modals: the operator picks connectors, events, schedules and messaging channels and applies the selection through onApply. No model chooses or arranges views. A search of the context's files for llm, assistant, undo, region, workspace, streaming and conductor found no hits, so the subject's precondition (a model composing the screen) does not hold.",
+          "evaluatedAt": "2026-11-12",
+          "evaluatedAgainst": "sha256-b2:7c6aa8f4a4d53a56",
+          "evaluatedRevision": 3
         },
         {
           "subject": "operator-surfaces-for-llm-spend",
@@ -16247,7 +16295,11 @@
           "revision": 8,
           "changedAt": "2026-10-31",
           "confidence": "probable",
-          "state": "unknown"
+          "state": "not-applicable",
+          "evidence": "src/features/agents/sub_glyph/useRecipeStarters.ts:5 The only suggestion-shaped behaviour in the Glyph card is recipe matching against the intent the user is typing, so the user has already opened the channel; nothing here starts contact on its own. Searching src/features/agents/sub_glyph for nudge, proactive, quietHours/quiet_hours and attentionBudget/attention_budget found 0 files. Nudges in the repo live elsewhere (companion, fleet, whatsNew).",
+          "evaluatedAt": "2026-11-12",
+          "evaluatedAgainst": "sha256-b2:5ac900ae46e58393",
+          "evaluatedRevision": 8
         },
         {
           "subject": "agent-instruction-files",
@@ -17105,7 +17157,11 @@
           "revision": 7,
           "changedAt": "2026-10-10",
           "confidence": "probable",
-          "state": "unknown"
+          "state": "not-applicable",
+          "evidence": "src/features/home/sub_welcome/lib/useVaultCredentials.ts:8 The Welcome surface is a single-owner React dashboard that reads one process-wide vault store and local UI state. A search of src/features/home/sub_welcome, src/features/home/components and src/features/home/lib for 'tenant', 'AsyncLocalStorage', 'task_local' and 'process.env' found nothing, so this context never has one long-lived agent process serving several isolated configurations, which is the subject's precondition.",
+          "evaluatedAt": "2026-11-14",
+          "evaluatedAgainst": "sha256-b2:e25b75ee0d820e2b",
+          "evaluatedRevision": 7
         },
         {
           "subject": "credential-vault",
@@ -19272,8 +19328,12 @@
           "revision": 10,
           "changedAt": "2026-10-14",
           "confidence": "probable",
-          "state": "unknown",
-          "priorNotApplicable": 3
+          "state": "deviation",
+          "priorNotApplicable": 3,
+          "evidence": "src/features/agents/sub_lab/components/shared/UserRating.tsx:100 A user-visible button label ships as a hardcoded English literal outside the catalog, while the next line uses t.agents.lab.saved_label. The standard puts 'literal escaping the catalog' in L1, which blocks, but here it reached the tree, so this context shows that class is not blocked.",
+          "evaluatedAt": "2026-11-15",
+          "evaluatedAgainst": "sha256-b2:f00a2dbd4e8fdce1",
+          "evaluatedRevision": 10
         },
         {
           "subject": "diff-comparison",
@@ -22295,8 +22355,12 @@
           "revision": 2,
           "changedAt": "2026-10-14",
           "confidence": "probable",
-          "state": "unknown",
-          "priorNotApplicable": 5
+          "state": "not-applicable",
+          "priorNotApplicable": 5,
+          "evidence": "src/features/templates/sub_n8n/hooks/useN8nTransform.ts:46 The n8n wizard hooks drive a single LLM transform of one imported workflow into a persona draft; there is no dataset statistics stage, no trained candidate set, no search trials and no score-based selection. A grep of sub_n8n/hooks for hyperparameter, ensemble, datastats, learning_rate and Auto3DSeg returned 0 files.",
+          "evaluatedAt": "2026-11-11",
+          "evaluatedAgainst": "sha256-b2:a8a570eae3950671",
+          "evaluatedRevision": 2
         },
         {
           "subject": "prompt-assembly",
@@ -22536,7 +22600,11 @@
           "revision": 3,
           "changedAt": "2026-09-04",
           "confidence": "probable",
-          "state": "unknown"
+          "state": "not-applicable",
+          "evidence": "src/features/notepad/notepadActions.ts:1 The notepad context is a UI scratchpad with a debounced persistence store and dispatch doors that send notes to Athena, Fleet and Goals through IPC. It embeds no interpreter and runs no guest code in-process. A case-insensitive search of src/features/notepad found zero hits for interpreter, quickjs, guest, sandbox and wasm, and the only 'new Function' hit was a code comment ('new function every render'), not a call. So the subject's precondition (a host evaluating guest code inside its own dispatch loop or an embedded engine) does not hold.",
+          "evaluatedAt": "2026-11-12",
+          "evaluatedAgainst": "sha256-b2:a59e479b7cea486b",
+          "evaluatedRevision": 3
         },
         {
           "subject": "quality-gates",
@@ -22652,8 +22720,12 @@
           "revision": 23,
           "changedAt": "2026-10-18",
           "confidence": "probable",
-          "state": "unknown",
-          "priorNotApplicable": 34
+          "state": "not-applicable",
+          "priorNotApplicable": 34,
+          "evidence": "src/features/notepad/NoteBody.tsx:56 Note input arrives only as typed markdown through MarkdownMiniEditor; a search of src/features/notepad for speechSynthesis, getUserMedia, SpeechRecognition, microphone and voice found nothing (the only 'transcript'/'speech' hits are a chat-transcript card list and a 'speech bubble' visual comment, not audio), so no voice pipeline exists to judge.",
+          "evaluatedAt": "2026-11-11",
+          "evaluatedAgainst": "sha256-b2:ad2538ae80ec48fd",
+          "evaluatedRevision": 24
         },
         {
           "subject": "prompt-assembly",
@@ -23018,7 +23090,11 @@
           "revision": 4,
           "changedAt": "2026-10-27",
           "confidence": "probable",
-          "state": "unknown"
+          "state": "deviation",
+          "evidence": "src/features/notepad/plan/shipReadinessPublish.ts:181 The persisted ship-readiness snapshot that Athena reads in later sessions is stamped only with a schema version and a single write-time publishedAt. There is no immutable identifier of the state it observed and no version of the criteria derivation. Milestones from other projects, carried forward verbatim from the stored document (line 180), are re-stamped with the new time, so their age is misreported.",
+          "evaluatedAt": "2026-11-11",
+          "evaluatedAgainst": "sha256-b2:ae6d093363f5067e",
+          "evaluatedRevision": 4
         },
         {
           "subject": "hitl-approval",
@@ -23097,7 +23173,11 @@
           "revision": 2,
           "changedAt": "2026-09-30",
           "confidence": "probable",
-          "state": "unknown"
+          "state": "conformant",
+          "evidence": "src/features/notepad/plan/ShipCriteriaPanel.tsx:126 The plan rail's assessment is a fixed, unweighted, conjunctive exit-criteria checklist (met/total, go|warn|setup) where every criterion is always rendered with its derived evidence and a consent-first dispatch arm, so the parts of the subject that apply here (coverage, observational wording with a decline path, propose-then-commit) hold, while ranking, cheapest-path and gain projection have no composite score or bands to work on.",
+          "evaluatedAt": "2026-11-14",
+          "evaluatedAgainst": "sha256-b2:7b3d5bbfe7560a46",
+          "evaluatedRevision": 2
         },
         {
           "subject": "plan-review",
@@ -24816,8 +24896,12 @@
           "revision": 23,
           "changedAt": "2026-10-18",
           "confidence": "probable",
-          "state": "unknown",
-          "priorNotApplicable": 34
+          "state": "not-applicable",
+          "priorNotApplicable": 34,
+          "evidence": "src/features/overview/sub_missionControl/index.ts:3 The listed files are the Mission Control monitoring tab (vitals, status, leaderboard, routines cards); a search of src/features/overview/sub_missionControl for speechSynthesis, getUserMedia, SpeechRecognition, microphone and voice returned zero hits, so the voice subject has no precondition here.",
+          "evaluatedAt": "2026-11-11",
+          "evaluatedAgainst": "sha256-b2:ad2538ae80ec48fd",
+          "evaluatedRevision": 24
         },
         {
           "subject": "hitl-approval",
@@ -26271,7 +26355,11 @@
           "revision": 6,
           "changedAt": "2026-09-04",
           "confidence": "probable",
-          "state": "unknown"
+          "state": "conformant",
+          "evidence": "src/features/overview/sub_observability/libs/useGlobalAlertEvaluator.ts:74 This context is a UI over agent metrics, alerts and healing that writes self-records only through the shared silentCatch door with stable origin tags, sends the 60 s alert loop's recurring failure to the breadcrumb/aggregated tier instead of one remote event per tick, and its diagnostic viewers read the live in-memory stores directly; none of the techniques it touches is a deviation, and the crash, pre-boot and file-rotation machinery is owned outside it.",
+          "evaluatedAt": "2026-11-12",
+          "evaluatedAgainst": "sha256-b2:5f1eca73a0e27036",
+          "evaluatedRevision": 6
         },
         {
           "subject": "self-healing",
@@ -26647,7 +26735,11 @@
           "revision": 2,
           "changedAt": "2026-09-26",
           "confidence": "probable",
-          "state": "unknown"
+          "state": "not-applicable",
+          "evidence": "src/features/overview/libs/computeTrends.ts:2 The only trend code in this context compares two observed periods (backward-looking period-over-period deltas), and a search of src/features/overview/libs and components/shared for forecast, slope, extrapolat, leastSquares and horizon found no hits, so nothing here fits a line, projects a ray, or estimates a crossing date.",
+          "evaluatedAt": "2026-11-12",
+          "evaluatedAgainst": "sha256-b2:40bc666cc27ebc42",
+          "evaluatedRevision": 2
         }
       ],
       "governance": "governed"
@@ -27166,8 +27258,12 @@
           "revision": 3,
           "changedAt": "2026-10-23",
           "confidence": "probable",
-          "state": "unknown",
-          "priorNotApplicable": 2
+          "state": "not-applicable",
+          "priorNotApplicable": 2,
+          "evidence": "src/features/teams/sub_factory/passport/passportModel.ts:1 This context is a TypeScript domain model and IPC bridge for readiness scorecards, not a language engine, so it has no guest-language introspection surface to judge; a case-insensitive grep of src/features/teams/sub_factory/passport for bytecode, realm, interpreter, disassemble and quickjs found 0 files.",
+          "evaluatedAt": "2026-11-15",
+          "evaluatedAgainst": "sha256-b2:d9a0bca3698f0a65",
+          "evaluatedRevision": 3
         },
         {
           "subject": "mcp-tools",
@@ -27605,7 +27701,11 @@
           "revision": 9,
           "changedAt": "2026-09-03",
           "confidence": "probable",
-          "state": "unknown"
+          "state": "not-applicable",
+          "evidence": "src/features/agents/components/matrix/useLifecycle.ts:2 Here \"build\" means putting together a persona's runtime config from a build session (draft, tool test, promote to a live persona). No repository change, CI run, merge gate or delivery credential passes through this context. A search of src/features/agents/components/matrix found zero hits for 'pull request', 'pipeline', 'lefthook', 'ci.yml' and 'workflow_run'. The only 'commit'/'merge'/'github' hits are a code comment, an object-merge comment and connector test fixtures.",
+          "evaluatedAt": "2026-11-12",
+          "evaluatedAgainst": "sha256-b2:7c45f5d81cc35bf6",
+          "evaluatedRevision": 9
         },
         {
           "subject": "generator-uncertainty-scoring",
@@ -28242,8 +28342,12 @@
           "revision": 4,
           "changedAt": "2026-10-22",
           "confidence": "probable",
-          "state": "unknown",
-          "priorNotApplicable": 5
+          "state": "not-applicable",
+          "priorNotApplicable": 5,
+          "evidence": "src/features/agents/components/PersonaAvatar.tsx:61 PersonaAvatar draws a static image, emoji or initial and has no motion source, rig, speech timeline or audio clock. A search for viseme, lipsync, lip-sync, mouth, talking, speaking and faceSignal across src/features/agents/components found nothing, and viseme or lipsync appear nowhere in src/, so this context has no talking avatar for the standard to govern.",
+          "evaluatedAt": "2026-11-15",
+          "evaluatedAgainst": "sha256-b2:72517c45ca8e4198",
+          "evaluatedRevision": 4
         }
       ],
       "governance": "governed"
@@ -30504,7 +30608,11 @@
           "revision": 4,
           "changedAt": "2026-10-27",
           "confidence": "probable",
-          "state": "unknown"
+          "state": "not-applicable",
+          "evidence": "src/features/plugins/dev-tools/sub_projects/pipeline/standardsConfig.ts:9 This context is project CRUD plus a self-declared standards and branching policy shown read-only. The passport consumer lives elsewhere (team passport, @/lib/standards). A case-insensitive search of sub_projects for readiness, fingerprint, blocker, declin and rung found nothing, so no assessment fingerprint is computed or shown here.",
+          "evaluatedAt": "2026-11-11",
+          "evaluatedAgainst": "sha256-b2:ae6d093363f5067e",
+          "evaluatedRevision": 4
         }
       ],
       "governance": "governed"
@@ -32574,7 +32682,11 @@
           "revision": 3,
           "changedAt": "2026-08-31",
           "confidence": "probable",
-          "state": "unknown"
+          "state": "not-applicable",
+          "evidence": "src/features/plugins/twin/sub_channels/ReplyOutbox.tsx:26 This context only stages an operator-approved reply and records it as an outbound communication row (ReplyOutbox.tsx:174 recordInteraction); nothing pushes events to an external channel. A search of twin/shared, twin/sub_channels and twin/__tests__ for webhook, dispatch, deliver and breaker found no hits, so the subject's precondition (pushing internal events out to user-configured sinks) does not hold here.",
+          "evaluatedAt": "2026-11-12",
+          "evaluatedAgainst": "sha256-b2:fa75c38baf3e6de1",
+          "evaluatedRevision": 3
         },
         {
           "subject": "structured-output",
@@ -32611,8 +32723,12 @@
           "revision": 8,
           "changedAt": "2026-09-03",
           "confidence": "probable",
-          "state": "unknown",
-          "priorNotApplicable": 6
+          "state": "not-applicable",
+          "priorNotApplicable": 6,
+          "evidence": "src/features/plugins/twin/shared/channels.ts:2 This context is presentational channel/gender metadata, readiness hooks and channel-activity UI; a search for sidecar, onnx, sha256 and gguf across twin/shared, twin/__tests__ and twin/sub_channels found nothing, so the context provisions no external binary or model artifact and none of the subject's techniques can apply.",
+          "evaluatedAt": "2026-11-15",
+          "evaluatedAgainst": "sha256-b2:25f000a9ae879947",
+          "evaluatedRevision": 8
         }
       ],
       "governance": "governed"
@@ -33771,7 +33887,11 @@
           "revision": 10,
           "changedAt": "2026-10-15",
           "confidence": "probable",
-          "state": "unknown"
+          "state": "not-applicable",
+          "evidence": "docs/features/recipes/README.md:242 The code for this context was deleted in commit 450f1c9e5c on 2026-09-25: `git ls-files src/features/recipes` returns 0 files, and none of the entry points in the context map exist. A search of src and src-tauri finds no useRecipeTestRunner, no RecipeInputSection and no property-testing vocabulary (fast-check, fc.property), so no test-input generator exists to judge. The deleted playground's 'test runner' also only ran a recipe end to end with values the user typed in; it never generated inputs for a test.",
+          "evaluatedAt": "2026-11-14",
+          "evaluatedAgainst": "sha256-b2:d5ab12a92aba67c4",
+          "evaluatedRevision": 10
         },
         {
           "subject": "eval-harness",
@@ -35079,8 +35199,8 @@
           "revision": 9,
           "changedAt": "2026-10-15",
           "confidence": "probable",
-          "state": "unknown",
-          "priorNotApplicable": 3
+          "priorNotApplicable": 3,
+          "state": "unknown"
         },
         {
           "subject": "mcp-tools",
@@ -35112,8 +35232,12 @@
           "revision": 23,
           "changedAt": "2026-10-18",
           "confidence": "probable",
-          "state": "unknown",
-          "priorNotApplicable": 34
+          "state": "not-applicable",
+          "priorNotApplicable": 34,
+          "evidence": "src/features/settings/sub_portability/libs/useDataPortability.ts:63 The context is a data export/import and storage surface whose hook drives export IPC calls only; a case-insensitive search of src/features/settings/sub_portability for speechSynthesis, getUserMedia, SpeechRecognition, microphone, tts and voice returned zero hits, so neither the capture nor the synthesis pipeline exists here.",
+          "evaluatedAt": "2026-11-11",
+          "evaluatedAgainst": "sha256-b2:ad2538ae80ec48fd",
+          "evaluatedRevision": 24
         },
         {
           "subject": "client-fetch-cache",
@@ -35634,7 +35758,11 @@
           "revision": 10,
           "changedAt": "2026-10-15",
           "confidence": "probable",
-          "state": "unknown"
+          "state": "deviation",
+          "evidence": "src/features/shared/components/forms/NumberStepper.tsx:192 NumberStepper's typed-text parser has a rejection branch for non-numeric input (it reverts the draft to the last committed value), but its only test file feeds the parser just '999' (numeric, out of range) and '' (empty), so this branch is never exercised and the suite still passes.",
+          "evaluatedAt": "2026-11-11",
+          "evaluatedAgainst": "sha256-b2:d5ab12a92aba67c4",
+          "evaluatedRevision": 10
         },
         {
           "subject": "concurrency-guards",
@@ -35650,8 +35778,12 @@
           "revision": 16,
           "changedAt": "2026-10-15",
           "confidence": "probable",
-          "state": "unknown",
-          "priorNotApplicable": 5
+          "state": "deviation",
+          "priorNotApplicable": 5,
+          "evidence": "src/features/shared/components/forms/DesignInput.tsx:76 handleDrop calls processFile for every dropped file, but files of type 'other' go into one scalar pendingFile slot, so a second such file overwrites the first before the user classifies it and the first is silently lost.",
+          "evaluatedAt": "2026-11-14",
+          "evaluatedAgainst": "sha256-b2:27a9237dc933e4e4",
+          "evaluatedRevision": 18
         },
         {
           "subject": "accessibility",
@@ -36602,7 +36734,11 @@
           "revision": 3,
           "changedAt": "2026-10-27",
           "confidence": "probable",
-          "state": "unknown"
+          "state": "not-applicable",
+          "evidence": "src/api/liveRoadmap.ts:4 The only remote read in this context is a whole-document roadmap fetch that a Rust command performs and this file just types (the rest are Tauri IPC wrappers and Zustand state). Nothing here probes a peer it does not administer for fragment or partial-read support. A search of src/stores, src/api and src/hooks for accept-ranges, Content-Range, bytes=, partial content and readahead found 0 hits.",
+          "evaluatedAt": "2026-11-14",
+          "evaluatedAgainst": "sha256-b2:9bb6b3bf0d353d66",
+          "evaluatedRevision": 3
         },
         {
           "subject": "docs-sync",
@@ -37364,8 +37500,12 @@
           "revision": 5,
           "changedAt": "2026-10-27",
           "confidence": "probable",
-          "state": "unknown",
-          "priorNotApplicable": 4
+          "state": "not-applicable",
+          "priorNotApplicable": 4,
+          "evidence": "src/stores/slices/system/cloudSlice.ts:139 In this context \"deploy\" means the product feature of placing a user's persona onto a cloud or GitLab agent runtime, driven through IPC from Zustand client state. Nothing here builds, uploads, caches or promotes this repository's own artifact to a hosting platform, and a search of src/stores for vercel, netlify, cache-control, dockerignore and max-age found no hits, so the subject's precondition (a repository delivering its build through a host) does not hold for these files.",
+          "evaluatedAt": "2026-11-15",
+          "evaluatedAgainst": "sha256-b2:dc1097a08c9022d9",
+          "evaluatedRevision": 5
         },
         {
           "subject": "retrieval",
@@ -38548,8 +38688,12 @@
           "revision": 1,
           "changedAt": "2026-09-14",
           "confidence": "probable",
-          "state": "unknown",
-          "priorNotApplicable": 4
+          "state": "not-applicable",
+          "priorNotApplicable": 4,
+          "evidence": "src/features/teams/sub_teamMemory/components/panel/MemoryPanelList.tsx:132 The memory list maps every loaded row straight into React DOM components inside a plain overflow-y-auto container, grown 30 at a time by an explicit load-more button (useTeamMemories.ts:20 PAGE_SIZE = 30). The platform's reconciliation decides which elements exist, so the subject's precondition (code, not the platform, decides which elements exist) does not hold. A search of src/features/teams/sub_teamMemory/ for virtual, overscan, recycl, IntersectionObserver, react-window, requestIdleCallback and blueprint found 0 files.",
+          "evaluatedAt": "2026-11-15",
+          "evaluatedAgainst": "sha256-b2:df020f172eb32893",
+          "evaluatedRevision": 1
         },
         {
           "subject": "client-fetch-cache",
@@ -38948,8 +39092,12 @@
           "revision": 3,
           "changedAt": "2026-10-23",
           "confidence": "probable",
-          "state": "unknown",
-          "priorNotApplicable": 2
+          "state": "not-applicable",
+          "priorNotApplicable": 2,
+          "evidence": "src/features/teams/sub_factory/FactoryPage.tsx:1 This context is a React KPI-management UI that does not implement or embed a language engine running guest programs, so the subject's precondition (an engine exposing internals to its guest language) does not hold; a case-insensitive grep of src/features/teams/sub_factory for bytecode, realm, interpreter, disassemble and quickjs found 0 files.",
+          "evaluatedAt": "2026-11-15",
+          "evaluatedAgainst": "sha256-b2:d9a0bca3698f0a65",
+          "evaluatedRevision": 3
         },
         {
           "subject": "cross-provider-benchmark-operations",
@@ -39544,8 +39692,12 @@
           "revision": 2,
           "changedAt": "2026-09-07",
           "confidence": "probable",
-          "state": "unknown",
-          "priorNotApplicable": 20
+          "state": "deviation",
+          "priorNotApplicable": 20,
+          "evidence": "src/features/projects/development/goals/GoalsPage.tsx:60 The goals surface's only contact with the vault is a one-way 'Sync to Obsidian' projection of goals into DevTools/Goals/*.md. Its backend writes a parent wikilink by goal id into notes named by title, and its skip check reads the ledger instead of the disk, so it overwrites human edits without saying so.",
+          "evaluatedAt": "2026-11-15",
+          "evaluatedAgainst": "sha256-b2:7a10f98b2d9488ac",
+          "evaluatedRevision": 2
         },
         {
           "subject": "agent-instruction-files",
@@ -40510,8 +40662,12 @@
           "revision": 2,
           "changedAt": "2026-10-14",
           "confidence": "probable",
-          "state": "unknown",
-          "priorNotApplicable": 5
+          "state": "not-applicable",
+          "priorNotApplicable": 5,
+          "evidence": "src/features/templates/sub_generated/adoption/questionnaire/types.ts:17 This context is an interview UI that walks a user through adoption questions; nothing in it measures a dataset, trains anything or ranks scored candidates. A grep of adoption/ for hyperparameter, ensemble, datastats, learning_rate and Auto3DSeg returned 0 files.",
+          "evaluatedAt": "2026-11-11",
+          "evaluatedAgainst": "sha256-b2:a8a570eae3950671",
+          "evaluatedRevision": 2
         },
         {
           "subject": "wizard-flows",
@@ -40909,8 +41065,12 @@
           "revision": 2,
           "changedAt": "2026-10-14",
           "confidence": "probable",
-          "state": "unknown",
-          "priorNotApplicable": 5
+          "priorNotApplicable": 5,
+          "state": "not-applicable",
+          "evidence": "src/features/templates/sub_generated/gallery/modals/RebuildModal.tsx:24 The only generation this modal layer starts is an LLM rebuild of a persona design, driven by a free-text direction and flagged design dimensions, with no dataset, no statistics stage, no training and no trained-candidate selection. The subject's precondition (a system that turns a dataset into trained model candidates) does not hold here. A case-insensitive search of every file in the context, tests included, found no hits for hyperparameter, ensemble, dataset, train or trial.",
+          "evaluatedAt": "2026-11-15",
+          "evaluatedAgainst": "sha256-b2:a8a570eae3950671",
+          "evaluatedRevision": 2
         },
         {
           "subject": "modal-stack",
@@ -40968,8 +41128,8 @@
           "revision": 37,
           "changedAt": "2026-09-29",
           "confidence": "probable",
-          "state": "unknown",
-          "priorNotApplicable": 30
+          "priorNotApplicable": 30,
+          "state": "unknown"
         },
         {
           "subject": "test-harness",
@@ -41001,8 +41161,12 @@
           "revision": 6,
           "changedAt": "2026-09-21",
           "confidence": "probable",
-          "state": "unknown",
-          "priorNotApplicable": 3
+          "state": "not-applicable",
+          "priorNotApplicable": 3,
+          "evidence": "src/features/templates/sub_generated/gallery/modals/OverviewTab.tsx:6 This context has no generator, registry entry, trigger or generated output of its own; it only imports derived types (ts-rs bindings, i18n generated types). A grep of the context directory for codegen, run-codegen, prebuild, 'do not edit' and auto-generated found no hits, so the codegen pipeline's obligations belong to the contexts that own scripts/run-codegen.mjs and the generators.",
+          "evaluatedAt": "2026-11-15",
+          "evaluatedAgainst": "sha256-b2:9a082bd05760516a",
+          "evaluatedRevision": 6
         },
         {
           "subject": "prompt-assembly",
@@ -41505,8 +41669,12 @@
           "revision": 2,
           "changedAt": "2026-10-14",
           "confidence": "probable",
-          "state": "unknown",
-          "priorNotApplicable": 5
+          "state": "not-applicable",
+          "priorNotApplicable": 5,
+          "evidence": "src/features/templates/sub_generated/shared/templateComplexity.ts:8 The shared primitives are UI widgets and helpers that score template difficulty and readiness, not a generator of trained model candidates. A grep of shared/ and sub_generated/ for hyperparameter, ensemble, datastats, learning_rate and Auto3DSeg returned 0 files, so the subject's precondition (a dataset turned into trained model candidates) does not hold.",
+          "evaluatedAt": "2026-11-11",
+          "evaluatedAgainst": "sha256-b2:a8a570eae3950671",
+          "evaluatedRevision": 2
         },
         {
           "subject": "test-harness",
@@ -41950,7 +42118,11 @@
           "revision": 4,
           "changedAt": "2026-09-24",
           "confidence": "probable",
-          "state": "unknown"
+          "state": "deviation",
+          "evidence": "src/features/templates/sub_generated/adoption/ucPicker/ucRouteToggle.tsx:32 The routing toggle is a hand-styled raw motion.button with its own shape, ring and tone classes. It sits beside the shared Button that this same file imports, and the catalog says 'Never style a raw <button>', so this toggle gets none of Button's double-press guard, busy state or tooltip seam.",
+          "evaluatedAt": "2026-11-14",
+          "evaluatedAgainst": "sha256-b2:a6af68867a07fdfa",
+          "evaluatedRevision": 4
         }
       ],
       "governance": "governed"
@@ -43668,7 +43840,11 @@
           "revision": 8,
           "changedAt": "2026-09-17",
           "confidence": "probable",
-          "state": "unknown"
+          "state": "not-applicable",
+          "evidence": "src/features/triggers/hooks/useTriggerHistory.ts:140 The context's one execution path (trigger replay) awaits executePersona and only reports 'replay started' with the run id, never consuming or rendering incremental output; its dry-run is also a single awaited invoke (useRoutingState.ts:177), and a search of sub_studio and triggers/hooks for chunk, backpressure, onDelta, textDelta, listen( and stdout found zero hits, so no live output stream exists here for the subject's techniques to govern.",
+          "evaluatedAt": "2026-11-11",
+          "evaluatedAgainst": "sha256-b2:f390cca5c416535b",
+          "evaluatedRevision": 8
         },
         {
           "subject": "convergence-loop-and-requeue",
@@ -43958,8 +44134,12 @@
           "revision": 37,
           "changedAt": "2026-09-29",
           "confidence": "probable",
-          "state": "unknown",
-          "priorNotApplicable": 30
+          "state": "not-applicable",
+          "priorNotApplicable": 30,
+          "evidence": "src/features/triggers/sub_test/TestTab.tsx:217 The context's only 'test' is a manual, one-off fire of an event payload through the routing layer, which then shows who received it; it runs no agent or model against declared scenarios and scores nothing repeatedly. A grep of sub_test and sub_shared for judge, benchmark, rubric, trials and passRate returned zero files. The single 'scenario' hit is the ScenarioEmptyState UI component import, not an eval scenario.",
+          "evaluatedAt": "2026-11-11",
+          "evaluatedAgainst": "sha256-b2:85554b740461b19e",
+          "evaluatedRevision": 39
         },
         {
           "subject": "prompt-assembly",
@@ -44012,8 +44192,12 @@
           "revision": 2,
           "changedAt": "2026-09-17",
           "confidence": "probable",
-          "state": "unknown",
-          "priorNotApplicable": 3
+          "state": "not-applicable",
+          "priorNotApplicable": 3,
+          "evidence": "src/features/triggers/sub_shared/useSubscribedFeeds.ts:9 This context is React UI that reads the feed catalog, subscriptions and activity once per mount or button press (useSharedEvents.load, useSubscribedFeeds), plus a manual test-fire form. Nothing here drives observed state toward a declared record, keeps a keyed queue, requeues or drains, so the subject's precondition does not hold. Searching src/features/triggers for requeue/converge/workqueue/work_queue/backoff found nothing. The only 'reconcile' hit (FeedRoutingPopover.tsx:89) filters a selection against the roster on save; it is not a loop.",
+          "evaluatedAt": "2026-11-15",
+          "evaluatedAgainst": "sha256-b2:fc5a1774272e601e",
+          "evaluatedRevision": 2
         },
         {
           "subject": "feed",
@@ -44029,7 +44213,11 @@
           "revision": 4,
           "changedAt": "2026-09-20",
           "confidence": "probable",
-          "state": "unknown"
+          "state": "deviation",
+          "evidence": "src/features/triggers/sub_shared/EventHistoryModal.tsx:66 The only feed-shaped surface in this context, the per-feed change-history modal, fetches a hard-capped window of 100 firings (and 200 impact runs for all of them) and renders the end of that window with no truncation marker, although the activity rollup already carries the true changeCount, so a capped history reads as the complete history of the feed.",
+          "evaluatedAt": "2026-11-12",
+          "evaluatedAgainst": "sha256-b2:fdaa24ca3f5177d9",
+          "evaluatedRevision": 4
         },
         {
           "subject": "client-fetch-cache",
@@ -44175,7 +44363,11 @@
           "revision": 8,
           "changedAt": "2026-09-25",
           "confidence": "probable",
-          "state": "unknown"
+          "state": "deviation",
+          "evidence": "src/features/triggers/sub_triggers/PendingTriggerApprovals.tsx:49 The approval queue this component drives marks a held fire 'approved' with one write and publishes its event with a second, separate write. If the publish fails, the fire reads as approved forever, never ran, and can no longer be retried because it has left 'pending'.",
+          "evaluatedAt": "2026-11-12",
+          "evaluatedAgainst": "sha256-b2:1023ff3ecf23d679",
+          "evaluatedRevision": 8
         },
         {
           "subject": "eval-harness",
@@ -44734,7 +44926,11 @@
           "changedAt": "2026-10-15",
           "confidence": "probable",
           "priorNotApplicable": 5,
-          "state": "unknown"
+          "state": "deviation",
+          "evidence": "src/features/vault/sub_catalog/components/design/useCredentialDesignOrchestrator.ts:62 The auth-detection prefetch sets authPrefetchedRef before it starts and never resets it in this cleanup, so when design.phase moves from 'analyzing' to 'preview' the in-flight result is thrown away while the flag stays set, and the re-run effect returns early: the prefetch never runs again until resetAll, and the negotiator has to fall back to its own detect.",
+          "evaluatedAt": "2026-11-14",
+          "evaluatedAgainst": "sha256-b2:27a9237dc933e4e4",
+          "evaluatedRevision": 18
         },
         {
           "subject": "agent-instruction-files",
@@ -46394,7 +46590,11 @@
           "revision": 6,
           "changedAt": "2026-09-11",
           "confidence": "probable",
-          "state": "unknown"
+          "state": "not-applicable",
+          "evidence": "src/features/vault/sub_dependencies/credentialGraph.ts:373 This context gets the credential-to-persona edges as a ready-made input (computed by the backend command credential_dependents_all from tool_connector bindings and audit-log rows in src-tauri/db/src/repos/resources/audit_log.rs) and only lays them out, analyses blast radius and simulates revocation. It neither designs nor runs a way for units to declare or resolve their own dependencies. A case-insensitive search of the context directory for manifest, lockfile, vendor, peerDependenc, importmap, package.json and resolver found nothing.",
+          "evaluatedAt": "2026-11-12",
+          "evaluatedAgainst": "sha256-b2:4eb7088d6ed99926",
+          "evaluatedRevision": 6
         },
         {
           "subject": "test-harness",
@@ -47853,8 +48053,12 @@
           "revision": 8,
           "changedAt": "2026-09-03",
           "confidence": "probable",
-          "state": "unknown",
-          "priorNotApplicable": 6
+          "state": "not-applicable",
+          "priorNotApplicable": 6,
+          "evidence": "src/features/plugins/dev-tools/sub_workspaces/workspaceStore.ts:226 The only 'install' in this context copies preset skill files the app already ships (PRESET_SKILLS from ../constants/presetSkills) into a project through installSystemSkill; a search for sidecar, onnx, sha256 and gguf across sub_workspaces found nothing, so no unshipped binary or model is resolved, downloaded or verified here.",
+          "evaluatedAt": "2026-11-15",
+          "evaluatedAgainst": "sha256-b2:25f000a9ae879947",
+          "evaluatedRevision": 8
         }
       ],
       "governance": "governed"

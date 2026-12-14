@@ -14,7 +14,7 @@ import { updateKpi } from '@/api/devTools/kpis';
 import type { DevKpi } from '@/lib/bindings/DevKpi';
 import { useAppKeyboard, ROUTE_DECISION_PRIORITY } from '@/lib/keyboard/AppKeyboardProvider';
 import { toastCatch } from '@/lib/silentCatch';
-import { Drawer, GhostRows, Section, Split, StatStrip, UnitStrip } from '@/features/shared/components/kit';
+import { Drawer, GhostRows, KitButton, Section, Split, StatStrip, UnitStrip } from '@/features/shared/components/kit';
 
 import { CrewFoundryPanel } from '../foundry/CrewFoundryPanel';
 import { FOCUS_MARK, type FocusKind } from '../factoryTone';
@@ -67,8 +67,15 @@ export function FactoryOverviewTab({ data }: { data: FactoryL2Data }) {
   const proposedCtx = [...data.proposalsByContext.values()].reduce((s, l) => s + l.length, 0);
   const unassigned = data.unassignedProposals.length;
   const loading = data.loading && all.length === 0;
+  const retry = (
+    <KitButton onClick={data.reloadMap} loading={data.loading} tone="quiet" testId="factory-map-retry">{w.t.common.retry}</KitButton>
+  );
 
-  const detail = (
+  // With no row to select, the detail's own empty state is the never-scanned
+  // copy; after a failed read the pane says the read failed instead.
+  const detail = data.mapFailed && !selected ? (
+    <Section title={w.context} state="empty" empty={{ title: w.L.mapFailed, tone: 'error' }} />
+  ) : (
     <FactoryContextDetail cell={selected} groupName={selectedGroup} data={data} onDecide={decide} onScan={(id) => void scans.scanKpisNow(id)} scanning={scans.kpiScanning} w={w} />
   );
   const main = (
@@ -80,10 +87,21 @@ export function FactoryOverviewTab({ data }: { data: FactoryL2Data }) {
         meta={<KindLegend cells={all} w={w} />}
         actions={<FactoryScanActions data={data} s={scans} w={w} />}
         state={!data.loading && all.length === 0 ? 'empty' : undefined}
-        empty={{ art: 'folder', title: w.L.noContexts, hint: w.L.noContextsHint, tone: 'info' }}
+        // A failed read is not a never-scanned project: it must not send the
+        // operator to run a Full scan against a repo that may already be mapped.
+        empty={data.mapFailed
+          ? { title: w.L.mapFailed, hint: w.L.mapFailedHint, tone: 'error', action: retry, testId: 'factory-map-failed' }
+          : { art: 'folder', title: w.L.noContexts, hint: w.L.noContextsHint, tone: 'info' }}
       >
         {/* The live region is always mounted, so a new note is announced. */}
         <p className="k-in typo-caption" role="status" style={{ margin: note ? '0 0 10px' : 0 }}>{note}</p>
+        {/* A failed RELOAD keeps the rows on screen and says they are the last good read. */}
+        {data.mapFailed && all.length > 0 && (
+          <p className="k-in typo-caption text-status-error flex items-center gap-2" role="alert" style={{ margin: '0 0 10px' }} data-testid="factory-map-stale">
+            {w.L.mapFailed}
+            {retry}
+          </p>
+        )}
         <StatStrip
           state={loading ? 'loading' : undefined}
           tiles={[

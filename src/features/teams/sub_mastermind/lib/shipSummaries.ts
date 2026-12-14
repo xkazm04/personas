@@ -39,7 +39,8 @@ export function loadShipSummaries(ids: readonly string[]): Promise<Map<string, I
           shipped: vm.shipped,
           total: vm.steps.length,
           targetDate: vm.next?.targetDate ?? null,
-          forecastDate: vm.forecast?.date ?? null,
+          // An overdue projection is a date already in the past: not a forecast.
+          forecastDate: vm.forecast && !vm.forecast.overdue ? vm.forecast.date : null,
           late: vm.forecast?.late ?? false,
           // Plan order with the cut one first: the same rule `buildCoverRoadmap`
           // uses to pick `next`, extended to the two behind it. Capped at three

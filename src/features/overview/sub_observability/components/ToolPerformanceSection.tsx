@@ -1,8 +1,8 @@
 /**
  * Observability, layer 2: tool latency and reliability over the page's window, from
- * `get_tool_performance_summary` (the same command the shared ToolPerformancePanel reads; that
- * panel stays for its other surfaces). A row's Mark is its error rate, the tool type filters,
- * every column sorts (most runs first).
+ * `get_tool_performance_summary`, read up to the backend's range (the busiest 50 tools). A row's
+ * Mark is its error rate, the tool type filters, every column sorts (most runs first). A full read
+ * says in the meta that quieter tools beyond the cap are not shown.
  *
  * The read itself moved to `libs/useToolPerformance` on 2026-10-04: the dashboard calls it once
  * and hands the result to the layer-1 card and to this section, so the card's figure and the
@@ -12,7 +12,7 @@ import { memo, useMemo, useState } from 'react';
 import { Numeric } from '@/features/shared/components/display/Numeric';
 import { DataTable, Section, Segmented, Toolbar, type Tone, type Glyph, type TableRow } from '@/features/shared/components/kit';
 import { useTranslation } from '@/i18n/useTranslation';
-import type { ToolPerformance } from '../libs/useToolPerformance';
+import { isToolReadCapped, TOOL_PERFORMANCE_LIMIT, type ToolPerformance } from '../libs/useToolPerformance';
 
 type Col = 'tool' | 'runs' | 'avg' | 'max' | 'err';
 
@@ -23,7 +23,7 @@ function errorMark(rate: number): { tone: Tone; glyph: Glyph } {
 }
 
 export const ToolPerformanceSection = memo(function ToolPerformanceSection({ perf }: { perf: ToolPerformance }) {
-  const { t, language } = useTranslation();
+  const { t, tx, language } = useTranslation();
   const wd = t.overview.widgets;
   const { rows, loading, failed } = perf;
   const [type, setType] = useState('all');
@@ -61,7 +61,7 @@ export const ToolPerformanceSection = memo(function ToolPerformanceSection({ per
   });
 
   return (
-    <Section id="s-obs-tools" title={wd.tool_performance} count={rows.length || undefined} meta={wd.tool_performance_subtitle}>
+    <Section id="s-obs-tools" title={wd.tool_performance} count={rows.length || undefined} meta={isToolReadCapped(rows) ? tx(wd.tool_performance_capped, { count: TOOL_PERFORMANCE_LIMIT }) : wd.tool_performance_subtitle}>
       {types.length > 1 && (
         <Toolbar label={wd.tool_performance}>
           <Segmented

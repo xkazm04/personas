@@ -109,14 +109,6 @@ pub struct HealingTtlSubscription {
     pub pool: DbPool,
 }
 
-/// Performance digest subscription: periodically generates and delivers
-/// a performance digest summarizing agent success rates, cost trends,
-/// top failures, credential health, and anomalies.
-pub struct DigestSubscription {
-    pub pool: DbPool,
-    pub app: AppHandle,
-}
-
 /// Cloud webhook relay: polls cloud trigger firings and injects them into
 /// the local event bus so 3rd-party webhooks reach the desktop app.
 pub struct CloudWebhookRelaySubscription {
@@ -462,29 +454,6 @@ impl ReactiveSubscription for HealingTtlSubscription {
             );
         })
         .await;
-    }
-}
-
-#[async_trait::async_trait]
-impl ReactiveSubscription for DigestSubscription {
-    fn name(&self) -> &'static str {
-        "performance_digest"
-    }
-
-    fn interval(&self) -> Duration {
-        // Check every 30 minutes whether a digest is due
-        Duration::from_secs(1800)
-    }
-
-    fn initial_delay(&self) -> Duration {
-        // Wait 2 minutes after startup before first check
-        Duration::from_secs(120)
-    }
-
-    async fn tick(&self) {
-        let pool = self.pool.clone();
-        let app = self.app.clone();
-        run_blocking_tick(move || crate::engine::digest::digest_tick(&pool, &app)).await;
     }
 }
 

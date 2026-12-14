@@ -402,6 +402,47 @@ export interface WebhookConfig {
   type: 'webhook';
   webhook_secret?: string;
   event_type?: string;
+  /** Who may wake the trigger, read from `allowed_authors` (see {@link readAuthorPolicy}). */
+  author_policy: AuthorPolicy;
+}
+
+/**
+ * Who may wake a signed GitHub/GitLab webhook delivery, as the engine decides
+ * it (`decide_author` in `src-tauri/src/engine/webhook.rs`):
+ * - `owner`: `allowed_authors` absent (or not an array/string) - only the
+ *   account that owns the repository or project.
+ * - `anyone`: the list contains `"*"`.
+ * - `listed`: exactly these logins (case-insensitive). An EMPTY list is kept
+ *   as-is and means nobody: that is what the engine does with `[]` today.
+ * A delivery that names no author (a service reporting its own event) is not
+ * gated by any of these.
+ */
+export type AuthorPolicy =
+  | { mode: 'owner' }
+  | { mode: 'anyone' }
+  | { mode: 'listed'; logins: string[] };
+
+/** Read `allowed_authors` exactly as the engine parses it. */
+export function readAuthorPolicy(value: unknown): AuthorPolicy {
+  let list: string[] | null = null;
+  if (Array.isArray(value)) {
+    list = value.filter((v): v is string => typeof v === 'string');
+  } else if (typeof value === 'string') {
+    list = value.split(',');
+  }
+  if (list === null) return { mode: 'owner' };
+  const logins = list.map((s) => s.trim().toLowerCase()).filter((s) => s.length > 0);
+  if (logins.includes('*')) return { mode: 'anyone' };
+  return { mode: 'listed', logins };
+}
+
+/** A copy of `raw` with `allowed_authors` set for `policy`; every other key is kept. */
+export function withAuthorPolicy(raw: Record<string, unknown>, policy: AuthorPolicy): Record<string, unknown> {
+  const next: Record<string, unknown> = { ...raw };
+  if (policy.mode === 'owner') delete next.allowed_authors;
+  else if (policy.mode === 'anyone') next.allowed_authors = ['*'];
+  else next.allowed_authors = policy.logins.map((s) => s.trim().toLowerCase()).filter((s) => s.length > 0);
+  return next;
 }
 
 export interface ChainConfig {
@@ -691,6 +732,7 @@ export function parseTriggerConfig(
         type: 'webhook',
         webhook_secret: raw.webhook_secret as string | undefined,
         event_type: raw.event_type as string | undefined,
+        author_policy: readAuthorPolicy(raw.allowed_authors),
       };
     case 'chain':
       return {
@@ -759,7 +801,7 @@ export function parseTriggerConfig(
  * "Cannot read properties of null" and took the whole trigger list down.
  * Arrays and scalars (`'5'`, `'"x"'`, `'[]'`) are equally not configs.
  */
-function parseRawConfig(config: string | object | null | undefined): Record<string, unknown> {
+export function parseRawConfig(config: string | object | null | undefined): Record<string, unknown> {
   if (!config) return {};
   if (typeof config === 'object') {
     return Array.isArray(config) ? {} : (config as Record<string, unknown>);

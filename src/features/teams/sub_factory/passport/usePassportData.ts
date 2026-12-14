@@ -251,7 +251,7 @@ async function runPassportBuild(regen: boolean, projectId: string | undefined, s
 
   // Assemble passports + raw rows from everything above, for a given
   // evidence map — called twice (see TWO-PHASE PUBLISH below).
-  const assemble = (evidenceById: Map<string, RepoEvidence | null>) => {
+  const assemble = (evidenceById: Map<string, RepoEvidence | null>, probeFailed: ReadonlySet<string> = new Set()) => {
   const rawByProject = new Map<string, ImproveRaw>();
   const passports: AppPassport[] = [];
   for (const meta of map.projects) {
@@ -308,7 +308,7 @@ async function runPassportBuild(regen: boolean, projectId: string | undefined, s
       .map((id) => byId.get(id)?.name)
       .filter((n): n is string => Boolean(n));
     rawByProject.set(project.id, { project, meta, hasSkills, skillCounts, skillUsage, catalogUsage, skillsToAdd, skillsToShare, evidence, docRot, memHealth });
-    passports.push(derivePassportFromMetadata(meta, project, { hasSkills, evidence, skillCounts, docRot, memHealth, dataLinks, supportChannels }));
+    passports.push(derivePassportFromMetadata(meta, project, { hasSkills, evidence, skillCounts, docRot, memHealth, dataLinks, supportChannels, probeFailed: probeFailed.has(meta.project_id) }));
   }
   return { passports: sortByNameAsc(passports), rawByProject };
   };
@@ -323,21 +323,33 @@ async function runPassportBuild(regen: boolean, projectId: string | undefined, s
   publish(phase1.passports, phase1.rawByProject, map.generated_at, false);
 
   // Deep evidence (D1): a deterministic file probe per project, in parallel.
-  // Defensive — null on older builds (command unregistered) or unreadable paths,
-  // in which case the derive falls back to its heuristics.
+  // A project with no root path is "not probed" (evidence null, heuristics).
+  // A probe that REJECTS is a failed read, carried separately so the derive
+  // marks it `repoUnreadable` instead of grading it like an empty repo.
   const evidenceById = new Map<string, RepoEvidence | null>();
+  const probeFailed = new Set<string>();
   await mapWithConcurrency(map.projects, PROBE_FS_CONCURRENCY, async (m) => {
     const proj = byId.get(m.project_id);
-    const ev = proj?.root_path ? await probeRepoEvidence(proj.root_path).catch((err) => { silentCatch('usePassportData:probeRepoEvidence')(err); return null; }) : null;
+    let ev: RepoEvidence | null = null;
+    if (proj?.root_path) {
+      try {
+        ev = await probeRepoEvidence(proj.root_path);
+      } catch (err) {
+        silentCatch('usePassportData:probeRepoEvidence')(err);
+        probeFailed.add(m.project_id);
+      }
+    }
     evidenceById.set(m.project_id, ev);
   });
-  const phase2 = assemble(evidenceById);
+  const phase2 = assemble(evidenceById, probeFailed);
   // Append to the local readiness history (deduped) so the cover sparkline +
   // "since last scan" delta accrue across scans. Best-effort, never blocks.
   // Gated like publish(): a superseded build's readings are stale, and
   // recording them after the newer build's would append a false regression
   // to the series that the cover's "since last scan" delta then reports.
-  if (sink.isCurrent()) recordSnapshot(phase2.passports, Date.now());
+  // An unreadable repo is not a reading at all: recording it would put a
+  // one-scan dip to zero in the series that recovers on the next scan.
+  if (sink.isCurrent()) recordSnapshot(phase2.passports.filter((p) => !p.repoUnreadable), Date.now());
   publish(phase2.passports, phase2.rawByProject, map.generated_at, true);
 }
 

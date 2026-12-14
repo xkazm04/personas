@@ -33330,62 +33330,64 @@
       "context": "triggers-studio",
       "subject": "streaming-output",
       "bundle": "software-engineering",
-      "state": "unknown",
-      "evaluatedAt": "2026-10-16",
-      "evaluatedTs": "2026-10-16T22:17:35.316Z",
+      "state": "not-applicable",
+      "evaluatedAt": "2026-11-11",
+      "evaluatedTs": "2026-11-11T22:23:11.309Z",
+      "worker": "c65efae6-03db-4138-bb87-46038356b433",
       "techniques": [
         {
-          "technique": "buffering-and-backpressure",
+          "technique": "stream-parsing",
           "verdict": "not-applicable",
-          "evidence": "src/features/triggers/sub_studio/routing/layouts/useRoutingState.ts:99 Loads routing inventory; no live output buffer was found."
-        },
-        {
-          "technique": "cancellation-and-finalization",
-          "verdict": "not-applicable",
-          "evidence": "src/features/triggers/sub_studio/useStudioComposer.ts:115 This operation commits trigger configuration rather than finalizing a streaming turn."
-        },
-        {
-          "technique": "emit-behind-the-revision-window",
-          "verdict": "not-applicable",
-          "evidence": "src/features/triggers/sub_studio/libs/studioCommit.ts:18 Routes gate completed executions, with no revising output producer here."
-        },
-        {
-          "technique": "mid-turn-steering",
-          "verdict": "not-applicable",
-          "evidence": "src/features/triggers/sub_studio/useStudioComposer.ts:161 Form submission creates a route rather than injecting input into an active turn."
-        },
-        {
-          "technique": "phase-derivation",
-          "verdict": "not-applicable",
-          "evidence": "src/features/triggers/sub_studio/libs/studioLabels.ts:14 These labels describe routing conditions, not phases derived from streaming events."
-        },
-        {
-          "technique": "render-throttling",
-          "verdict": "not-applicable",
-          "evidence": "src/features/triggers/sub_studio/routing/layouts/useRoutingState.ts:107 Renders fetched subscription snapshots rather than a live output stream."
+          "evidence": "src/features/triggers/sub_studio/routing/layouts/useRoutingState.ts:177 Single request/response invoke returning a whole DryRunResult; no framed event stream to parse."
         },
         {
           "technique": "run-attribution",
           "verdict": "not-applicable",
-          "evidence": "src/features/triggers/sub_studio/libs/studioDraftModel.ts:24 The model describes route configuration; no stream application requiring run attribution was found."
+          "evidence": "src/features/triggers/hooks/useTriggerHistory.ts:140 Replay hands off to an execution and shows only its id; the live output surface is owned by another context."
+        },
+        {
+          "technique": "buffering-and-backpressure",
+          "verdict": "not-applicable",
+          "evidence": "src/features/triggers/sub_studio/routing/layouts/useRoutingState.ts:99 Loads routing inventory; no live output buffer was found.",
+          "carriedFrom": "2026-10-16"
+        },
+        {
+          "technique": "cancellation-and-finalization",
+          "verdict": "not-applicable",
+          "evidence": "src/features/triggers/sub_studio/useStudioComposer.ts:115 This operation commits trigger configuration rather than finalizing a streaming turn.",
+          "carriedFrom": "2026-10-16"
+        },
+        {
+          "technique": "emit-behind-the-revision-window",
+          "verdict": "not-applicable",
+          "evidence": "src/features/triggers/sub_studio/libs/studioCommit.ts:18 Routes gate completed executions, with no revising output producer here.",
+          "carriedFrom": "2026-10-16"
+        },
+        {
+          "technique": "mid-turn-steering",
+          "verdict": "not-applicable",
+          "evidence": "src/features/triggers/sub_studio/useStudioComposer.ts:161 Form submission creates a route rather than injecting input into an active turn.",
+          "carriedFrom": "2026-10-16"
+        },
+        {
+          "technique": "phase-derivation",
+          "verdict": "not-applicable",
+          "evidence": "src/features/triggers/sub_studio/libs/studioLabels.ts:14 These labels describe routing conditions, not phases derived from streaming events.",
+          "carriedFrom": "2026-10-16"
+        },
+        {
+          "technique": "render-throttling",
+          "verdict": "not-applicable",
+          "evidence": "src/features/triggers/sub_studio/routing/layouts/useRoutingState.ts:107 Renders fetched subscription snapshots rather than a live output stream.",
+          "carriedFrom": "2026-10-16"
         },
         {
           "technique": "sink-reversibility-decides-the-commit",
           "verdict": "not-applicable",
-          "evidence": "src/features/triggers/sub_studio/useStudioComposer.ts:131 Removes a committed configuration draft, with no partial output record being emitted."
-        },
-        {
-          "technique": "stream-parsing",
-          "verdict": "not-applicable",
-          "evidence": "src/features/triggers/sub_studio/routing/layouts/buildEventRows.ts:3 Derives routing rows from backend collections rather than framing producer bytes."
+          "evidence": "src/features/triggers/sub_studio/useStudioComposer.ts:131 Removes a committed configuration draft, with no partial output record being emitted.",
+          "carriedFrom": "2026-10-16"
         }
-      ],
-      "withdrawn": {
-        "worker": "9b276dfd-4bc8-46d6-8b14-89bf34daae5a",
-        "state": "not-applicable",
-        "at": "2026-10-16T22:18:12.253998+00:00",
-        "reason": "reviewer (sonnet): The anchor studioCommit.ts:8 is a header comment that does not itself show streaming is absent. The claim of no streaming matches under the triggers directory is also doubtful: useRoutingState.ts:60 mentions 'LiveStream', and I did not confirm that nothing in the context consumes incremental output."
-      }
+      ]
     },
     "a3b615d2-05d8-47bd-ad92-672c6b42b0f3/streaming-output": {
       "context": "output-stream-parser",
@@ -34708,57 +34710,58 @@
       "context": "persona-build-matrix",
       "subject": "machine-paced-delivery",
       "bundle": "software-engineering",
-      "state": "unknown",
-      "evaluatedAt": "2026-10-17",
-      "evaluatedTs": "2026-10-17T02:51:22.129Z",
+      "state": "not-applicable",
+      "evaluatedAt": "2026-11-12",
+      "evaluatedTs": "2026-11-12T22:46:49.585Z",
+      "worker": "6e759bf4-e7fe-4075-9ec4-6b092134487c",
       "techniques": [
         {
-          "technique": "agent-readable-build-outcomes",
+          "technique": "proposal-not-push",
           "verdict": "not-applicable",
-          "evidence": "src/features/agents/components/matrix/useLifecycle.ts:185 The report covers persona tool checks rather than software compilation or CI failures."
-        },
-        {
-          "technique": "human-gate-capacity",
-          "verdict": "not-applicable",
-          "evidence": "src/features/agents/components/matrix/useBuild.ts:59 Pending answers belong to persona construction questions, not a merge-review queue."
-        },
-        {
-          "technique": "mutating-local-gates",
-          "verdict": "not-applicable",
-          "evidence": "src/features/agents/components/matrix/useLifecycle.ts:234 Refinement sends feedback into a persona build session rather than invoking a working-tree fixer."
+          "evidence": "src/features/agents/components/matrix/useLifecycle.ts:11 Promote writes a persona row through IPC. It is not a machine-authored repository change reaching a merge gate, so the proposal contract has nothing to govern."
         },
         {
           "technique": "pre-authorship-verification",
           "verdict": "not-applicable",
-          "evidence": "src/features/agents/components/matrix/BuildSimulatePanel.tsx:137 Simulation previews a persona capability rather than verifying a pending repository commit."
+          "evidence": "src/features/agents/components/matrix/useLifecycle.ts:5 This tests a persona's tools against live APIs. It does not run the repo's declared checks before a commit."
         },
         {
-          "technique": "proposal-not-push",
+          "technique": "agent-readable-build-outcomes",
           "verdict": "not-applicable",
-          "evidence": "src/features/agents/components/matrix/useLifecycle.ts:420 Promotion updates a persona record; it does not land source changes through a branch or merge."
+          "evidence": "src/features/agents/components/matrix/useBuild.ts:2 Build state goes to a React UI. There is no checker output for an agent to diagnose."
+        },
+        {
+          "technique": "human-gate-capacity",
+          "verdict": "not-applicable",
+          "evidence": "src/features/agents/components/matrix/useBuild.ts:59 Pending answers belong to persona construction questions, not a merge-review queue.",
+          "carriedFrom": "2026-10-17"
+        },
+        {
+          "technique": "mutating-local-gates",
+          "verdict": "not-applicable",
+          "evidence": "src/features/agents/components/matrix/useLifecycle.ts:234 Refinement sends feedback into a persona build session rather than invoking a working-tree fixer.",
+          "carriedFrom": "2026-10-17"
         },
         {
           "technique": "scoped-delivery-access-for-agents",
           "verdict": "not-applicable",
-          "evidence": "src/features/agents/components/matrix/UnifiedBuildEntry.tsx:611 This configuration path persists notification channels rather than issuing delivery-system grants."
+          "evidence": "src/features/agents/components/matrix/UnifiedBuildEntry.tsx:611 This configuration path persists notification channels rather than issuing delivery-system grants.",
+          "carriedFrom": "2026-10-17"
         },
         {
           "technique": "stake-before-merit",
           "verdict": "not-applicable",
-          "evidence": "src/features/agents/components/matrix/BuildTemplateSuggestion.tsx:72 Template matching assists persona selection; it does not admit contributions to a review queue."
+          "evidence": "src/features/agents/components/matrix/BuildTemplateSuggestion.tsx:72 Template matching assists persona selection; it does not admit contributions to a review queue.",
+          "carriedFrom": "2026-10-17"
         },
         {
           "technique": "verification-throughput-as-constraint",
           "verdict": "not-applicable",
-          "evidence": "src/features/agents/components/matrix/useBuild.ts:73 The progress measure counts resolved persona dimensions rather than software verification wait or runner utilization."
+          "evidence": "src/features/agents/components/matrix/useBuild.ts:73 The progress measure counts resolved persona dimensions rather than software verification wait or runner utilization.",
+          "carriedFrom": "2026-10-17"
         }
       ],
-      "withdrawn": {
-        "worker": "098f0899-ebe8-408d-98d3-98cda5402ab4",
-        "state": "not-applicable",
-        "at": "2026-10-17T02:51:35.079200+00:00",
-        "reason": "reviewer (sonnet): The anchor at UnifiedBuildEntry.tsx:581 only shows createPersona, so it is incidental and does not show that machine-paced delivery is absent. The code I opened in useLifecycle.ts:193-210 has an automated test-then-promote gate (the backend promote gate in oneshot.rs is cited in a comment there), wh"
-      }
+      "registryProposal": "This context has a delivery-shaped flow outside source control: an LLM writes a persona draft, a test gate runs (with the result held as 'unverified' when tools were skipped), and a human promotes it, with a force 'Approve Anyway' bypass (useLifecycle.ts:278-282). The rubber-stamp risk that human-gate-capacity describes applies to this kind of artifact promotion too. Consider noting in the golden path whether agent-authored non-code artifacts that move from draft to production fall in scope here or under hitl-approval."
     },
     "dd45411d-8955-4579-906e-5a3b00ba16da/observability-telemetry": {
       "context": "system-health",
@@ -35853,36 +35856,36 @@
       "context": "api-system",
       "subject": "scale-investment-timing",
       "bundle": "software-engineering",
-      "state": "unknown",
-      "evaluatedAt": "2026-10-24",
-      "evaluatedTs": "2026-10-24T22:31:47.378Z",
+      "state": "not-applicable",
+      "evaluatedAt": "2026-11-14",
+      "evaluatedTs": "2026-11-14T22:41:27.501Z",
+      "worker": "fcd263b2-d1c8-429f-8638-15b7ddcca771",
       "techniques": [
         {
           "technique": "ceiling-as-deadline-not-trigger",
           "verdict": "not-applicable",
-          "evidence": "src/api/templates/templateAdopt.ts:60 The only 'ceiling' in this context is a client timeout set above the backend's lease ceiling. It is not a capacity ceiling for an architecture."
-        },
-        {
-          "technique": "vertical-headroom-before-distribution",
-          "verdict": "not-applicable",
-          "evidence": "src/api/system/cloud.ts:30 The cloud wrapper only forwards connection credentials. Any decision to distribute execution to the cloud is made elsewhere."
-        },
-        {
-          "technique": "next-order-of-magnitude-only",
-          "verdict": "not-applicable",
-          "evidence": "src/api/system/systemMetrics.ts:11 This reads host CPU and memory for a gauge. Nothing here sizes anything against a growth axis."
+          "evidence": "src/api/templates/templateAdopt.ts:60 The only 'ceiling' in the context is a CLI-runner timeout bound mirrored into the IPC timeout, not a capacity ceiling for an architecture; no load ceiling is stated or owned here."
         },
         {
           "technique": "execution-model-concurrency-threshold",
           "verdict": "not-applicable",
-          "evidence": "src/api/platforms/platformDefinitions.ts:94 Awaiting IPC is boundary plumbing, which the technique explicitly excludes from execution-model investment.",
-          "carriedFrom": "2026-10-19"
+          "evidence": "src/api/system/systemMetrics.ts:12 Host CPU/memory are only read for a footer gauge; the wrappers pick no execution or flow-control model, which lives in the Rust runtime."
         },
         {
           "technique": "migration-reason-audit",
           "verdict": "not-applicable",
-          "evidence": "src/api/system/qwen.ts:19 This configures an optional provider; the associated split-engine documentation describes capability expansion, without proposing a growth-driven platform replacement.",
-          "carriedFrom": "2026-10-19"
+          "evidence": "src/api/templates/templateAdopt.ts:18 The only change history recorded here is the removal of dead wrappers, not a platform migration proposed on growth grounds."
+        },
+        {
+          "technique": "next-order-of-magnitude-only",
+          "verdict": "not-applicable",
+          "evidence": "src/api/templates/n8nTransform.ts:320 The numeric limits in the context are pagination defaults for list reads, not a design sized against a named load axis."
+        },
+        {
+          "technique": "vertical-headroom-before-distribution",
+          "verdict": "not-applicable",
+          "evidence": "src/api/system/cloud.ts:30 The cloud wrapper only forwards connection credentials. Any decision to distribute execution to the cloud is made elsewhere.",
+          "carriedFrom": "2026-10-24"
         },
         {
           "technique": "size-the-system-to-its-maintainers",
@@ -35890,13 +35893,7 @@
           "evidence": "src/api/templates/teamPresets.ts:26 These teams are persona configuration objects; no operational maintainer count or staffing-driven sizing decision was found.",
           "carriedFrom": "2026-10-19"
         }
-      ],
-      "withdrawn": {
-        "worker": "27f8a3e1-07f3-40d8-8d9b-b8f2c7bdefb3",
-        "state": "not-applicable",
-        "at": "2026-10-24T22:32:11.898282+00:00",
-        "reason": "reviewer (sonnet): The not-applicable anchor, tierUsage.ts:9, is just the import/export header of a thin invoke wrapper and does not show the precondition is absent. The context exposes tier/rate-bucket usage and cloud connection, which touch capacity and quota. The cited ceiling in templateAdopt.ts:60 is only a timeo"
-      }
+      ]
     },
     "dc7c4f48-e819-47d0-80be-6afb942d28fd/self-describing-model-packages": {
       "context": "core-validation",
@@ -36125,34 +36122,35 @@
       "context": "templates-generated-adoption-ucpicker",
       "subject": "ui-controls",
       "bundle": "software-engineering",
-      "state": "unknown",
-      "evaluatedAt": "2026-11-02",
-      "evaluatedTs": "2026-11-02T22:17:15.373Z",
+      "state": "deviation",
+      "evaluatedAt": "2026-11-14",
+      "evaluatedTs": "2026-11-14T23:02:22.718Z",
+      "worker": "1cdc02b4-2442-4f92-b824-015e0cf9a524",
       "techniques": [
+        {
+          "technique": "adoption-enforcement",
+          "verdict": "deviation",
+          "evidence": "src/features/templates/sub_generated/adoption/ucPicker/ucCardHeader.tsx:132 The Run Test Button hand-builds its own spinner branch (disabled + Loader2 swap) instead of using the Button's own loading prop. ucCardHeader.tsx:100 and ucRouteToggle.tsx:28 are also hand-rolled motion.button shadows of Button in the same context."
+        },
         {
           "technique": "micro-interaction-contracts",
           "verdict": "deviation",
-          "evidence": "src/features/templates/sub_generated/adoption/ucPicker/ucCardHeader.tsx:71 Native title used as the tooltip on an icon-only control; the technique names this a temptation signature, not a tooltip."
+          "evidence": "src/features/templates/sub_generated/adoption/ucPicker/ucDeliverCard.tsx:59 The destination tile's name is carried by the native title attribute, which the technique names as a temptation signature: no delay, no keyboard access, invisible on touch. Button and CopyButton both offer a tooltip seam."
         },
         {
           "technique": "composition-contracts",
           "verdict": "deviation",
-          "evidence": "src/features/templates/sub_generated/adoption/chronology/TestReportModal.tsx:581 A local fork of the shared buttons/CopyButton, not a wrapper: it re-implements the copy control over useCopyToClipboard. A failed write shows nothing (the hook returns early on !ok), there is no announcement, and the colours are hand-picked (text-emerald-400)."
-        },
-        {
-          "technique": "adoption-enforcement",
-          "verdict": "deviation",
-          "evidence": "src/features/templates/sub_generated/adoption/ucPicker/ucCardHeader.tsx:123 Hand-built busy button (disabled while running, Loader2 spin swap) instead of AsyncButton or Button loading. Predicate: grep '<button|<motion.button' over the context's .tsx files on 2026-11-02 found 24 raw buttons across 11 files, and 0 files import @/features/shared/components/buttons. Shadows 24 : adopters 0 in this context."
+          "evidence": "src/features/templates/sub_generated/adoption/chronology/TestReportModal.tsx:579 This is a fork, not a wrapper. It rebuilds the copy control from Button plus useCopyToClipboard instead of rendering the shared CopyButton, even though CopyButton already has the seams it needs (label and copiedLabel), so it misses CopyButton's naming and tooltip wiring."
         },
         {
           "technique": "variant-discipline",
-          "verdict": "deviation",
-          "evidence": "src/features/templates/sub_generated/adoption/ucPicker/ucCardHeader.tsx:113 The same icon-button style string is copied across sites (also lines 75 and 98) instead of a Button variant or size, so the call sites hold copies of the vocabulary and a re-theme touches every file."
+          "verdict": "conformant",
+          "evidence": "src/features/templates/sub_generated/adoption/ucPicker/ucCardHeader.tsx:71 Every Button call site in the context picks from the enumerated variant/tone/size sets (accent/ghost, tone=highlight, size xs/md/icon-sm). Selected state is expressed through variant, not through ad hoc classes."
         },
         {
           "technique": "call-site-ownership",
           "verdict": "conformant",
-          "evidence": "src/features/templates/sub_generated/adoption/ucPicker/ucTimeControls.tsx:74 The only class passed to a shared control (NumberStepper) is a width constraint, i.e. placement; ThemedSelect in ucPowerRail.tsx gets no className at all."
+          "evidence": "src/features/templates/sub_generated/adoption/ucPicker/ucRouteToggle.tsx:64 className passthroughs on shared Button/NumberStepper set placement only: position and visibility here, plus mt-1.5 at ucCardHeader.tsx:53, w-20 at ucTimeControls.tsx:73 and absolute positioning at ucCockpitView.tsx:54. No appearance restyles on the primitives."
         },
         {
           "technique": "control-inventory-and-discovery",
@@ -36160,13 +36158,7 @@
           "evidence": "src/features/templates/sub_generated/adoption/chronology/ChronologyCommandHub.tsx:218 Hand-rolls a custom spinner via Lucide Loader2 and animate-spin rather than routing to a catalogued loading primitive.",
           "carriedFrom": "2026-10-19"
         }
-      ],
-      "withdrawn": {
-        "worker": "49ab47df-83e0-4c84-a60a-a16fb5040ed7",
-        "state": "deviation",
-        "at": "2026-11-02T22:17:39.174092+00:00",
-        "reason": "reviewer (sonnet): The title-attribute claim at ucCardHeader.tsx:71 holds, but two technique anchors don't. The CopyButton fork in chronology/TestReportModal.tsx:581 is outside the ucPicker context. The '24 raw buttons across 11 files' predicate doesn't match ucPicker, where I counted about 17 raw buttons across 8 fil"
-      }
+      ]
     },
     "a7ece012-8300-4780-b286-b9cea81801fc/usage-pricing-models": {
       "context": "observability-audit-models",
@@ -41728,32 +41720,43 @@
       "context": "notepad-plan",
       "subject": "remediation-roadmaps",
       "bundle": "software-engineering",
-      "state": "unknown",
-      "evaluatedAt": "2026-10-23",
-      "evaluatedTs": "2026-10-23T21:35:48.053Z",
+      "state": "conformant",
+      "evaluatedAt": "2026-11-14",
+      "evaluatedTs": "2026-11-14T22:27:45.931Z",
+      "worker": "963e5fe7-e5a6-4044-9b5f-36f05abd0c0b",
       "techniques": [
         {
-          "technique": "sandbox-to-tracker-commit",
-          "verdict": "deviation",
-          "evidence": "src/features/notepad/plan/NotePlanLedger.tsx:171 Bucket assignments directly trigger database persistence via ship.setItem on click without a two-phase sandbox model."
-        },
-        {
-          "technique": "weighted-upside-ranking",
-          "verdict": "deviation",
-          "evidence": "src/features/notepad/plan/ShipGoalRail.tsx:67 Candidate goals are sorted alphabetically instead of computing priority from weight, headroom, and achievability."
+          "technique": "coverage-guarantee",
+          "verdict": "conformant",
+          "evidence": "src/features/notepad/plan/ShipCriteriaPanel.tsx:126 Every criterion renders, with no truncation, including the ones that get no dispatch arm (objective, sensors, scope-frozen are human decisions, lines 48-51). An unobservable criterion gets state 'setup' and is not shown as a failure."
         },
         {
           "technique": "invitational-framing",
           "verdict": "conformant",
-          "evidence": "src/features/notepad/plan/ShipCriteriaPanel.tsx:69 Exit criteria present observational derived evidence prose rather than imperative commands, preserving operator agency."
+          "evidence": "src/i18n/locales/en.json:26922 Criterion titles are observations (\"Core contexts healthy\", \"Objective bound\", en.json:26842/26849) and evidence lines are measured readings. Run proposals are shown as suggestions, and declining is the default with no penalty (ShipMilestoneRun.tsx:28-32)."
+        },
+        {
+          "technique": "sandbox-to-tracker-commit",
+          "verdict": "conformant",
+          "evidence": "src/features/notepad/plan/shipAthena.ts:91 Generated goals go into an editable card first, with one explicit Create commit that binds existing titles instead of duplicating them, so the commit is idempotent. The card's code is in src/features/companions/athena/ship/AthenaShipGoalsCard.tsx, outside this context; this line is the in-context contract. The dispatch modal is also edit-then-one-commit, with an AsyncButton double-submit guard (ShipDispatch.tsx:162-168)."
+        },
+        {
+          "technique": "weighted-upside-ranking",
+          "verdict": "not-applicable",
+          "evidence": "src/features/notepad/plan/ShipCertifyModal.tsx:40 Shipping is gated on an unweighted met-count of a fixed criteria registry. There is no generated list of moves and no dimension weights, so upside ranking has nothing to order."
+        },
+        {
+          "technique": "cheapest-path-projection",
+          "verdict": "not-applicable",
+          "evidence": "src/features/notepad/plan/ShipCertifyModal.tsx:54 The verdict is met-of-total gates, not a banded composite score. The technique's own 'when not to use it' covers this: no bands, no threshold to cross."
+        },
+        {
+          "technique": "projected-gain-modelling",
+          "verdict": "not-applicable",
+          "evidence": "src/features/notepad/plan/ShipCriteriaPanel.tsx:65 Rows show only measured done/total counts. No move carries a claimed gain, so there is no projection to label or keep separate from realized values."
         }
       ],
-      "withdrawn": {
-        "worker": "becd7a4f-2bd9-4ff0-bef7-da561ef2262b",
-        "state": "deviation",
-        "at": "2026-10-23T21:36:10.120951+00:00",
-        "reason": "reviewer (sonnet): The cited lines do persist each setItem call straight to the database, but the same context has a draft|scoped|cut milestone lifecycle (NotePlanPane.tsx:11) with an explicit commit step in ShipCertifyModal.tsx. The \"no sandbox phase before an explicit commit\" claim is therefore contradicted, and the"
-      }
+      "registryProposal": "The subject assumes a weighted, banded composite. A conjunctive gate checklist (all criteria must pass) with per-gap remediation arms is a common real shape that the golden path does not name. It could say which techniques survive that shape (coverage, framing, commit) and which fall away (ranking, cheapest-path, projection)."
     },
     "2de6333f-8375-404b-8fdc-fe0fb15d4f95/prompt-assembly": {
       "context": "commands-fleet",
@@ -42288,16 +42291,32 @@
       "context": "notepad-core",
       "subject": "guest-execution-bounding",
       "bundle": "software-engineering",
-      "state": "unknown",
-      "evaluatedAt": "2026-10-24",
-      "evaluatedTs": "2026-10-24T05:43:33.350Z",
-      "techniques": [],
-      "withdrawn": {
-        "worker": "d2b591a2-05dc-435c-af9e-95084062badd",
-        "state": "not-applicable",
-        "at": "2026-10-24T05:43:54.981032+00:00",
-        "reason": "reviewer (sonnet): The claim that the notepad's timers are \"debounce and retry only\" is contradicted by notepadAskState.ts:27,88, where ASK_CEILING_MS (120 s) is a ceiling timer that clears a pending Athena ask, so the notepad does bound a dispatched guest run. The anchor notepadActions.ts:1 only says notes leave thro"
-      }
+      "state": "not-applicable",
+      "evaluatedAt": "2026-11-12",
+      "evaluatedTs": "2026-11-12T22:35:17.431Z",
+      "worker": "e351efc4-c693-4fee-9ffd-2d00810a6181",
+      "techniques": [
+        {
+          "technique": "terminate-from-outside-when-you-cannot-count",
+          "verdict": "not-applicable",
+          "evidence": "src/features/notepad/notepadActions.ts:11 Agent work is handed out of process to the companion/fleet backend. No third-party engine is embedded here whose loop would need an external terminator."
+        },
+        {
+          "technique": "cost-budget-cooperative-yield",
+          "verdict": "not-applicable",
+          "evidence": "src/features/notepad/notepadStore.ts:336 The only work this context schedules on the host executor is a per-note 500 ms debounced save. There is no guest evaluation to charge a cost budget against or make yield."
+        },
+        {
+          "technique": "uncatchable-limit-errors",
+          "verdict": "not-applicable",
+          "evidence": "src/features/notepad/notepadActions.ts:7 Errors here are IPC dispatch failures routed to toastCatch. No runtime limit breach exists that a guest handler could intercept."
+        },
+        {
+          "technique": "back-edge-iteration-counter",
+          "verdict": "not-applicable",
+          "evidence": "src/features/notepad/cardMarkdown.ts:21 Card markdown is a fixed regex subset translated to HTML, not a compiled guest language with loops to count."
+        }
+      ]
     },
     "fbfcd99a-a333-42da-b85e-2ec1f560b4be/machine-paced-delivery": {
       "context": "agents-connectors",
@@ -42609,67 +42628,60 @@
       "context": "display-data-formatters",
       "subject": "document-text-extraction",
       "bundle": "software-engineering",
-      "state": "unknown",
-      "evaluatedAt": "2026-10-26",
-      "evaluatedTs": "2026-10-26T22:19:37.883Z",
-      "techniques": [],
-      "withdrawn": {
-        "worker": "6fbdfa61-6245-4de3-87e1-fd5426c9d974",
-        "state": "not-applicable",
-        "at": "2026-10-26T22:19:56.821829+00:00",
-        "reason": "reviewer (sonnet): The anchor (Numeric.tsx:6) is only the doc-comment opening for the number primitive, so it doesn't show that document ingestion is absent; the claim rests on an absence search, and my grep of display/ for pdf, ocr, docx and similar terms found nothing."
-      }
+      "state": "not-applicable",
+      "evaluatedAt": "2026-11-12",
+      "evaluatedTs": "2026-11-12T22:17:41.942Z",
+      "worker": "50c76694-9fe9-42c8-a131-df0011d174a3",
+      "techniques": []
     },
     "ebca0ef1-e509-4721-8472-1588ac2f93cc/outbound-notifications": {
       "context": "plugins-twin-shared",
       "subject": "outbound-notifications",
       "bundle": "software-engineering",
-      "state": "unknown",
-      "evaluatedAt": "2026-10-28",
-      "evaluatedTs": "2026-10-28T22:03:07.526Z",
+      "state": "not-applicable",
+      "evaluatedAt": "2026-11-12",
+      "evaluatedTs": "2026-11-12T23:05:42.092Z",
+      "worker": "62320cdd-5aaa-4886-a255-f8dd5c283e31",
       "techniques": [
         {
           "technique": "channel-adapter-traits",
           "verdict": "not-applicable",
-          "evidence": "src/features/plugins/twin/shared/channels.ts:85 Channel metadata here is for display and credential matching only, with no dispatch adapter behind it. Unknown ids get a lenient fallback, which is UI defensiveness, not a choice of delivery class."
+          "evidence": "src/features/plugins/twin/sub_channels/ReplyOutbox.tsx:174 Approve writes a DB row through recordTwinInteraction. There is no adapter trait and no send that returns an outcome."
         },
         {
           "technique": "channel-health-tracking",
           "verdict": "not-applicable",
-          "evidence": "src/features/plugins/twin/sub_channels/useChannelActivity.ts:85 Staleness is worked out from the time of the last logged communication in either direction. No delivery attempts or outcomes exist to keep a per-sink ledger for."
-        },
-        {
-          "technique": "inbound-counterparts",
-          "verdict": "not-applicable",
-          "evidence": "src/features/plugins/twin/sub_channels/ContactThread.tsx:92 Inbound rows are logged history that the operator chooses by hand as the message being replied to. Nothing polls a room and nothing is mirrored back out, so no echo loop can form."
-        },
-        {
-          "technique": "compose-at-the-locale-layer",
-          "verdict": "not-applicable",
-          "evidence": "src/features/plugins/twin/sub_channels/ReplyOutbox.tsx:29 Draft steering text is composed in the UI where the locale is known, but nothing is sent out, so there is no outbound message to localize."
-        },
-        {
-          "technique": "per-channel-templating",
-          "verdict": "not-applicable",
-          "evidence": "src/features/plugins/twin/sub_channels/ReplyOutbox.tsx:23 Per-channel content is an LLM draft that a human edits, not a template rendered from an event payload, so no template-veto or render-gap rules apply."
-        },
-        {
-          "technique": "destination-guard-integrity",
-          "verdict": "not-applicable",
-          "evidence": "src/features/plugins/twin/sub_channels/ReplyOutbox.tsx:178 The contact handle is only stored as a label on the logged row. No request is ever made to an address the user supplied."
+          "evidence": "src/features/plugins/twin/sub_channels/useChannelActivity.ts:26 Staleness is worked out from logged activity timestamps, not from delivery-attempt outcomes. With no delivery attempts here, there is no per-sink ledger or breaker to judge."
         },
         {
           "technique": "subscription-patterns",
           "verdict": "not-applicable",
-          "evidence": "src/features/plugins/twin/sub_channels/ReplyOutbox.tsx:173 Writes happen once, on an explicit operator approval. No event-matching subscriptions exist that could flood a channel with history."
+          "evidence": "src/features/plugins/twin/shared/channels.ts:57 This is a display and credential-matching palette for channel kinds. It has no event subscriptions or pattern matching."
+        },
+        {
+          "technique": "inbound-counterparts",
+          "verdict": "not-applicable",
+          "evidence": "src/features/plugins/twin/sub_channels/ContactThread.tsx:34 Inbound messages are pasted or picked by hand from logged rows to ground a draft. There is no poller, cursor or two-way bridge, so no echo loop is possible."
+        },
+        {
+          "technique": "compose-at-the-locale-layer",
+          "verdict": "not-applicable",
+          "evidence": "src/features/plugins/twin/sub_channels/ReplyOutbox.tsx:29 Draft steering text is composed in the UI where the locale is known, but nothing is sent out, so there is no outbound message to localize.",
+          "carriedFrom": "2026-10-28"
+        },
+        {
+          "technique": "per-channel-templating",
+          "verdict": "not-applicable",
+          "evidence": "src/features/plugins/twin/sub_channels/ReplyOutbox.tsx:23 Per-channel content is an LLM draft that a human edits, not a template rendered from an event payload, so no template-veto or render-gap rules apply.",
+          "carriedFrom": "2026-10-28"
+        },
+        {
+          "technique": "destination-guard-integrity",
+          "verdict": "not-applicable",
+          "evidence": "src/features/plugins/twin/sub_channels/ReplyOutbox.tsx:178 The contact handle is only stored as a label on the logged row. No request is ever made to an address the user supplied.",
+          "carriedFrom": "2026-10-28"
         }
-      ],
-      "withdrawn": {
-        "worker": "a4453e0f-f3be-4570-b19c-05857a30ad2c",
-        "state": "not-applicable",
-        "at": "2026-10-28T22:05:33.532810+00:00",
-        "reason": "reviewer (sonnet): The claim that nothing is pushed to an external channel is contradicted by this context's own code: `src/api/twin/placement.ts` and `SentReplies.tsx`/`useChannelActivity.ts` handle drafts the Twin toolbar types into web-page boxes, and also treat approved outbox replies as 'real channel sends'. The "
-      }
+      ]
     },
     "dd45411d-8955-4579-906e-5a3b00ba16da/remote-capability-probing": {
       "context": "system-health",
@@ -45571,30 +45583,32 @@
       "subject": "docs-sync",
       "bundle": "software-engineering",
       "state": "unknown",
-      "evaluatedAt": "2026-11-04",
-      "evaluatedTs": "2026-11-04T01:10:34.260Z",
+      "evaluatedAt": "2026-11-15",
+      "evaluatedTs": "2026-11-15T03:34:34.508Z",
       "techniques": [
         {
           "technique": "source-doc-mapping",
           "verdict": "deviation",
-          "evidence": "scripts/docs/feature-doc-map.json:605 Renaming the file stripped its coverage: src/api/radio.ts (moved from plugins/radio/api) matches no sourceGlob. The overseer and live-roadmap entries map only the Rust half, not src/api/director.ts or src/api/liveRoadmap.ts."
+          "evidence": "scripts/docs/feature-doc-map.json:605 The radio entry still points at the pre-relocation feature dir and the backend, but not at src/api/radio.ts. The director entry (map lines 200-202) and live-roadmap entry (596-598) likewise cover only the Rust side, not src/api/director.ts or src/api/liveRoadmap.ts. Searching the map found 0 `src/stores/**`, `src/api/**` or `src/**` globs, so the top-level stores in this context are unmapped."
         },
         {
           "technique": "doc-rot-detection",
           "verdict": "deviation",
-          "evidence": "docs/features/radio.md:186 The coupled doc still links a file that does not exist (ls confirms it is gone; it now lives at src/api/radio.ts). This is the 'references a path that is gone' rot shape, and it survives in the tree, so nothing detected it."
+          "evidence": "docs/features/radio.md:186 The coupled doc still links a file that does not exist (ls confirms it is gone; it now lives at src/api/radio.ts). This is the 'references a path that is gone' rot shape, and it survives in the tree, so nothing detected it.",
+          "carriedFrom": "2026-11-04"
         },
         {
           "technique": "coupled-surface-inventory",
           "verdict": "deviation",
-          "evidence": "docs/features/live-roadmap/live-roadmap.md:163 The doc names this context's file as part of the surface it describes, but the doc's map entry (sourceGlobs sub_releases/** + live_roadmap.rs) does not list it, so the doc and the map disagree about what the surface includes."
+          "evidence": "docs/features/live-roadmap/live-roadmap.md:163 The doc names this context's file as part of the surface it describes, but the doc's map entry (sourceGlobs sub_releases/** + live_roadmap.rs) does not list it, so the doc and the map disagree about what the surface includes.",
+          "carriedFrom": "2026-11-04"
         }
       ],
       "withdrawn": {
-        "worker": "c5143240-0e3b-4c37-8d7e-ebb7eb6f2c16",
+        "worker": "8352d760-85fd-4d1e-b247-078e83d58d58",
         "state": "deviation",
-        "at": "2026-11-04T01:10:58.408304+00:00",
-        "reason": "reviewer (sonnet): The claims about the map and docs hold (radio.ts, director.ts and liveRoadmap.ts exist, no sourceGlob covers them, radio.md:186 links a path that is gone, and live-roadmap.md:163 names src/api/liveRoadmap.ts), but none of those files are in or called by the `stores` context. Nothing in src/stores re"
+        "at": "2026-11-15T03:38:40.451159+00:00",
+        "reason": "reviewer (sonnet): The map facts hold: no entry covers src/api/radio.ts, director.ts, liveRoadmap.ts or any src/stores/** file. But the anchor, src/api/radio.ts:4, is not one of this context's files, and the claim that the radio move stripped this context's files of their doc is wrong because the stores were never mov"
       }
     },
     "0f1b56ac-cd96-4355-993e-dc445a20e63e/hitl-approval": {
@@ -45726,37 +45740,37 @@
       "context": "vault-catalog-picker",
       "subject": "concurrency-guards",
       "bundle": "software-engineering",
-      "state": "unknown",
-      "evaluatedAt": "2026-11-04",
-      "evaluatedTs": "2026-11-04T02:19:50.217Z",
+      "state": "deviation",
+      "evaluatedAt": "2026-11-14",
+      "evaluatedTs": "2026-11-14T23:22:30.320Z",
+      "worker": "54bcf4c1-031e-4728-ab87-c4a6cfd5b20e",
       "techniques": [
         {
           "technique": "release-guarantees",
           "verdict": "deviation",
-          "evidence": "src/features/vault/sub_catalog/components/design/useCredentialDesignOrchestrator.ts:49 The guard is latched when the attempt begins, not when it completes. The cancel path (cleanup at the phase change) drops the result without releasing the latch, so no retry runs until reset(). The panel's own detect is a fallback, so this degrades rather than wedges."
+          "evidence": "src/features/vault/sub_catalog/components/design/useCredentialDesignOrchestrator.ts:49 Set on start and released only in resetAll (line 241), never on the effect's cancellation path. The cancelled work keeps the guard, which is the technique's \"operation sometimes never runs again\" failure."
         },
         {
           "technique": "attempt-attribution",
           "verdict": "conformant",
-          "evidence": "src/features/vault/sub_catalog/components/negotiator/NegotiatorPanel.tsx:40 Each effect run gets its own cancelled flag, which is checked at the write site, so a superseded detect cannot overwrite newer state. Gap: CliConnectionPanel's runInstallCheck/runVerify write setState with no attempt check."
+          "evidence": "src/features/vault/sub_catalog/components/picker/useRecipeIndicators.ts:46 A per-effect cancellation flag is checked right before the state write, so a superseded fetch is dropped at the write site (NegotiatorPanel.tsx:41 does the same). CliConnectionPanel's runInstallCheck/runVerify have no such check, but the UI state appears to serialize them."
         },
         {
-          "technique": "cache-value-not-handle",
+          "technique": "guard-key-design",
           "verdict": "conformant",
-          "evidence": "src/features/vault/sub_catalog/components/picker/useRecipeIndicators.ts:44 The module cache stores the settled Map value with a TTL, not a shared in-flight promise, so an abandoned caller cannot wedge later mounts."
+          "evidence": "src/features/vault/sub_catalog/components/picker/CliConnectionPanel.tsx:83 The once-only defaulting is keyed by connector label, and the comment at line 79 names the equivalence class (\"once per connector\") and the reason a broader key failed."
         },
         {
           "technique": "single-flight-primitives",
           "verdict": "conformant",
-          "evidence": "src/features/vault/sub_catalog/components/picker/CliConnectionPanel.tsx:271 The CLI credential save refuses a second caller through the saving flag and the disabled control. This is a per-site bespoke flag, not a shared keyed primitive."
+          "evidence": "src/features/vault/sub_catalog/components/picker/CliConnectionPanel.tsx:284 The second-caller policy for the CLI credential save is refuse (the control is disabled while saving), and the flag is released in finally at line 101. It is a per-instance scalar, not a shared registry."
+        },
+        {
+          "technique": "cache-value-not-handle",
+          "verdict": "not-applicable",
+          "evidence": "src/features/vault/sub_catalog/components/picker/useRecipeIndicators.ts:44 The module cache publishes the resolved value, not a promise. The precondition (a host that tears down continuations) does not hold in a browser JS runtime, so this is the technique's own \"when not\" case."
         }
-      ],
-      "withdrawn": {
-        "worker": "32dcab45-063f-4ab9-828e-9e8846f750d6",
-        "state": "deviation",
-        "at": "2026-11-04T02:20:23.238726+00:00",
-        "reason": "reviewer (sonnet): The claim is true in the code (the latch is set at useCredentialDesignOrchestrator.ts:49 and the cleanup cancels the in-flight result without releasing it). But that hook and NegotiatorPanel.tsx are not in the context's file list, and no picker file or the three design helper files import them. The "
-      }
+      ]
     },
     "3619ab0d-0367-43d0-b4eb-ec39c1302d65/mcp-tools": {
       "context": "vault-catalog-picker",
@@ -47492,16 +47506,22 @@
       "context": "glyph-persona-card",
       "subject": "proactive-nudges",
       "bundle": "software-engineering",
-      "state": "unknown",
-      "evaluatedAt": "2026-11-08",
-      "evaluatedTs": "2026-11-08T04:28:03.483Z",
-      "techniques": [],
-      "withdrawn": {
-        "worker": "d803e926-6ca7-4d4b-8850-3d96fbce14a3",
-        "state": "not-applicable",
-        "at": "2026-11-08T04:29:43.343038+00:00",
-        "reason": "reviewer (sonnet): The anchor (glyphLayoutTypes.ts:14) is an ordinary prop-interface line and does not itself show that machine-initiated contact is absent. The not-applicable rests only on a keyword grep, and the grep did not look for notification-channel terms. The sub_glyph tree contains notification-channel code ("
-      }
+      "state": "not-applicable",
+      "evaluatedAt": "2026-11-12",
+      "evaluatedTs": "2026-11-12T23:10:55.672Z",
+      "worker": "dee6f858-6f34-4b2b-8d7e-695ef8b48dc0",
+      "techniques": [
+        {
+          "technique": "trigger-evaluators",
+          "verdict": "not-applicable",
+          "evidence": "src/features/agents/sub_glyph/useRecipeStarters.ts:33 The matcher fires 300ms after the user stops typing (a keystroke debounce). It is not a background evaluator that watches state and decides to reach out."
+        },
+        {
+          "technique": "efficacy-feedback",
+          "verdict": "not-applicable",
+          "evidence": "src/features/agents/sub_glyph/contactSheet/cinema/useCinemaRecipes.ts:12 Impression, accept and dismiss telemetry exists, but it measures a suggestion the user asked for while composing, not a machine-initiated nudge. It is close in spirit, but the subject's precondition does not hold."
+        }
+      ]
     },
     "743a0ae5-b7d0-46a6-a915-cb82c7834bf8/runner-fleet": {
       "context": "fleet-monitor-shell",
@@ -49289,27 +49309,28 @@
       "context": "plugins-dev-tools-projects",
       "subject": "readiness-passports",
       "bundle": "software-engineering",
-      "state": "unknown",
-      "evaluatedAt": "2026-11-09",
-      "evaluatedTs": "2026-11-09T23:57:19.945Z",
+      "state": "not-applicable",
+      "evaluatedAt": "2026-11-11",
+      "evaluatedTs": "2026-11-11T22:14:15.594Z",
+      "worker": "ce95c20d-d0f5-4a77-b211-bcaf82190191",
       "techniques": [
         {
           "technique": "two-axis-readiness",
           "verdict": "not-applicable",
-          "evidence": "src/features/plugins/dev-tools/sub_projects/pipeline/standardsConfig.ts:9 No readiness axis is computed in this context; the passport lives in teams/sub_factory/passport."
+          "evidence": "src/features/plugins/dev-tools/sub_projects/pipeline/ProjectPipelineView.tsx:102 The surface shows declared policy, not an assessed readiness axis."
+        },
+        {
+          "technique": "fingerprint-provenance",
+          "verdict": "not-applicable",
+          "evidence": "src/features/plugins/dev-tools/sub_projects/pipeline/standardsConfig.ts:4 The stored artifact is the project's own declared config, not an assessment fingerprint."
         },
         {
           "technique": "named-vs-capability-metadata",
           "verdict": "not-applicable",
-          "evidence": "src/features/plugins/dev-tools/sub_projects/CrossProjectMetadataModal.tsx:389 There is a named tech-layer spread across projects, but it is descriptive catalog metadata, not a readiness fingerprint's descriptive skin. Line 382 also hides an empty distribution rather than rendering none/unknown, which would matter if this ever fed a passport."
+          "evidence": "src/features/plugins/dev-tools/sub_projects/CrossProjectMetadataModal.tsx:389 There is a named tech-layer spread across projects, but it is descriptive catalog metadata, not a readiness fingerprint's descriptive skin. Line 382 also hides an empty distribution rather than rendering none/unknown, which would matter if this ever fed a passport.",
+          "carriedFrom": "2026-11-09"
         }
-      ],
-      "withdrawn": {
-        "worker": "d0066858-2298-45a2-abe2-d8315f877c4d",
-        "state": "not-applicable",
-        "at": "2026-11-09T23:57:44.522427+00:00",
-        "reason": "reviewer (sonnet): The not-applicable anchor, standardsConfig.ts:9, is incidental. It says the standards config is shared with the team passport, which points toward a readiness input and does not show that the context computes no readiness. The absence claim rests only on a grep, and the terms searched (readiness, ru"
-      }
+      ]
     },
     "876c0b4e-6472-4544-a21b-56e7529fb6b3/agent-instruction-files": {
       "context": "vault-shared-vector",
@@ -49831,27 +49852,38 @@
       "context": "stores",
       "subject": "remote-capability-probing",
       "bundle": "software-engineering",
-      "state": "unknown",
-      "evaluatedAt": "2026-11-10",
-      "evaluatedTs": "2026-11-10T22:44:32.933Z",
+      "state": "not-applicable",
+      "evaluatedAt": "2026-11-14",
+      "evaluatedTs": "2026-11-14T22:32:50.555Z",
+      "worker": "04945683-7551-46fe-924a-4901674ebf57",
       "techniques": [
         {
           "technique": "advertised-support-is-not-evidence",
           "verdict": "not-applicable",
-          "evidence": "src/api/liveRoadmap.ts:4 No peer capability header is read; the roadmap read path has nothing to branch on."
+          "evidence": "src/api/liveRoadmap.ts:153 Whole-object IPC call. It reads no capability header and makes no fragment-support decision."
+        },
+        {
+          "technique": "degraded-rung-refusal-ceiling",
+          "verdict": "not-applicable",
+          "evidence": "src/api/liveRoadmap.ts:9 The fallback is shipped bundled content, not a whole-object transfer standing in for a fragment read, so no size ceiling is called for."
+        },
+        {
+          "technique": "verdict-basis-tagging",
+          "verdict": "not-applicable",
+          "evidence": "src/api/liveRoadmap.ts:95 These are fetch-failure classes, not per-feature capability rows of a hosted-platform report."
+        },
+        {
+          "technique": "buffer-by-access-latency-class",
+          "verdict": "not-applicable",
+          "evidence": "src/stores/i18nStore.ts:20 Fonts are loaded through a browser <link>. No file-shaped buffering layer spans stores at different distances."
         },
         {
           "technique": "the-probe-that-is-also-the-first-read",
           "verdict": "not-applicable",
-          "evidence": "src/stores/systemStore.ts:67 The composed slice's ensureP2pSupport probes the local build's compiled features, not a remote peer. The golden path assigns build-time presence elsewhere."
+          "evidence": "src/stores/systemStore.ts:67 The composed slice's ensureP2pSupport probes the local build's compiled features, not a remote peer. The golden path assigns build-time presence elsewhere.",
+          "carriedFrom": "2026-11-10"
         }
-      ],
-      "withdrawn": {
-        "worker": "ac53e63e-1e4f-4008-8cd7-8846fc205d32",
-        "state": "not-applicable",
-        "at": "2026-11-10T22:45:13.525807+00:00",
-        "reason": "reviewer (sonnet): The verdict rests on src/api/liveRoadmap.ts, which nothing under src/stores imports (it is used only from features/home/sub_releases), so the anchor belongs to another context. The other anchor, systemStore.ts:67, is only the createNetworkSlice spread. liveRoadmap.ts:4 is a doc-comment line that doe"
-      }
+      ]
     },
     "7e214a7d-44c6-4e6c-8b54-b30f4483ce12/eval-harness": {
       "context": "teams-factory-passport-improve",
@@ -49987,6 +50019,1021 @@
       "evaluatedTs": "2026-11-10T23:14:42.497Z",
       "worker": "b0b0068a-9cbe-434d-9140-22d2449baefa",
       "techniques": []
+    },
+    "33a96a83-6adc-42f7-b57c-839382bcef54/guest-execution-bounding": {
+      "context": "commands-curator",
+      "subject": "guest-execution-bounding",
+      "bundle": "software-engineering",
+      "state": "not-applicable",
+      "evaluatedAt": "2026-11-11",
+      "evaluatedTs": "2026-11-11T22:02:13.714Z",
+      "worker": "cecd0016-7a7d-44b9-bee8-12b7ff6e2bc4",
+      "techniques": [
+        {
+          "technique": "terminate-from-outside-when-you-cannot-count",
+          "verdict": "not-applicable",
+          "evidence": "src-tauri/src/commands/curator/process.rs:25 This is a deadline on a child node process, which the OS can kill without killing the host. That is the subprocess-lifecycle neighbour's ground, not an in-process engine termination handle."
+        }
+      ],
+      "registryProposal": "The golden path's scope section names untrusted-extension-host and the register-machine subject as neighbours but not subprocess-lifecycle. A one-line boundary would help: a host that runs guest work in a child process is bounded by that subject, because the OS can kill the child without killing the host. Without that line, a wall-clock timeout on a spawned node script could be mis-scored as terminate-from-outside here."
+    },
+    "fbfcd99a-a333-42da-b85e-2ec1f560b4be/optional-dependency-degradation": {
+      "context": "agents-connectors",
+      "subject": "optional-dependency-degradation",
+      "bundle": "software-engineering",
+      "state": "deviation",
+      "evaluatedAt": "2026-11-11",
+      "evaluatedTs": "2026-11-11T22:10:11.740Z",
+      "worker": "194e0694-be09-45b1-9dbf-ee4ab726f163",
+      "techniques": [
+        {
+          "technique": "absent-degrades-malformed-fails-fast",
+          "verdict": "deviation",
+          "evidence": "src/features/agents/sub_connectors/libs/useConnectorStatuses.ts:127 Breaks the rule 'fallbacks attach to defaults, not to configuration'. A dangling explicit link takes the same auto-match path as no link at all, and the row does not record whether its credential was supplied or defaulted. useUnfulfilledCredentials.ts:66 does list the slot as unfulfilled, so the banner and the row disagree."
+        },
+        {
+          "technique": "capability-honest-refusal",
+          "verdict": "conformant",
+          "evidence": "src/features/agents/sub_connectors/libs/connectorTypes.ts:123 An outage (connect, DNS or timeout) gets its own readiness state instead of being folded into 'unhealthy'. 'unverifiable' (no probe exists) also stays separate from 'healthy'. Both tokens come from the generated HealthProbeState union (line 11), so the vocabulary has one authority."
+        },
+        {
+          "technique": "probe-the-grant-not-the-config",
+          "verdict": "conformant",
+          "evidence": "src/features/agents/sub_connectors/libs/connectorTypes.ts:124 Only a probe that actually verified the credential reads as healthy. A linked credential with no probe result stays 'linked_untested' (line 109). One caveat: isExecutionReady (line 136) still gates on the link alone, by documented design."
+        }
+      ],
+      "registryProposal": "The provenance rule ('a fallback belongs to a value you chose, never to one the operator chose') is written for addresses and environment values. It also applies to user-chosen bindings stored as data, such as a link from a slot to a credential that falls back to an auto-match once the linked record is deleted. An example of a dangling explicit reference would help seats recognise this shape."
+    },
+    "959baa73-f18f-42c8-8569-466939b9050d/readiness-passports": {
+      "context": "notepad-plan",
+      "subject": "readiness-passports",
+      "bundle": "software-engineering",
+      "state": "deviation",
+      "evaluatedAt": "2026-11-11",
+      "evaluatedTs": "2026-11-11T22:14:15.594Z",
+      "worker": "ce95c20d-d0f5-4a77-b211-bcaf82190191",
+      "techniques": [
+        {
+          "technique": "fingerprint-provenance",
+          "verdict": "deviation",
+          "evidence": "src/features/notepad/plan/shipReadinessPublish.ts:181 The stamp has one document-level time and no binding to the observed state or the instrument. Kept entries inherit a fresh publishedAt. A version mismatch returns [] at line 156 and the next write replaces the store, so there is no migrate-on-read."
+        },
+        {
+          "technique": "audit-the-live-system-not-the-plan",
+          "verdict": "conformant",
+          "evidence": "src/features/notepad/plan/useProjectPlan.ts:170 Context tone and the ship verdict come from live Sentry errors and KPI wiring, not from the plan or the operator's ratings. Unwired monitoring is null, not zero."
+        },
+        {
+          "technique": "blocker-rollups",
+          "verdict": "not-applicable",
+          "evidence": "src/features/notepad/plan/useProjectPlan.ts:97 The surface is scoped to one project. Its blocker lines (line 203) are per-feature, and there is no portfolio to roll up across."
+        }
+      ]
+    },
+    "3c749d5b-3169-4ea8-8faa-98558f9b5df5/test-input-generation": {
+      "context": "shared-components-forms",
+      "subject": "test-input-generation",
+      "bundle": "software-engineering",
+      "state": "deviation",
+      "evaluatedAt": "2026-11-11",
+      "evaluatedTs": "2026-11-11T22:30:33.122Z",
+      "worker": "bd061630-8898-442c-9b35-81958d416f53",
+      "techniques": [
+        {
+          "technique": "negative-space-generation",
+          "verdict": "deviation",
+          "evidence": "src/features/shared/components/forms/NumberStepper.tsx:192 NumberStepper.test.tsx is the only test file that names NumberStepper. It tests the accept path and clamping ('999' at test line 93, '' at line 87), but never a non-numeric draft like 'abc', and never near-boundary inputs Number() accepts unexpectedly ('1e3', '0x10', 'Infinity'). The rejection surface is untested. The parseHex tests in ColorPicker.test.tsx do include near-boundary rejects ('fff', '#ggg'), so the colour parser does better here."
+        }
+      ],
+      "registryProposal": "Most of this subject's techniques assume a randomized or fuzz generator already exists. Small UI-component suites built only from hand-picked examples have no technique saying when a single example that stands in for a general property (e.g. 'no float drift' from one case) should become an enumerated or generated input set. Adding a use_when for example-only suites would let such contexts be judged instead of left unread."
+    },
+    "b4439e30-fcff-4095-97dd-d9d7da2247dd/voice-io": {
+      "context": "settings-portability",
+      "subject": "voice-io",
+      "bundle": "software-engineering",
+      "state": "not-applicable",
+      "evaluatedAt": "2026-11-11",
+      "evaluatedTs": "2026-11-11T22:39:22.533Z",
+      "worker": "5d3d3717-e661-4d09-aaf1-1a089e463519",
+      "techniques": []
+    },
+    "738f591b-60e9-4701-b786-cf868db66c51/voice-io": {
+      "context": "notepad-editor",
+      "subject": "voice-io",
+      "bundle": "software-engineering",
+      "state": "not-applicable",
+      "evaluatedAt": "2026-11-11",
+      "evaluatedTs": "2026-11-11T22:39:22.533Z",
+      "worker": "5d3d3717-e661-4d09-aaf1-1a089e463519",
+      "techniques": []
+    },
+    "c413de7d-1182-4abc-8a08-9c8832254c62/voice-io": {
+      "context": "overview-director",
+      "subject": "voice-io",
+      "bundle": "software-engineering",
+      "state": "not-applicable",
+      "evaluatedAt": "2026-11-11",
+      "evaluatedTs": "2026-11-11T22:39:22.533Z",
+      "worker": "5d3d3717-e661-4d09-aaf1-1a089e463519",
+      "techniques": []
+    },
+    "e0563a39-fb7e-485f-a698-f9c4dc1004a7/eval-harness": {
+      "context": "triggers-test",
+      "subject": "eval-harness",
+      "bundle": "software-engineering",
+      "state": "not-applicable",
+      "evaluatedAt": "2026-11-11",
+      "evaluatedTs": "2026-11-11T22:53:08.086Z",
+      "worker": "6da3932e-bf54-4251-a493-69bee39c9d60",
+      "techniques": []
+    },
+    "d3346f2c-d747-4d85-b6e6-c1450da57ec9/generated-workflow-candidates": {
+      "context": "template-gallery-modals",
+      "subject": "generated-workflow-candidates",
+      "bundle": "software-engineering",
+      "state": "not-applicable",
+      "evaluatedAt": "2026-11-15",
+      "evaluatedTs": "2026-11-15T22:21:56.156Z",
+      "worker": "35943117-fa45-4df2-aa8e-3bdad742c217",
+      "techniques": [
+        {
+          "technique": "two-tier-data-statistics",
+          "verdict": "not-applicable",
+          "evidence": "src/features/templates/sub_generated/gallery/modals/RebuildModal.tsx:24 The rebuild reads a user direction, not dataset statistics. No analysis stage exists."
+        },
+        {
+          "technique": "stage-level-result-caching",
+          "verdict": "not-applicable",
+          "evidence": "src/features/templates/sub_generated/gallery/modals/RebuildModal.tsx:7 This layer only renders an externally managed rebuild phase. There is no analyze-generate-train-select runner here."
+        },
+        {
+          "technique": "score-keyed-candidate-selection",
+          "verdict": "not-applicable",
+          "evidence": "src/features/templates/sub_generated/gallery/modals/OverviewTab.tsx:196 The scores here are display-only design and quality scores on one template. Nothing selects among trained candidates."
+        }
+      ]
+    },
+    "b38217f2-397e-49a7-ac32-4cce440c7e74/generated-workflow-candidates": {
+      "context": "template-shared-primitives",
+      "subject": "generated-workflow-candidates",
+      "bundle": "software-engineering",
+      "state": "not-applicable",
+      "evaluatedAt": "2026-11-11",
+      "evaluatedTs": "2026-11-11T22:59:37.297Z",
+      "worker": "9659ad8a-bf78-46f3-8e6a-1ae0a83c0701",
+      "techniques": []
+    },
+    "e76afaf6-ba3b-4341-b1ad-f444f08da8b8/generated-workflow-candidates": {
+      "context": "template-adoption-questionnaire",
+      "subject": "generated-workflow-candidates",
+      "bundle": "software-engineering",
+      "state": "not-applicable",
+      "evaluatedAt": "2026-11-11",
+      "evaluatedTs": "2026-11-11T22:59:37.297Z",
+      "worker": "9659ad8a-bf78-46f3-8e6a-1ae0a83c0701",
+      "techniques": []
+    },
+    "2418ddaf-0e6e-446f-968f-28a4bf6e7120/generated-workflow-candidates": {
+      "context": "n8n-wizard-orchestration",
+      "subject": "generated-workflow-candidates",
+      "bundle": "software-engineering",
+      "state": "not-applicable",
+      "evaluatedAt": "2026-11-11",
+      "evaluatedTs": "2026-11-11T22:59:37.297Z",
+      "worker": "9659ad8a-bf78-46f3-8e6a-1ae0a83c0701",
+      "techniques": []
+    },
+    "0dabb588-48ce-4c35-b425-c344fd723ce7/delivery-guarantees": {
+      "context": "triggers-triggers",
+      "subject": "delivery-guarantees",
+      "bundle": "software-engineering",
+      "state": "deviation",
+      "evaluatedAt": "2026-11-12",
+      "evaluatedTs": "2026-11-12T22:02:32.589Z",
+      "worker": "a84c5cf6-1b5b-4524-a9f0-780276ac846a",
+      "techniques": [
+        {
+          "technique": "atomic-claiming",
+          "verdict": "conformant",
+          "evidence": "src-tauri/db/src/repos/resources/triggers/fires.rs:134 Resolving a held fire is one conditional compare-and-swap that only one caller can win, and the command publishes only when it wins (won_cas). A double-click cannot fire the event twice."
+        },
+        {
+          "technique": "co-transactional-consume",
+          "verdict": "deviation",
+          "evidence": "src-tauri/src/commands/tools/triggers.rs:204 The consume (the status CAS) and its only effect (event_repo::publish into the same SQLite pool, line 210) run as two separate commits. A transaction-taking publish_in exists at events.rs:201, so the two could be one commit."
+        },
+        {
+          "technique": "marker-certifies-what-was-done",
+          "verdict": "deviation",
+          "evidence": "src-tauri/src/commands/tools/triggers.rs:210 The 'approved' marker is written before this effect and does not depend on it succeeding. A publish error leaves an approved fire with no event, and the status != 'pending' early-out blocks any retry."
+        },
+        {
+          "technique": "non-delivery-ledgers",
+          "verdict": "conformant",
+          "evidence": "src-tauri/db/src/repos/resources/triggers/fires.rs:119 Discarding a held fire leaves the row in place, marked 'rejected' with resolved_at, and that is written at the decision site. Caveat: the UI forgets the row and only shows a toast, so the user never sees the skip again."
+        },
+        {
+          "technique": "dead-letter-design",
+          "verdict": "deviation",
+          "evidence": "src/features/triggers/hooks/useTriggerHistory.ts:130 Replaying a (failed) execution from the history redrives it as a brand-new execution with a random idempotency key. It never sets retry_of_execution_id, although PersonaExecution has that field, so the redrive loses its lineage to the original failure."
+        }
+      ]
+    },
+    "77b8c703-0803-42bc-808a-f255725cc293/dependency-declaration": {
+      "context": "vault-dependency-graph",
+      "subject": "dependency-declaration",
+      "bundle": "software-engineering",
+      "state": "not-applicable",
+      "evaluatedAt": "2026-11-12",
+      "evaluatedTs": "2026-11-12T22:11:24.735Z",
+      "worker": "cf5c6685-388d-461d-a9bd-56a743b4236f",
+      "techniques": [
+        {
+          "technique": "progressive-resolution",
+          "verdict": "not-applicable",
+          "evidence": "src/features/vault/sub_dependencies/CredentialRelationshipGraph.tsx:44 The whole edge set is fetched up front for display. It is a runtime view snapshot, not a stored or committed closure standing in for anyone's declarations, so the enumerate-or-traverse choice and the reaper/currency check it calls for have nothing to apply to here."
+        },
+        {
+          "technique": "logical-name-or-address",
+          "verdict": "not-applicable",
+          "evidence": "src/features/vault/sub_dependencies/credentialGraph.ts:384 The only name lookup in the context picks a connector's display colour, with a fallback colour if none is found. It is not a reference-resolution layer that decides which artifact a dependency points to."
+        },
+        {
+          "technique": "declaration-invariants",
+          "verdict": "not-applicable",
+          "evidence": "src/features/vault/sub_dependencies/credentialGraph.ts:440 Link types (tool_connector/event_trigger/audit_log) arrive already attached to each edge from the backend. Where the declaration lives, and who writes it, is decided in the persona config and db repo, not here."
+        }
+      ],
+      "registryProposal": "The context matcher seems to have paired this subject with the context because of the word 'dependencies' in its name (sub_dependencies, a credential relationship graph). That is a domain meaning of dependency (which agent uses which credential), not the software meaning (how a unit declares its requirements). Weighting the subject's own vocabulary (manifest, resolver, declaration, import) above the bare token 'dependency' would avoid this false match."
+    },
+    "e4b48fb7-3763-4955-8ea9-01fd48aa0cf7/digest-bound-operator-writes": {
+      "context": "commands-contest",
+      "subject": "digest-bound-operator-writes",
+      "bundle": "software-engineering",
+      "state": "not-applicable",
+      "evaluatedAt": "2026-11-12",
+      "evaluatedTs": "2026-11-12T22:13:51.328Z",
+      "worker": "add1c983-813d-4daf-9667-f97b090dd169",
+      "techniques": [
+        {
+          "technique": "plan-twice-run-if-unchanged",
+          "verdict": "not-applicable",
+          "evidence": "src-tauri/src/commands/contest/node.rs:1 The server builds the instrument argv from the owner's intent (keys/note) and runs it locally in the project root. There is no remote state that can move between preview and click, and no preview of commands that a confirm must match."
+        },
+        {
+          "technique": "record-before-each-command",
+          "verdict": "not-applicable",
+          "evidence": "src-tauri/src/commands/contest/node.rs:139 The commands are local child-process runs of the contest instrument, not sends to an external system, so there is no external effect to record before it happens."
+        },
+        {
+          "technique": "preview-id-claim-and-recall",
+          "verdict": "not-applicable",
+          "evidence": "src-tauri/src/commands/contest/preview.rs:19 'Preview' here is a read-only loopback route for viewing variants, not a staged write with an id to claim. Concurrency uses an in-memory ChainClaim per contest dir, which is a different concern."
+        },
+        {
+          "technique": "unretried-write-unknown-outcome",
+          "verdict": "not-applicable",
+          "evidence": "src-tauri/src/commands/contest/decide.rs:10 Decide retries are local and guarded by reading back what is on disk (contest.json shortlist, child contest.json). No remote write can be sent and left unanswered."
+        },
+        {
+          "technique": "precondition-token-on-every-write",
+          "verdict": "not-applicable",
+          "evidence": "src-tauri/src/commands/contest/decide.rs:4 The only write outside the arena is the owner's local Obsidian vault, through the generic mirror sink, and it has no remote version token. That sink belongs to another context and is not judged here."
+        }
+      ]
+    },
+    "33a96a83-6adc-42f7-b57c-839382bcef54/earned-autonomy-tiers": {
+      "context": "commands-curator",
+      "subject": "earned-autonomy-tiers",
+      "bundle": "software-engineering",
+      "state": "deviation",
+      "evaluatedAt": "2026-11-12",
+      "evaluatedTs": "2026-11-12T22:23:43.608Z",
+      "worker": "2c2857a8-84a7-4acd-89a9-188df241e73f",
+      "techniques": [
+        {
+          "technique": "effective-tier-is-the-lowest-bound",
+          "verdict": "deviation",
+          "evidence": "src-tauri/src/commands/curator/tick.rs:768 The effective level is one settings lookup with no minimum over record, class ceiling or lease. policy.rs falls back to L0 for an unparseable value, which is the bottom rung rather than a refusal, and the level is only recorded, not enforced as a gate."
+        },
+        {
+          "technique": "asymmetric-promotion-and-demotion",
+          "verdict": "deviation",
+          "evidence": "src-tauri/src/commands/curator/dispatch.rs:283 Hands-off push is granted by a constant dated authorization (AUTHORIZED_BY/AUTHORIZED_ON). No tripwire anywhere in curator commands or engine/curator demotes a class when its commit is reverted or a finding reopens."
+        },
+        {
+          "technique": "recomputable-promotion-trial",
+          "verdict": "deviation",
+          "evidence": "src-tauri/src/commands/curator/dispatch.rs:71 The standing rests on a person's dated grant with no record, window, minimum count or bound attached. Levels are raised by editing settings, not by clearing a recomputable bar. The 'When not to use it' carve-out (a one-off grant with an expiry) does not apply: there is no expiry and the work lands on shared branches."
+        },
+        {
+          "technique": "shadow-next-rung",
+          "verdict": "deviation",
+          "evidence": "src-tauri/src/commands/curator/tick.rs:785 The dispatch record stores only the level that authorised the run. No counterfactual one-rung-up decision is pre-registered or scored later."
+        },
+        {
+          "technique": "demotion-attribution-integrity",
+          "verdict": "not-applicable",
+          "evidence": "src-tauri/src/commands/curator/tick.rs:769 A gate-minted dispatch id that could key attribution exists, but no tripwire consumes it, so there is no demotion to attribute. The real gap is the missing tripwire, already counted under asymmetric-promotion-and-demotion."
+        }
+      ]
+    },
+    "e0563a39-fb7e-485f-a698-f9c4dc1004a7/feed": {
+      "context": "triggers-test",
+      "subject": "feed",
+      "bundle": "software-engineering",
+      "state": "deviation",
+      "evaluatedAt": "2026-11-12",
+      "evaluatedTs": "2026-11-12T22:32:51.524Z",
+      "worker": "ea8856da-6555-4a24-8313-da6452c207a0",
+      "techniques": [
+        {
+          "technique": "feed-retention",
+          "verdict": "deviation",
+          "evidence": "src/features/triggers/sub_shared/EventHistoryModal.tsx:66 A count cap is a horizon. The list ends silently with no 'showing last 100' statement, and changeCount from changeActivity is never used to detect truncation. The sibling call listImpactRuns(entry.id, 200) at :76 caps runs across ALL firings, so older firings can render with no impact runs when their runs actually fell past the cap: truncation spelled as absence. No reaper is declared for shared_event_firings either, but its rows are seeded from a code-generated ledger, so unbounded growth is not the live risk here."
+        },
+        {
+          "technique": "reverse-chronology-semantics",
+          "verdict": "conformant",
+          "evidence": "src-tauri/db/src/repos/communication/shared_events.rs:230 The history is ordered by an authority-minted per-slug seq, assigned under an Immediate transaction in insert_firing. The client renders it in server order with no re-sort (EventHistoryModal.tsx:133 `{changes.map((c) => {`), and time is shown as 'Detected <RelativeTime>' with an absolute-time tooltip. Caveats: no UNIQUE(slug, seq) constraint backs the total order, and there are no day dividers."
+        },
+        {
+          "technique": "live-prepend",
+          "verdict": "not-applicable",
+          "evidence": "src/features/triggers/sub_shared/EventHistoryModal.tsx:91 The modal loads once per opened feed and refetches only on an explicit retry (reloadKey). Nothing arrives live, so there is no prepend, scroll anchoring or reconnect seam to manage."
+        },
+        {
+          "technique": "event-clustering",
+          "verdict": "not-applicable",
+          "evidence": "src-tauri/db/src/repos/communication/shared_events.rs:165 Firings are curated API-change events baked from a ledger, roughly one per release, so no busy producer can drown the history. Clustering's precondition does not hold."
+        }
+      ],
+      "registryProposal": "The 'a length cap is a horizon' rule currently sits in live-prepend's session-scoped-wall section, but it applies equally to non-live, fetch-capped history views like this one. It could be stated in feed-retention's 'The horizon is visible' section so it is reachable when live-prepend does not apply."
+    },
+    "5e531c95-b6d9-46f5-a33d-d07001fee61e/metric-forecasting": {
+      "context": "overview-shared-libs",
+      "subject": "metric-forecasting",
+      "bundle": "software-engineering",
+      "state": "not-applicable",
+      "evaluatedAt": "2026-11-12",
+      "evaluatedTs": "2026-11-12T22:49:46.509Z",
+      "worker": "fedd99c5-b05f-415d-8277-304b4c16671c",
+      "techniques": [
+        {
+          "technique": "horizon-caps-and-flat-bands",
+          "verdict": "not-applicable",
+          "evidence": "src/features/overview/libs/computeTrends.ts:22 A 'stable' band exists, but it applies to an observed period-over-period % change, not to a fitted slope or a projection horizon."
+        },
+        {
+          "technique": "trend-fitting-and-anchoring",
+          "verdict": "not-applicable",
+          "evidence": "src/features/overview/libs/computeTrends.ts:124 The 'trend' is a ratio of two observed sums or averages. There is no regression and no projected ray."
+        },
+        {
+          "technique": "projection-presentability-gates",
+          "verdict": "not-applicable",
+          "evidence": "src/features/overview/libs/computeTrends.ts:56 This gate refuses a comparison when there is no prior period. It does not gate a forecast; no forecast exists here."
+        }
+      ]
+    },
+    "19f3a6a0-f733-47d1-94b4-a1256c8a92fc/model-composed-workspace": {
+      "context": "glyph-command-panel",
+      "subject": "model-composed-workspace",
+      "bundle": "software-engineering",
+      "state": "not-applicable",
+      "evaluatedAt": "2026-11-12",
+      "evaluatedTs": "2026-11-12T22:53:11.008Z",
+      "worker": "c531826b-f1b7-4067-b9fe-2d84eb3e32d0",
+      "techniques": [
+        {
+          "technique": "answer-form-routing",
+          "verdict": "not-applicable",
+          "evidence": "src/features/agents/sub_glyph/commandPanel/composer/ComposerPickerShell.tsx:2 The picker shell is opened by the user. No model decides between prose, card, pane or workspace."
+        },
+        {
+          "technique": "arrangement-memory",
+          "verdict": "not-applicable",
+          "evidence": "src/features/agents/sub_glyph/commandPanel/composer/useOnOpen.ts:10 The draft that is preserved is the operator's own picker selection, not a user arrangement protected against model recomposition."
+        },
+        {
+          "technique": "reversible-screen-ops",
+          "verdict": "not-applicable",
+          "evidence": "src/features/agents/sub_glyph/commandPanel/composer/ComposerConnectorsPickerModal.tsx:53 Screen changes come from user clicks that seed and apply a local draft. The model issues no screen verbs that would need undo or stop-restore."
+        },
+        {
+          "technique": "composition-motion",
+          "verdict": "not-applicable",
+          "evidence": "src/features/agents/sub_glyph/commandPanel/composer/ComposerPickerShell.tsx:14 The motion is a modal fade/scale on user open. There is no model-placed or streamed composition to animate."
+        }
+      ]
+    },
+    "1ff7809a-171b-4baa-9c9b-12d888b017f0/native-document-format": {
+      "context": "agents-editor",
+      "subject": "native-document-format",
+      "bundle": "software-engineering",
+      "state": "not-applicable",
+      "evaluatedAt": "2026-11-12",
+      "evaluatedTs": "2026-11-12T22:56:21.620Z",
+      "worker": "ff2b0dec-945d-4ee7-9a5f-c1a9782ae4dc",
+      "techniques": [
+        {
+          "technique": "format-generations-are-declared",
+          "verdict": "not-applicable",
+          "evidence": "src/features/agents/sub_editor/components/ShareAgentButton.tsx:49 The only file that leaves the machine, the .persona.json bundle, is built by the Rust command gallery_publish_persona. This context only triggers it, so the bundle's generation stamp cannot be judged here."
+        },
+        {
+          "technique": "serialization-is-locale-free",
+          "verdict": "not-applicable",
+          "evidence": "src/features/agents/sub_editor/libs/useEditorSave.ts:49 The only serialization here is a model_profile JSON blob stored in a DB column, not a document file. JSON.stringify does not depend on locale anyway."
+        }
+      ]
+    },
+    "4810daf8-0549-4899-95d2-99c81cde6455/observability-telemetry": {
+      "context": "overview-observability",
+      "subject": "observability-telemetry",
+      "bundle": "software-engineering",
+      "state": "conformant",
+      "evaluatedAt": "2026-11-12",
+      "evaluatedTs": "2026-11-12T22:59:28.129Z",
+      "worker": "002b496e-d836-415c-9c2a-378985e6af35",
+      "techniques": [
+        {
+          "technique": "log-architecture",
+          "verdict": "conformant",
+          "evidence": "src/features/overview/sub_observability/components/AlertRulesPanel.tsx:56 Every failure record in the context goes through one door, tagged with a stable origin name ('<Component>:<op>'). The error and stack travel as structured fields (silentCatch logs { error, stack }). grep found 0 console.* calls across the context, so there are no private diaries."
+        },
+        {
+          "technique": "remote-telemetry-economics",
+          "verdict": "conformant",
+          "evidence": "src/features/overview/sub_observability/libs/useGlobalAlertEvaluator.ts:74 The always-on 60 s loop (line 81) sends its failure to silentCatch, which records a breadcrumb plus recordSwallow (per-tag aggregation with sampled capture), not Sentry.captureException. A backend that stays down therefore does not become a metronome event, and the loop has a client-side limiter."
+        },
+        {
+          "technique": "diagnostic-access",
+          "verdict": "conformant",
+          "evidence": "src/features/overview/sub_observability/components/IpcPerformancePanel.tsx:20 The in-product viewer over the app's own IPC self-records reads the actual ring store (useSyncExternalStore on subscribeIpcMetrics), not a cached copy, which satisfies gate-sees-target. SystemTraceViewer likewise reads useSystemTraces and offers a clear action. The crash-log viewer and log-disk accounting live in a different context (overview/components/health)."
+        },
+        {
+          "technique": "rotation-and-retention",
+          "verdict": "not-applicable",
+          "evidence": "src/features/overview/sub_observability/components/IpcPerformancePanel.tsx:8 The context creates no log file or record store; it imports the in-memory stores it shows. Their bounds are owned in src/lib (ipcMetrics RING_SIZE = 500; systemTrace MAX_COMPLETED_TRACES = 100), not here."
+        }
+      ],
+      "registryProposal": "The subject's use_when terms ('observability', 'health', 'stream') pull in operator-facing domain-observability dashboards like this one, whose overlap with the recording-infrastructure subject is only their call sites and viewers. A technique-level note that separates 'viewer of self-records' (in scope for diagnostic-access) from 'dashboard over domain metrics' (alerting/metrics-rollups) would keep future verdicts on such contexts from being thin."
+    },
+    "a8857307-216c-46e0-9571-e05e8cf06112/optional-dependency-degradation": {
+      "context": "agents-components-allpersonas",
+      "subject": "optional-dependency-degradation",
+      "bundle": "software-engineering",
+      "state": "unknown",
+      "evaluatedAt": "2026-11-12",
+      "evaluatedTs": "2026-11-12T23:01:51.418Z",
+      "techniques": [
+        {
+          "technique": "absent-degrades-malformed-fails-fast",
+          "verdict": "not-applicable",
+          "evidence": "src/features/agents/components/create/useTemplateIntentMatch.ts:6 Tunables here are compile-time constants. Nothing is read from the environment, so the absent-versus-malformed branch never comes up."
+        },
+        {
+          "technique": "guarded-singleton-accessor",
+          "verdict": "not-applicable",
+          "evidence": "src/features/agents/components/allPersonas/PersonaOverviewActions.tsx:22 Data arrives through the Zustand store over Tauri IPC. No module-scope client is built from configuration that might be missing."
+        },
+        {
+          "technique": "capability-honest-refusal",
+          "verdict": "not-applicable",
+          "evidence": "src/features/agents/components/allPersonas/DirectorPanel.tsx:25 The one conditional surface hides itself when the Director persona has not been seeded. That is a data or tier condition, not a missing external dependency, so no route has to refuse."
+        },
+        {
+          "technique": "misconfiguration-never-reaches-a-fallback",
+          "verdict": "not-applicable",
+          "evidence": "src/features/agents/components/create/useTemplateIntentMatch.ts:52 The matcher is a local DB query with no provider or roster configuration. When it fails, the hook falls back to an empty list (line 60), which is a failure-not-empty-success question rather than a configuration mask."
+        }
+      ],
+      "withdrawn": {
+        "worker": "1bd6a328-5b0d-4ace-bcd9-5363b25b999c",
+        "state": "not-applicable",
+        "at": "2026-11-12T23:02:21.021318+00:00",
+        "reason": "reviewer (sonnet): The claim that useTemplateIntentMatch.ts:52 is the only call past the persona store is false, so the anchor is incidental: the context also calls listPersonas, resolveEffectiveConfigBulk, listDirectorScoreTrends, exportPersona and duplicatePersona. PersonaConfigPanel.tsx also reads per-capability mo"
+      }
+    },
+    "1d3f934a-fae4-4cc8-a55c-a098b77b0bee/pipeline-authoring": {
+      "context": "execution-replay",
+      "subject": "pipeline-authoring",
+      "bundle": "software-engineering",
+      "state": "not-applicable",
+      "evaluatedAt": "2026-11-12",
+      "evaluatedTs": "2026-11-12T23:08:06.902Z",
+      "worker": "5ca7d3fd-caa0-4434-b97f-77a4fa7c18bd",
+      "techniques": [
+        {
+          "technique": "runtime-pipeline-generation",
+          "verdict": "not-applicable",
+          "evidence": "src/features/agents/sub_executions/replay/PipelineWaterfall.tsx:3 Its stages are fixed execution-trace spans that are only displayed. No plan is generated."
+        },
+        {
+          "technique": "change-scoped-work-selection",
+          "verdict": "not-applicable",
+          "evidence": "src/features/agents/sub_executions/replay/fetchReplayLines.ts:19 It replays one execution's stored log lines. No work is selected based on what a change touched."
+        },
+        {
+          "technique": "foreign-config-replay",
+          "verdict": "not-applicable",
+          "evidence": "src/features/agents/sub_executions/replay/fetchReplayLines.ts:22 This \"replay\" pages through stdout. It does not replay another tool's config matcher."
+        },
+        {
+          "technique": "human-checkpoints-in-a-pipeline",
+          "verdict": "not-applicable",
+          "evidence": "src/features/agents/sub_executions/replay/PipelineWaterfall.tsx:3 It is a read-only review view with no approval or checkpoint nodes. The approval and checkpoint searches found no matches."
+        },
+        {
+          "technique": "pipeline-plan-auditability",
+          "verdict": "not-applicable",
+          "evidence": "src/features/agents/sub_executions/replay/PipelineWaterfall.tsx:3 It audits an agent run's trace, not a generated CI plan."
+        }
+      ]
+    },
+    "208f50de-5d3b-4345-9fed-1c106a7a36e9/production-trace-scoring": {
+      "context": "execution-detail-inspector",
+      "subject": "production-trace-scoring",
+      "bundle": "llm-observability",
+      "state": "not-applicable",
+      "evaluatedAt": "2026-11-14",
+      "evaluatedTs": "2026-11-14T22:01:39.051Z",
+      "worker": "25e7ab20-056c-454a-bbce-280b28b4db5c",
+      "techniques": [
+        {
+          "technique": "error-analysis-first-taxonomy",
+          "verdict": "not-applicable",
+          "evidence": "src/features/agents/sub_executions/detail/ErrorExplanationCard.tsx:46 The failure explanation comes from a fixed classifier (errorPipeline), not from a judge rubric, so there is no rubric here to derive from traces."
+        }
+      ]
+    },
+    "208f50de-5d3b-4345-9fed-1c106a7a36e9/prompt-safety": {
+      "context": "execution-detail-inspector",
+      "subject": "prompt-safety",
+      "bundle": "software-engineering",
+      "state": "deviation",
+      "evaluatedAt": "2026-11-14",
+      "evaluatedTs": "2026-11-14T22:11:44.400Z",
+      "worker": "5b3461a1-00e7-4ac8-ad28-032e3f2f7df4",
+      "techniques": [
+        {
+          "technique": "output-sanitization",
+          "verdict": "deviation",
+          "evidence": "src/features/agents/sub_executions/detail/inspector/TraceInspector.tsx:303 Violates 'mask at every egress, not at one': ErrorExplanationCard.tsx:45 masks the run error, but span errors render raw. Markup is handled well elsewhere in the context (hljs output goes through a DOMPurify span/class allowlist at HighlightedJsonBlock.tsx:30, memories go through stripHtml at ExecutionMemories.tsx:64/66), and the log viewer receives lines already scrubbed by sanitize_secrets in get_execution_log_lines."
+        },
+        {
+          "technique": "model-output-as-untrusted",
+          "verdict": "not-applicable",
+          "evidence": "src/features/agents/sub_executions/detail/ErrorExplanationCard.tsx:46 The explanation and its action come from a deterministic classifier, not a model, and the only action is a closed switch over three navigate targets. No model output drives an operation in this context."
+        },
+        {
+          "technique": "input-caps-and-clamps",
+          "verdict": "not-applicable",
+          "evidence": "src/features/agents/sub_executions/detail/inspector/TraceInspector.tsx:31 This context assembles no prompt, so it has no prompt insertion slots to cap. Its caps are display budgets, and they are visibly signalled (comments at :28-29, the dropped-events banner at :195)."
+        }
+      ]
+    },
+    "4560e824-e952-45a9-8aef-fe88d721952e/tenant-scoped-agent-runtime": {
+      "context": "home-welcome",
+      "subject": "tenant-scoped-agent-runtime",
+      "bundle": "software-engineering",
+      "state": "not-applicable",
+      "evaluatedAt": "2026-11-14",
+      "evaluatedTs": "2026-11-14T22:49:29.127Z",
+      "worker": "e2902a50-6ce7-452c-8679-a548526c8b55",
+      "techniques": [
+        {
+          "technique": "task-local-tenant-scope",
+          "verdict": "not-applicable",
+          "evidence": "src/features/home/sub_welcome/lib/useVaultCredentials.ts:26 Reads one global Zustand store for one desktop owner. There is no second configuration to scope per task."
+        },
+        {
+          "technique": "resolve-handles-at-call-time",
+          "verdict": "not-applicable",
+          "evidence": "src/features/home/sub_welcome/useResumeContext.ts:24 The hook only derives values from existing client store state. It has no shared store object serving several tenants and binds no store handle."
+        }
+      ]
+    },
+    "06ef5a64-1796-4637-a4d9-f860bbe67562/test-input-generation": {
+      "context": "recipes-playground",
+      "subject": "test-input-generation",
+      "bundle": "software-engineering",
+      "state": "not-applicable",
+      "evaluatedAt": "2026-11-14",
+      "evaluatedTs": "2026-11-14T22:54:17.696Z",
+      "worker": "fc2fd755-86e0-437f-8f80-11e7609c48fc",
+      "techniques": [
+        {
+          "technique": "generator-bounds-the-space",
+          "verdict": "not-applicable",
+          "evidence": "docs/features/recipes/README.md:242 No generator is left in the context; the whole sub_playground tree was deleted 2026-09-25."
+        },
+        {
+          "technique": "model-based-oracle",
+          "verdict": "not-applicable",
+          "evidence": "docs/features/recipes/README.md:242 No randomized suite and no oracle; the only caller of the execution commands is gone."
+        },
+        {
+          "technique": "exhaustive-when-bounded",
+          "verdict": "not-applicable",
+          "evidence": "docs/features/recipes/README.md:242 No input space is sampled or enumerated in code that still exists."
+        }
+      ]
+    },
+    "3c749d5b-3169-4ea8-8faa-98558f9b5df5/concurrency-guards": {
+      "context": "shared-components-forms",
+      "subject": "concurrency-guards",
+      "bundle": "software-engineering",
+      "state": "deviation",
+      "evaluatedAt": "2026-11-14",
+      "evaluatedTs": "2026-11-14T23:22:30.320Z",
+      "worker": "54bcf4c1-031e-4728-ab87-c4a6cfd5b20e",
+      "techniques": [
+        {
+          "technique": "single-flight-primitives",
+          "verdict": "deviation",
+          "evidence": "src/features/shared/components/forms/DesignInput.tsx:76 A scalar slot trampled by a second key (two files in one drop), which is exactly the \"scalar flags do not scale past one key\" failure. The slot should be keyed or queued per file."
+        },
+        {
+          "technique": "release-guarantees",
+          "verdict": "conformant",
+          "evidence": "src/features/shared/components/forms/DirectoryPickerInput.tsx:70 The browsing guard is released in finally, so success, a dismissed dialog and a thrown picker all release it, and the browse button refuses while it is held (line 114)."
+        }
+      ]
+    },
+    "d3346f2c-d747-4d85-b6e6-c1450da57ec9/eval-harness": {
+      "context": "template-gallery-modals",
+      "subject": "eval-harness",
+      "bundle": "software-engineering",
+      "state": "unknown",
+      "evaluatedAt": "2026-11-14",
+      "evaluatedTs": "2026-11-14T23:57:41.268Z",
+      "techniques": [
+        {
+          "technique": "assertion-vs-judgment",
+          "verdict": "not-applicable",
+          "evidence": "src/features/templates/sub_generated/gallery/modals/RebuildDimensionTargets.tsx:43 The only scoring here is a deterministic presence check per dimension, reused from DimensionRadial and mirroring reviews.rs::score_design_result. It feeds rebuild targeting, not an eval run, and the context owns no judge."
+        },
+        {
+          "technique": "comparison-modes",
+          "verdict": "not-applicable",
+          "evidence": "src/features/templates/sub_generated/gallery/modals/CompareModal.tsx:151 CompareModal is a table of catalog attributes (adoption counts and similar) shown side by side. It is not a pairwise or matrix comparison of model outputs."
+        }
+      ],
+      "withdrawn": {
+        "worker": "d17b9a46-f3c0-4055-b6c4-39e935bb2a77",
+        "state": "not-applicable",
+        "at": "2026-11-15T00:00:08.378059+00:00",
+        "reason": "reviewer (sonnet): The evidence says nothing in this context runs a candidate, but TemplatePreviewModal.tsx:78-88 builds a draft and starts a sandboxed run (onStartPreview/onRetryPreview, 'Run preview' and 'Run again'), and OverviewTab.tsx:91-125 shows measured success rate and cost from past runs. The anchor at Overv"
+      }
+    },
+    "b4439e30-fcff-4095-97dd-d9d7da2247dd/concurrent-vcs": {
+      "context": "settings-portability",
+      "subject": "concurrent-vcs",
+      "bundle": "software-engineering",
+      "state": "unknown",
+      "evaluatedAt": "2026-11-15",
+      "evaluatedTs": "2026-11-15T01:51:37.939Z",
+      "techniques": [],
+      "withdrawn": {
+        "worker": "a57f5cbd-fbd2-4789-be48-e9d180146fa4",
+        "state": "not-applicable",
+        "at": "2026-11-15T01:53:50.703516+00:00",
+        "reason": "reviewer (sonnet): The anchor, useDataPortability.ts:63, is only the `export function useDataPortability()` declaration, so it doesn't show that concurrent-VCS mechanics are absent. My own grep of sub_portability for git/worktree/checkout/branch/commit found only unrelated hits (FolderGit2 icons, a 'GitHub' credential"
+      }
+    },
+    "ebca0ef1-e509-4721-8472-1588ac2f93cc/sidecar-provisioning": {
+      "context": "plugins-twin-shared",
+      "subject": "sidecar-provisioning",
+      "bundle": "software-engineering",
+      "state": "not-applicable",
+      "evaluatedAt": "2026-11-15",
+      "evaluatedTs": "2026-11-15T04:14:07.527Z",
+      "worker": "f7cfe888-897a-41fa-aefd-a255d5ccec9b",
+      "techniques": [
+        {
+          "technique": "source-pinning",
+          "verdict": "not-applicable",
+          "evidence": "src/features/plugins/twin/shared/channels.ts:2 The only catalog here is static channel metadata in the source tree; no downloaded artifact exists to pin."
+        }
+      ]
+    },
+    "db6357fe-000f-498d-8c02-4e8ad6d95574/sidecar-provisioning": {
+      "context": "workspace-knowledge",
+      "subject": "sidecar-provisioning",
+      "bundle": "software-engineering",
+      "state": "not-applicable",
+      "evaluatedAt": "2026-11-15",
+      "evaluatedTs": "2026-11-15T04:14:07.527Z",
+      "worker": "f7cfe888-897a-41fa-aefd-a255d5ccec9b",
+      "techniques": [
+        {
+          "technique": "source-pinning",
+          "verdict": "not-applicable",
+          "evidence": "src/features/plugins/dev-tools/sub_workspaces/workspaceStore.ts:230 Skills come from a shipped constant, not from a remote fetch, so there is no download to pin or verify."
+        },
+        {
+          "technique": "atomic-downloads",
+          "verdict": "not-applicable",
+          "evidence": "src/features/plugins/dev-tools/sub_workspaces/workspaceStore.ts:235 The install writes app-owned text skills through a backend command; this context transfers no large artifact that would need staging and a rename."
+        }
+      ]
+    },
+    "54236947-3775-4d0a-8e14-1a709dd4d8bc/guest-language-introspection": {
+      "context": "teams-factory",
+      "subject": "guest-language-introspection",
+      "bundle": "software-engineering",
+      "state": "not-applicable",
+      "evaluatedAt": "2026-11-15",
+      "evaluatedTs": "2026-11-15T05:06:29.016Z",
+      "worker": "9acd874b-efbd-448c-ba45-2b2b7d3d3c71",
+      "techniques": [
+        {
+          "technique": "flag-gated-debug-global",
+          "verdict": "not-applicable",
+          "evidence": "src/features/teams/sub_factory/FactoryPage.tsx:1 No guest language, so there is no debug global to gate."
+        },
+        {
+          "technique": "guest-settable-limits-and-switches",
+          "verdict": "not-applicable",
+          "evidence": "src/features/teams/sub_factory/FactoryPage.tsx:1 No engine limits or optimizer passes exist here."
+        },
+        {
+          "technique": "per-function-trace-flag",
+          "verdict": "not-applicable",
+          "evidence": "src/features/teams/sub_factory/FactoryPage.tsx:1 No compiled guest functions to trace."
+        },
+        {
+          "technique": "realm-factory-for-cross-realm-tests",
+          "verdict": "not-applicable",
+          "evidence": "src/features/teams/sub_factory/FactoryPage.tsx:1 No realms or intrinsics in this UI context."
+        },
+        {
+          "technique": "representation-probes",
+          "verdict": "not-applicable",
+          "evidence": "src/features/teams/sub_factory/FactoryPage.tsx:1 No engine representations to probe."
+        }
+      ]
+    },
+    "66bc7a14-bf15-41d7-8d9a-900aa670f47e/guest-language-introspection": {
+      "context": "passport-wall-model",
+      "subject": "guest-language-introspection",
+      "bundle": "software-engineering",
+      "state": "not-applicable",
+      "evaluatedAt": "2026-11-15",
+      "evaluatedTs": "2026-11-15T05:06:29.016Z",
+      "worker": "9acd874b-efbd-448c-ba45-2b2b7d3d3c71",
+      "techniques": [
+        {
+          "technique": "flag-gated-debug-global",
+          "verdict": "not-applicable",
+          "evidence": "src/features/teams/sub_factory/passport/passportModel.ts:1 No guest language, so there is no debug global."
+        },
+        {
+          "technique": "guest-settable-limits-and-switches",
+          "verdict": "not-applicable",
+          "evidence": "src/features/teams/sub_factory/passport/passportModel.ts:1 No engine limits or passes."
+        },
+        {
+          "technique": "per-function-trace-flag",
+          "verdict": "not-applicable",
+          "evidence": "src/features/teams/sub_factory/passport/passportModel.ts:1 No compiled guest code to trace."
+        },
+        {
+          "technique": "realm-factory-for-cross-realm-tests",
+          "verdict": "not-applicable",
+          "evidence": "src/features/teams/sub_factory/passport/passportModel.ts:1 No realms."
+        },
+        {
+          "technique": "representation-probes",
+          "verdict": "not-applicable",
+          "evidence": "src/features/teams/sub_factory/passport/passportModel.ts:1 No engine-internal representations."
+        }
+      ]
+    },
+    "b26fe932-b123-4b9e-8d1c-bbbf4e508265/untrusted-extension-host": {
+      "context": "api-system",
+      "subject": "untrusted-extension-host",
+      "bundle": "software-engineering",
+      "state": "unknown",
+      "evaluatedAt": "2026-11-15",
+      "evaluatedTs": "2026-11-15T22:02:06.688Z",
+      "techniques": [],
+      "withdrawn": {
+        "worker": "5d7d1457-9924-4ecb-86e9-502fda3d9ccb",
+        "state": "not-applicable",
+        "at": "2026-11-15T22:02:21.489288+00:00",
+        "reason": "reviewer (sonnet): The anchor n8nTransform.ts:282 is only the `confirmN8nPersonaDraft` invoke wrapper, so it doesn't show that no third-party code runs on the host. The 'plugin' hit it cites, system.ts:51, is in a file outside the context's file list. The absence search also missed `plugin` and `extension` handling in"
+      }
+    },
+    "d3346f2c-d747-4d85-b6e6-c1450da57ec9/codegen": {
+      "context": "template-gallery-modals",
+      "subject": "codegen",
+      "bundle": "software-engineering",
+      "state": "not-applicable",
+      "evaluatedAt": "2026-11-15",
+      "evaluatedTs": "2026-11-15T22:06:04.162Z",
+      "worker": "5516c97a-b066-4e71-8247-b3126aeec534",
+      "techniques": [
+        {
+          "technique": "task-registry-design",
+          "verdict": "not-applicable",
+          "evidence": "src/features/templates/sub_generated/gallery/modals/OverviewTab.tsx:6 Only consumes a binding. It registers no codegen task."
+        },
+        {
+          "technique": "trigger-wiring",
+          "verdict": "not-applicable",
+          "evidence": "src/features/templates/sub_generated/gallery/modals/RebuildDimensionTargets.tsx:16 Consumes i18n generated types. Regeneration is wired in predev/prebuild outside this context."
+        }
+      ]
+    },
+    "e0563a39-fb7e-485f-a698-f9c4dc1004a7/convergence-loop-and-requeue": {
+      "context": "triggers-test",
+      "subject": "convergence-loop-and-requeue",
+      "bundle": "software-engineering",
+      "state": "not-applicable",
+      "evaluatedAt": "2026-11-15",
+      "evaluatedTs": "2026-11-15T22:13:05.283Z",
+      "worker": "4edb1bc1-c454-4f75-b10c-18d28111f4b0",
+      "techniques": [
+        {
+          "technique": "told-that-not-why",
+          "verdict": "not-applicable",
+          "evidence": "src/features/triggers/sub_shared/useSharedEvents.ts:29 A one-shot fetch on mount or refresh. No trigger stream is collapsed to a key for any convergence pass."
+        },
+        {
+          "technique": "own-writes-are-not-triggers",
+          "verdict": "not-applicable",
+          "evidence": "src/features/triggers/sub_test/TestTab.tsx:152 Looks a bit like the technique: a UI effect skips its own write. But it resets a form prefill, not a convergence loop, so it is not evidence either way."
+        },
+        {
+          "technique": "keyed-queue-with-earliest-wins",
+          "verdict": "not-applicable",
+          "evidence": "src/features/triggers/sub_shared/useSharedEvents.ts:29 No queue. A load sequence counter only discards stale responses."
+        }
+      ]
+    },
+    "ba0d4722-bfde-40aa-8e1d-52591719f834/copy-quality-gates": {
+      "context": "lab-shared-primitives",
+      "subject": "copy-quality-gates",
+      "bundle": "localization",
+      "state": "deviation",
+      "evaluatedAt": "2026-11-15",
+      "evaluatedTs": "2026-11-15T22:16:39.417Z",
+      "worker": "1ec17675-4028-47ff-8b9b-7c21d7e32a46",
+      "techniques": [
+        {
+          "technique": "layered-mechanical-gate",
+          "verdict": "deviation",
+          "evidence": "src/features/agents/sub_lab/components/shared/UserRating.tsx:100 L1 requires 'no literal user-visible string escaping the catalog' to block. This literal landed in shipped code. A second L1 class is also present: LabResultModal.tsx:41 builds a heading from fragments, '{modeLabel} {t.agents.lab.results_suffix}', and LabEventStream.tsx:122 joins event_stream_failed + ': ' + a message in code."
+        }
+      ]
+    },
+    "c06088ef-d143-4aa4-b60a-9d6f7aff9aba/deployment-contract": {
+      "context": "stores-slices-system",
+      "subject": "deployment-contract",
+      "bundle": "software-engineering",
+      "state": "not-applicable",
+      "evaluatedAt": "2026-11-15",
+      "evaluatedTs": "2026-11-15T22:18:27.661Z",
+      "worker": "acdf0f99-fa48-436e-8f40-73596fdb25c2",
+      "techniques": [
+        {
+          "technique": "replace-before-retire",
+          "verdict": "not-applicable",
+          "evidence": "src/stores/slices/system/cloudSlice.ts:131 Undeploy is about user persona deployments on a remote runtime, not about renaming or retiring this repo's hosted endpoint."
+        },
+        {
+          "technique": "environment-promotion",
+          "verdict": "not-applicable",
+          "evidence": "src/stores/slices/system/gitlabSlice.ts:92 Redeploying a persona agent to GitLab is a feature action. There is no preview-to-production promotion of this repo's build."
+        },
+        {
+          "technique": "platform-build-parity",
+          "verdict": "not-applicable",
+          "evidence": "src/stores/slices/system/deployTarget.ts:2 The abstraction only translates errors and connection state for the feature's targets. No hosted build or build inputs are involved."
+        }
+      ]
+    },
+    "fd961ee9-bf7c-4ec7-90c3-a728045d3d44/markdown-vault": {
+      "context": "teams-goals",
+      "subject": "markdown-vault",
+      "bundle": "software-engineering",
+      "state": "deviation",
+      "evaluatedAt": "2026-11-15",
+      "evaluatedTs": "2026-11-15T22:25:27.787Z",
+      "worker": "cbcc7a3c-34c7-4fe0-8a2d-8d77c662771e",
+      "techniques": [
+        {
+          "technique": "vault-as-database",
+          "verdict": "deviation",
+          "evidence": "src-tauri/src/commands/obsidian_brain/mod.rs:1712 The in-band parent link names the goal UUID, but files are named sanitize_filename(title) (mod.rs:1774), so every sub-goal note's parent link resolves to nothing. Renaming a goal also writes a new title-named file and leaves the old note in place; the frontmatter id (mod.rs:1690) is never used to find it."
+        },
+        {
+          "technique": "mirror-indexes",
+          "verdict": "deviation",
+          "evidence": "src-tauri/src/commands/obsidian_brain/mod.rs:1782 The skip check compares the ledger's hash of the last generated content with newly generated content and never reads the file on disk. A note the human deleted stays missing until the goal itself changes, and an edited note is silently replaced when the goal changes. This is a one-way projection that never tells the user that edits are overwritten (the button just says 'Sync to Obsidian', GoalsPage.tsx:109)."
+        },
+        {
+          "technique": "editor-interop",
+          "verdict": "conformant",
+          "evidence": "src-tauri/src/commands/obsidian_brain/mod.rs:70 The push writes through atomic_write: a .tmp sibling file renamed over the target, with no lock or long-lived handle, so Obsidian never sees a half-written note. Overwriting edits is judged under mirror-indexes."
+        },
+        {
+          "technique": "vault-walking",
+          "verdict": "not-applicable",
+          "evidence": "src/features/projects/development/goals/GoalsPage.tsx:60 This context only pushes; neither its files nor the push command walk the vault (grep of context dirs: no readDir/frontmatter/backlink)."
+        },
+        {
+          "technique": "read-triggered-reconciliation",
+          "verdict": "not-applicable",
+          "evidence": "src/features/projects/development/goals/GoalsPage.tsx:60 Goals are read from SQLite, not from the vault, so there is no derived index over vault notes for a read to reconcile."
+        }
+      ]
+    },
+    "fd092e44-fcec-4418-8337-ed2b7b2c8473/render-mount-pipeline": {
+      "context": "team-memory",
+      "subject": "render-mount-pipeline",
+      "bundle": "software-engineering",
+      "state": "not-applicable",
+      "evaluatedAt": "2026-11-15",
+      "evaluatedTs": "2026-11-15T22:27:50.720Z",
+      "worker": "0d330589-21fb-4987-994a-4fa63fff2847",
+      "techniques": [
+        {
+          "technique": "blueprint-then-mount",
+          "verdict": "not-applicable",
+          "evidence": "src/features/teams/sub_teamMemory/components/panel/MemoryPanelList.tsx:102 A plain DOM scroll container with no layout pass or render-unit list of its own; the technique's own 'when not to use' rule says not to add a second blueprint when the platform lays out for you."
+        },
+        {
+          "technique": "edge-sorted-incremental-mount",
+          "verdict": "not-applicable",
+          "evidence": "src/features/teams/sub_teamMemory/useTeamMemories.ts:20 Nothing is windowed, at the row level or the leaf level. List size is bounded by user-driven paging, not by a visibility window, so there are no edge indices to keep."
+        },
+        {
+          "technique": "mount-references-across-features",
+          "verdict": "not-applicable",
+          "evidence": "src/features/teams/sub_teamMemory/components/timeline/MemoryTimeline.tsx:131 The timeline renders every entry it has. No visibility window ever unmounts an element, so no feature has to vote to keep one mounted."
+        }
+      ]
+    },
+    "cd7e7cc7-cc5b-44a1-9bff-76b34af21966/standards-layered-runtime": {
+      "context": "api-bridge-tests",
+      "subject": "standards-layered-runtime",
+      "bundle": "software-engineering",
+      "state": "not-applicable",
+      "evaluatedAt": "2026-11-15",
+      "evaluatedTs": "2026-11-15T22:38:14.586Z",
+      "worker": "05496498-7c6e-46d0-849a-8702eaac658d",
+      "techniques": [
+        {
+          "technique": "backend-parameterised-web-api",
+          "verdict": "not-applicable",
+          "evidence": "src/api/__tests__/system.test.ts:3 There is no standard web API with a host backend trait. The only seam here is a mocked Tauri invoke."
+        },
+        {
+          "technique": "baseline-plus-extension-tuple",
+          "verdict": "not-applicable",
+          "evidence": "src/api/__tests__/system.test.ts:1 Nothing installs APIs into a guest context. These are node-environment unit tests."
+        }
+      ]
+    },
+    "b7c818bf-fe04-44ff-aa8d-7cd51e0fc67f/talking-avatar": {
+      "context": "persona-shared-ui",
+      "subject": "talking-avatar",
+      "bundle": "software-engineering",
+      "state": "not-applicable",
+      "evaluatedAt": "2026-11-15",
+      "evaluatedTs": "2026-11-15T22:40:04.701Z",
+      "worker": "6c0db21f-9834-447b-89fc-6ee921e0b921",
+      "techniques": [
+        {
+          "technique": "motion-route-selection",
+          "verdict": "not-applicable",
+          "evidence": "src/features/agents/components/PersonaAvatar.tsx:28 The avatar is a static identity badge with no animation route to choose."
+        },
+        {
+          "technique": "rig-parameter-contract",
+          "verdict": "not-applicable",
+          "evidence": "src/features/agents/components/PersonaAvatar.tsx:17 The props are icon, name, color, size and fallback only. There is no per-frame motion vector."
+        },
+        {
+          "technique": "single-image-layer-decomposition",
+          "verdict": "not-applicable",
+          "evidence": "src/features/agents/components/PersonaAvatar.tsx:63 The portrait renders as one img element and is never split into drivable parts."
+        },
+        {
+          "technique": "viseme-drive",
+          "verdict": "not-applicable",
+          "evidence": "src/features/agents/components/PersonaAvatar.tsx:101 The fallback is a letter initial. Nothing here consumes speech or a timeline."
+        },
+        {
+          "technique": "procedural-presence-motion",
+          "verdict": "not-applicable",
+          "evidence": "src/features/agents/components/PersonaAvatar.tsx:77 There is no idle, blink or saccade motion. The only 'blink' in the context is a text caret in ChatMessageContent.tsx."
+        }
+      ]
     }
   }
 }

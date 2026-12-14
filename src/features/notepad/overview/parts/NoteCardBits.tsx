@@ -164,13 +164,19 @@ export function NoteCardFooter({
           className="flex items-center gap-1.5 min-w-0 typo-caption text-ink-2"
           data-testid={`notepad-card-forecast-${note.id}`}
         >
-          <Gauge className="w-3 h-3 shrink-0 text-status-info" aria-hidden />
-          <span className="truncate num">
-            {tx(
-              forecast.basis === 'cut' ? t.notepad.desk_forecast_cut : t.notepad.desk_forecast_today,
-              { date: forecast.date },
-            )}
-          </span>
+          <Gauge className={`w-3 h-3 shrink-0 ${forecast.overdue ? 'text-status-warning' : 'text-status-info'}`} aria-hidden />
+          {forecast.overdue ? (
+            <span className="truncate num text-status-warning" data-testid={`notepad-card-overdue-${note.id}`}>
+              {tx(t.ship.forecast_overdue, { days: forecast.overdueDays })}
+            </span>
+          ) : (
+            <span className="truncate num">
+              {tx(
+                forecast.basis === 'cut' ? t.notepad.desk_forecast_cut : t.notepad.desk_forecast_today,
+                { date: forecast.date },
+              )}
+            </span>
+          )}
         </p>
       )}
       <div className="flex items-center gap-2 typo-caption text-ink-2">

@@ -23,7 +23,16 @@ const BRIDGE = strip(read('src/test/automation/bridge.ts'));
 function unionMembers(typeName: string): string[] {
   const m = TYPES.match(new RegExp(`export type ${typeName} =([^;]+);`));
   if (!m) throw new Error(`union ${typeName} not found in types.ts`);
-  return [...m[1]!.matchAll(/"([^"]+)"/g)].map((x) => x[1]!);
+  // A union derived from a const list (`(typeof SETTINGS_TABS)[number]`) keeps its
+  // members in that list, not in the type's own text.
+  const derived = m[1]!.match(/\(typeof (\w+)\)\[number\]/);
+  const body = derived
+    ? TYPES.match(new RegExp(`export const ${derived[1]} = \\[([^\\]]+)\\] as const`))?.[1]
+    : m[1]!;
+  if (!body) throw new Error(`const list ${derived?.[1]} behind ${typeName} not found in types.ts`);
+  const members = [...body.matchAll(/"([^"]+)"/g)].map((x) => x[1]!);
+  if (members.length === 0) throw new Error(`union ${typeName} has no string members`);
+  return members;
 }
 
 function constList(name: string): string[] {

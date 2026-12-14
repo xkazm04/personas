@@ -1270,15 +1270,34 @@ pub async fn kb_run_extraction(
 
     let user_db = state.user_db.clone();
     let run_id_task = run_id.clone();
-    tauri::async_runtime::spawn(async move {
-        if let Err(e) =
-            kb_extract::run_extraction(app, user_db.clone(), kb_id, run_id_task.clone(), schema)
-                .await
-        {
-            tracing::error!(run_id = %run_id_task, error = %e, "KB extraction run failed");
-            let _ = kb_extract::finalize_run(&user_db, &run_id_task, 0, Some(&e.to_string()));
-        }
-    });
+    // Who waits: this task. `run_extraction` itself finalizes the ledger row
+    // and emits the terminal event on every Ok/Err path, so an Err here is
+    // only logged. A panic skips both, so it is caught and given the same
+    // terminal outcome: a `failed` row and a `failed` event, never a Run
+    // button that spins until the modal closes.
+    let (panic_app, panic_db, panic_kb, panic_run) =
+        (app.clone(), user_db.clone(), kb_id.clone(), run_id.clone());
+    crate::background_job::spawn_guarded(
+        "kb_extraction",
+        run_id.clone(),
+        async move {
+            if let Err(e) =
+                kb_extract::run_extraction(app, user_db, kb_id, run_id_task.clone(), schema).await
+            {
+                tracing::error!(run_id = %run_id_task, error = %e, "KB extraction run failed");
+            }
+        },
+        move |panic_msg| async move {
+            let reason = format!("KB extraction run panicked: {panic_msg}");
+            if let Err(e) = kb_extract::finalize_run(&panic_db, &panic_run, 0, Some(&reason)) {
+                tracing::error!(run_id = %panic_run, error = %e, "Failed to record panicked KB extraction run");
+            }
+            kb_extract::emit_progress(
+                &panic_app,
+                &kb_extract::failed_progress(&panic_kb, &panic_run, &reason),
+            );
+        },
+    );
 
     Ok(run_id)
 }

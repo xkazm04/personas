@@ -9,7 +9,8 @@
  *   - Option B (later):  a local-first SQLite sink (Tauri command upserts).
  *   - Option C (later):  a dedicated product-analytics sink (PostHog/Umami…).
  *
- * Swap the active sink with `setAnalyticsSink()`. Default is `sentrySink`.
+ * Swap the active sink with `setAnalyticsSink()`. Default is `noopSink` until
+ * boot initialises Sentry and calls `armAnalyticsDestination()`.
  *
  * Privacy: events carry only section/tab/action *identifier strings* — never
  * user IDs, persona content, or credentials. The Sentry adapter additionally
@@ -90,7 +91,18 @@ export const noopSink: AnalyticsSink = {
   conversion: () => {},
 };
 
-let current: AnalyticsSink = sentrySink;
+/**
+ * Has boot brought up the real destination (Sentry initialised) this
+ * session? Only `main.tsx` arms it, and only when telemetry is on at launch.
+ * Until then nothing is a destination: the old default (`sentrySink` from
+ * module load) left a telemetry-OFF launch "delivering" to an uninitialised
+ * Sentry, which discarded every event while the activation code took the
+ * delivery as real and spent each one-time milestone on it.
+ */
+let destinationArmed = false;
+
+/** Silent until boot arms the destination (see `armAnalyticsDestination`). */
+let current: AnalyticsSink = noopSink;
 
 /** The active sink. Instrumentation routes every event through this. */
 export function getAnalyticsSink(): AnalyticsSink {
@@ -121,9 +133,26 @@ export function setAnalyticsSink(sink: AnalyticsSink): void {
  * Scope: *usage analytics only*. Sentry error reporting and the navigation
  * subscription are established once at startup (`main.tsx`, gated on
  * `isTelemetryEnabled()`). So enabling telemetry that started OFF this session
- * still needs a restart before anything is reported — there is no live
- * subscription emitting events for the sink to receive.
+ * still needs a restart before anything is reported: Sentry was never
+ * initialised, so the sink stays `noopSink` (not delivering) and milestones
+ * reached meanwhile keep their unreported latch until a launch that arms it.
  */
 export function applyTelemetrySink(enabled: boolean): void {
-  setAnalyticsSink(enabled ? sentrySink : noopSink);
+  setAnalyticsSink(enabled && destinationArmed ? sentrySink : noopSink);
+}
+
+/**
+ * Boot's one call, made after `initSentry` succeeded: the destination is now
+ * real, so route usage events to it if telemetry is (still) on. A launch with
+ * telemetry off never calls this, and its sink stays `noopSink`.
+ */
+export function armAnalyticsDestination(enabled: boolean): void {
+  destinationArmed = true;
+  applyTelemetrySink(enabled);
+}
+
+/** Test hook: forget the boot arming so a test can model a fresh launch. */
+export function __resetAnalyticsDestinationForTests(): void {
+  destinationArmed = false;
+  current = noopSink;
 }

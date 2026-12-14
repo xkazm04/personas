@@ -1,5 +1,6 @@
-import { RefreshCw, Search, Zap, Loader2, CheckCircle2, XCircle } from 'lucide-react';
+import { RefreshCw, Search, Zap, Loader2 } from 'lucide-react';
 import { useCredentialHealth } from '@/features/vault/shared/hooks/health/useCredentialHealth';
+import { HealthProbeBanner } from '@/features/vault/shared/playground/tabs/HealthProbeBanner';
 import { Tooltip } from '@/features/shared/components/display/Tooltip';
 import { useTranslation } from '@/i18n/useTranslation';
 import Button from '@/features/shared/components/buttons/Button';
@@ -77,20 +78,11 @@ export function SidebarTestConnection({ credentialId }: { credentialId: string }
       >
         {isHealthchecking ? db.testing : db.test_connection}
       </Button>
+      {/* Same typed banner as the vault playground: offline and unverifiable
+          are neither a rejected key nor a verified one. */}
       {result && !isHealthchecking && (
-        <div
-          className={`flex items-center gap-1.5 px-2.5 py-1 rounded-input typo-caption ${
-            result.success
-              ? 'bg-status-success/10 text-status-success'
-              : 'bg-status-error/10 text-status-error'
-          }`}
-        >
-          {result.success ? (
-            <CheckCircle2 className="w-3 h-3 shrink-0" />
-          ) : (
-            <XCircle className="w-3 h-3 shrink-0" />
-          )}
-          <span className="truncate max-w-[180px]">{result.message}</span>
+        <div className="w-full">
+          <HealthProbeBanner result={result} onRetry={checkStored} />
         </div>
       )}
     </div>

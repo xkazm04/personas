@@ -2,6 +2,9 @@ import type { ReactNode } from 'react';
 import { CheckCircle2, AlertCircle } from 'lucide-react';
 import type { FleetHookStatus } from '@/lib/bindings/FleetHookStatus';
 import { DebtText } from '@/i18n/DebtText';
+import { useTranslation } from '@/i18n/useTranslation';
+import { resolveErrorTranslated } from '@/i18n/useTranslatedError';
+import { extractMessage } from '@/lib/silentCatch';
 
 /** The status band's frame: one recipe, the tone names the meaning. */
 function Band({ tone, testId, head, children }: {
@@ -27,11 +30,37 @@ function Band({ tone, testId, head, children }: {
 const code = 'font-mono';
 
 /**
- * Hook installation status at the top of Fleet Settings: loading, installed,
- * installed against a stale port, or missing. Status colour marks the two
- * verdicts; the loading and missing bands stay on the theme's primary tint.
+ * Hook installation status at the top of Fleet Settings: loading, check failed,
+ * installed, installed against a stale port, or missing. Status colour marks
+ * the verdicts; the loading and missing bands stay on the theme's primary tint.
+ *
+ * `checkError` is the reason the last check failed. Without it a failed check
+ * left `status` null, and null rendered as "loading" forever: "could not tell"
+ * shown as "still asking".
  */
-export function FleetHookBanner({ status }: { status: FleetHookStatus | null }) {
+export function FleetHookBanner({ status, checkError = null }: {
+  status: FleetHookStatus | null;
+  checkError?: { raw: unknown } | null;
+}) {
+  const { t } = useTranslation();
+  if (checkError) {
+    // A known failure reads as its translated copy; an unclassified one keeps
+    // the backend's own reason (which file, which line), which beats a generic
+    // "Something went wrong" on the one page that exists to diagnose this.
+    const text = extractMessage(checkError.raw);
+    const resolved = resolveErrorTranslated(t, text);
+    const reason = resolved.category === 'unclassified' && text ? text : resolved.message;
+    return (
+      <Band tone="warning" testId="fleet-hooks-banner-failed" head={
+        <div className="flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 text-status-warning" aria-hidden="true" />
+          <p className="typo-heading text-status-warning">{t.plugins.fleet.hooks_check_failed}</p>
+        </div>
+      }>
+        {reason}
+      </Band>
+    );
+  }
   if (!status) {
     return (
       <Band tone="neutral" testId="fleet-hooks-banner-loading" head={

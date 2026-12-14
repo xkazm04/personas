@@ -6,6 +6,10 @@ import { useVaultStore } from "@/stores/vaultStore";
 import { useAiArtifactTask } from '../core/useAiArtifactTask';
 import { saveRecipeFromDesign } from '@/lib/credentials/credentialRecipeRegistry';
 import { extractMessage, silentCatch } from '@/lib/silentCatch';
+import { patchCredentialMetadata } from '@/api/vault/credentials';
+import type { HealthState } from '@/lib/credentials/healthState';
+
+type DesignProbeOutcome = Exclude<HealthState, 'untested'>;
 
 
 export type CredentialDesignPhase = 'idle' | 'analyzing' | 'preview' | 'saving' | 'done' | 'error';
@@ -58,6 +62,8 @@ export function useCredentialDesign() {
     credentialName: string,
     fieldValues: Record<string, string>,
     healthcheckOverride?: Record<string, unknown> | null,
+    /** Typed outcome of the design probe that cleared Save, if one ran. */
+    probeOutcome?: DesignProbeOutcome | null,
   ) => {
     if (savingRef.current) return;
 
@@ -115,9 +121,24 @@ export function useCredentialDesign() {
         name: credentialName,
         service_type: serviceType,
         data: fieldValues,
+        // A REQUEST for the backend's own post-create probe, never a claim:
+        // only a probe that actually passed asks for it.
+        healthcheck_passed: probeOutcome === 'verified',
       });
 
       setSavedCredentialId(credId);
+
+      // Claude found no reliable test endpoint, so nothing can verify this
+      // credential. Record that as `unverifiable` (the vault's neutral "stored
+      // but uncheckable" state) instead of leaving it `untested`, the same
+      // patch a stored-credential probe writes. Bookkeeping: a failed patch
+      // does not undo the save.
+      if (probeOutcome === 'unverifiable') {
+        await patchCredentialMetadata(credId, {
+          healthcheck_last_state: 'unverifiable',
+          healthcheck_last_tested_at: new Date().toISOString(),
+        }).catch(silentCatch('hooks/design/credential/useCredentialDesign:recordUnverifiable'));
+      }
 
       // Cache the recipe for reuse by Negotiator and AutoCred paths
       void saveRecipeFromDesign(snapshot).catch(silentCatch("hooks/design/credential/useCredentialDesign:catch2"));

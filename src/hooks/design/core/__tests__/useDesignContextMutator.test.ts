@@ -12,7 +12,10 @@ const state = {
 vi.mock('@/stores/agentStore', () => ({
   useAgentStore: Object.assign(vi.fn(), { getState: () => state }),
 }));
-vi.mock('@/features/agents/sub_lab/use-cases/UseCasesList', () => ({
+// The mutator imports its design_context helpers from this module (the mock used to name
+// `sub_lab/use-cases/UseCasesList`, which the mutator no longer imports, so it applied to nothing).
+// `applyDesignContextMutation` takes a raw string updater and never calls these three.
+vi.mock('@/features/agents/shared/designContext', () => ({
   parseDesignContext: vi.fn(), serializeDesignContext: vi.fn(), mergeCredentialLink: vi.fn(),
 }));
 

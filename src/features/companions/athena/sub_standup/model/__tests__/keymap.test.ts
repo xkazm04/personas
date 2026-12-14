@@ -81,10 +81,47 @@ describe('reduceKey: decisions', () => {
   });
 
   it('G arms only a draft; N amends only an armed plan; an armed plan takes no picks', () => {
-    expect(reduceKey(INITIAL_UI, 'g', decide).intent).toEqual({ type: 'arm' });
+    expect(press(INITIAL_UI, ['g', 'Enter'], decide)).toMatchObject({ confirmArm: false });
+    expect(reduceKey(reduceKey(INITIAL_UI, 'g', decide).ui, 'Enter', decide).intent).toEqual({ type: 'arm' });
     expect(reduceKey(INITIAL_UI, 'n', decide).intent).toBeNull();
     expect(reduceKey(INITIAL_UI, 'g', armed).intent).toBeNull();
+    expect(reduceKey(INITIAL_UI, 'g', armed).ui.confirmArm).toBe(false);
     expect(reduceKey(INITIAL_UI, 'N', armed).intent).toEqual({ type: 'amend' });
     expect(reduceKey(at(armed, 'i-gv'), '1', armed).intent).toBeNull();
+  });
+
+  // Arming amends charters, queues dispatches and loosens the autopilot: the
+  // one irreversible press on the page. A stray G must not start the night.
+  describe('the go-gate takes a second key', () => {
+    it('a bare G arms nothing: it opens the confirm', () => {
+      const r = reduceKey(INITIAL_UI, 'g', decide);
+      expect(r.intent).toBeNull();
+      expect(r.ui.confirmArm).toBe(true);
+    });
+
+    it('Enter in the confirm arms; Escape cancels without arming', () => {
+      const open = reduceKey(INITIAL_UI, 'G', decide).ui;
+      expect(reduceKey(open, 'Enter', decide)).toEqual({ ui: { ...open, confirmArm: false }, intent: { type: 'arm' } });
+      expect(reduceKey(open, 'Escape', decide)).toEqual({ ui: { ...open, confirmArm: false }, intent: null });
+    });
+
+    it('while the confirm is up no other key acts (no pick, no second G, no move)', () => {
+      const open = reduceKey(INITIAL_UI, 'g', decide).ui;
+      for (const k of ['1', 's', 'j', 'g', 't', 'Backspace']) {
+        expect(reduceKey(open, k, decide)).toEqual({ ui: open, intent: null });
+      }
+    });
+
+    it('a draft with nothing decided cannot be armed from the keyboard', () => {
+      const empty: StandupView = { ...decide, plannedDirections: 0, plannedRuns: 0 };
+      const open = reduceKey(INITIAL_UI, 'g', empty).ui;
+      expect(open.confirmArm).toBe(true);
+      expect(reduceKey(open, 'Enter', empty).intent).toBeNull();
+    });
+
+    it('G closes the decision modal and the dossier before asking', () => {
+      const busy = { ...INITIAL_UI, decide: true, dossier: true };
+      expect(reduceKey(busy, 'g', decide).ui).toMatchObject({ confirmArm: true, decide: false, dossier: false });
+    });
   });
 });

@@ -39,8 +39,9 @@ export function useAthenaChatTriggers(args: {
     const req = useAthenaStore.getState().pendingChatPrompt;
     if (!req) return;
     useAthenaStore.getState().setPendingChatPrompt(null);
-    // App-initiated prompts OPEN the panel — they begin a guided conversation.
-    useAthenaStore.getState().setState('open');
+    // App-initiated prompts OPEN the panel — they begin a guided conversation,
+    // so the frame shows the conversation, not Fusion's resting capsule.
+    useAthenaStore.getState().openConversation();
     // `req.source` is the provenance label. Passing it is what stops an
     // app-composed prompt from impersonating the operator — see
     // `AppPromptRequest`. A request without one is genuinely his words.

@@ -22,7 +22,9 @@ export const listRotationPolicies = (credentialId: string) =>
 export const createRotationPolicy = (input: CreateRotationPolicyInput) =>
   invoke<RotationPolicy>("create_rotation_policy", { input });
 
-export const updateRotationPolicy = (id: string, input: UpdateRotationPolicyInput) =>
+/** Partial: an omitted field is left as stored (the backend reads a missing
+ *  field as None). Send only what the person changed, never null placeholders. */
+export const updateRotationPolicy = (id: string, input: Partial<UpdateRotationPolicyInput>) =>
   invoke<RotationPolicy>("update_rotation_policy", { id, input });
 
 export const deleteRotationPolicy = (id: string) =>
@@ -48,6 +50,13 @@ export const getAllRotationStatuses = () =>
 
 export const rotateCredentialNow = (credentialId: string) =>
   invoke<string>("rotate_credential_now", { credentialId });
+
+/** Rotate because an anomaly score asked for it. The backend rotates ONLY when
+ *  the credential's enabled rotation policy opted in (`auto_rotate_on_anomaly`,
+ *  off by default) and records the rotation as automatic with the reason;
+ *  without the opt-in it rejects with kind `forbidden` and rotates nothing. */
+export const rotateCredentialOnAnomaly = (credentialId: string, reason: string) =>
+  invoke<string>("rotate_credential_now", { credentialId, anomalyReason: reason });
 
 export const refreshCredentialOAuthNow = (credentialId: string) =>
   invoke<string>("refresh_credential_oauth_now", { credentialId });

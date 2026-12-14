@@ -14,7 +14,8 @@ import { kpiTrack } from '@/features/teams/sub_kpis/kpiMath';
 import { createModuleCache } from '@/hooks/utility/data/useModuleSubscription';
 import { silentCatch } from '@/lib/silentCatch';
 import { RelativeTime } from '@/features/shared/components/display/RelativeTime';
-import { KitHost, Meta, Section, Segmented, Surface } from '@/features/shared/components/kit';
+import { KitButton, KitHost, Meta, Section, Segmented, Surface } from '@/features/shared/components/kit';
+import { resolveError } from '@/lib/errors/errorRegistry';
 import { ProjectsPassportWall } from './passport';
 import { PassportAtlas } from './passport/atlas/PassportAtlas';
 import { AtlasFavicons } from './passport/atlas/atlasFavicons';
@@ -157,6 +158,16 @@ export function ProjectsLayer({
   // so the head band keeps its tight rhythm.
   const failed = !!error && passports.length === 0;
   const empty = !failed && !loading && passports.length === 0;
+  // A rescan / reload that fails on a POPULATED wall keeps the last readings
+  // (they are still the best known), but must say they did not refresh: the
+  // "scanned" stamp alone would pass them off as current. Inline, not a toast.
+  // The hook clears `error` on the next successful publish.
+  const staleNotice = error && passports.length > 0 ? (
+    <span className="flex items-center gap-2 flex-wrap text-status-error" role="alert" data-testid="factory-rescan-failed">
+      <span>{w.L.rescanFailed}: {resolveError(error).message}</span>
+      <KitButton onClick={reload} tone="quiet" testId="factory-rescan-retry">{w.t.common.retry}</KitButton>
+    </span>
+  ) : undefined;
   return (
     // The head and the wall used to butt together with no gap at all.
     <div className="space-y-3">
@@ -168,6 +179,7 @@ export function ProjectsLayer({
             title={w.L.readiness}
             count={passports.length > 0 ? passports.length : undefined}
             meta={generatedAt ? <Meta parts={[<span key="s">{w.L.scanned} <RelativeTime timestamp={generatedAt} className="num" /></span>]} /> : undefined}
+            desc={staleNotice}
             actions={passports.length > 0 ? (
               <Segmented
                 label={ATLAS_WORDS.tabsLabel}

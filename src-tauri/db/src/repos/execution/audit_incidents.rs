@@ -13,7 +13,8 @@
 use rusqlite::params;
 
 use crate::models::{
-    AuditIncident, AuditIncidentSummary, CreateAuditIncidentInput, IncidentFilters, IncidentStatus,
+    AuditIncident, AuditIncidentSummary, ContinuationOutcome, CreateAuditIncidentInput,
+    IncidentFilters, IncidentStatus,
 };
 use crate::query_builder::QueryBuilder;
 use crate::repos::utils::collect_rows;
@@ -31,6 +32,7 @@ row_mapper!(row_to_incident -> AuditIncident {
     acknowledged_at [opt], acknowledged_by [opt],
     resolved_at [opt], resolution_note [opt],
     continued_at [opt],
+    continuation_outcome [opt], continuation_execution_id [opt],
     created_at,
 });
 
@@ -483,7 +485,8 @@ fn apply_transition(
              SET status = 'in_progress',
                  acknowledged_at = COALESCE(acknowledged_at, ?1),
                  acknowledged_by = COALESCE(acknowledged_by, 'user'),
-                 resolved_at = NULL, resolution_note = NULL, continued_at = NULL
+                 resolved_at = NULL, resolution_note = NULL, continued_at = NULL,
+                 continuation_outcome = NULL, continuation_execution_id = NULL
              WHERE id = ?2",
             params![now, id],
         )?,
@@ -506,7 +509,8 @@ fn apply_transition(
             // scanner's `continued_at IS NULL` claim never matches it again).
             "UPDATE audit_incidents
              SET status = 'open', acknowledged_at = NULL, acknowledged_by = NULL,
-                 resolved_at = NULL, resolution_note = NULL, continued_at = NULL
+                 resolved_at = NULL, resolution_note = NULL, continued_at = NULL,
+                 continuation_outcome = NULL, continuation_execution_id = NULL
              WHERE id = ?1",
             params![id],
         )?,
@@ -591,6 +595,32 @@ pub fn claim_continuation(pool: &DbPool, id: &str) -> Result<bool, AppError> {
     })
 }
 
+/// Record what the continuation did with an incident it claimed
+/// ([`claim_continuation`]). Only a claimed row (`continued_at` set) takes an
+/// outcome; returns `false` when no claimed row matched. `execution_id` is the
+/// continuation run a `Resumed` persona-blocker continuation started.
+pub fn record_continuation_outcome(
+    pool: &DbPool,
+    id: &str,
+    outcome: ContinuationOutcome,
+    execution_id: Option<&str>,
+) -> Result<bool, AppError> {
+    timed_query!(
+        "audit_incidents",
+        "audit_incidents::record_continuation_outcome",
+        {
+            let conn = pool.conn("audit_incidents::record_continuation_outcome")?;
+            let rows = conn.execute(
+                "UPDATE audit_incidents
+                 SET continuation_outcome = ?1, continuation_execution_id = ?2
+                 WHERE id = ?3 AND continued_at IS NOT NULL",
+                params![outcome.as_str(), execution_id, id],
+            )?;
+            Ok(rows > 0)
+        }
+    )
+}
+
 pub fn dismiss(pool: &DbPool, id: &str, note: Option<&str>) -> Result<bool, AppError> {
     timed_query!("audit_incidents", "audit_incidents::dismiss", {
         apply_transition(pool, id, IncidentStatus::Dismissed, note)
@@ -653,8 +683,11 @@ pub fn bulk_resolve(
 
 /// Incidents the system handled without a human — the "handled autonomously"
 /// lane of the inbox (Autonomous NOC v1). Today the only stamped autonomous
-/// path is the incident-continuation loop (`continued_at IS NOT NULL`): the
-/// blocked work was re-run by the reactive consumer, no human click involved.
+/// path is the incident-continuation loop (`continued_at IS NOT NULL`, its
+/// claim). The claim is taken BEFORE any work, so a row here is "the loop took
+/// it", not "the work ran": `continuation_outcome` says which (`resumed` is the
+/// only handled-and-succeeded value; NULL is "not recorded"), and the lane
+/// shows refused / failed rows as needing a human.
 /// Future auto-remediation paths should stamp the same column (or a successor)
 /// so this lane stays the single honest source. Sorted by most recent
 /// continuation; any status qualifies (a continued incident may later be
@@ -1181,5 +1214,57 @@ mod tests {
         assert_eq!(lane.len(), 1, "only the continued incident is in the lane");
         assert_eq!(lane[0].id, a);
         assert!(lane[0].continued_at.is_some());
+    }
+
+    /// The claim is not the outcome: a claimed incident reads "not recorded"
+    /// (NULL) until the loop records what it did, an unclaimed one cannot take
+    /// an outcome, and reopening clears it with the claim.
+    #[test]
+    fn continuation_outcome_is_recorded_on_the_claim_and_cleared_on_reopen() -> Result<(), AppError>
+    {
+        let pool = init_test_db()?;
+        let id = promote(
+            &pool,
+            make_input("persona_blocker", "pb-o", "high", "Blocked run"),
+        )?
+        .ok_or_else(|| AppError::Internal("not promoted".into()))?;
+
+        assert!(
+            !record_continuation_outcome(&pool, &id, ContinuationOutcome::Refused, None)?,
+            "an unclaimed incident takes no outcome"
+        );
+        assert!(resolve(&pool, &id, None)?);
+        assert!(claim_continuation(&pool, &id)?);
+        let claimed = get_by_id(&pool, &id)?;
+        assert_eq!(
+            claimed.continuation_outcome, None,
+            "claimed, outcome not recorded"
+        );
+
+        assert!(record_continuation_outcome(
+            &pool,
+            &id,
+            ContinuationOutcome::Resumed,
+            Some("exec-continued")
+        )?);
+        let lane = list_handled_autonomously(&pool, 50)?;
+        assert_eq!(lane.len(), 1);
+        assert_eq!(lane[0].continuation_outcome.as_deref(), Some("resumed"));
+        assert_eq!(
+            lane[0].continuation_execution_id.as_deref(),
+            Some("exec-continued")
+        );
+
+        assert!(reopen(&pool, &id)?);
+        let reopened = get_by_id(&pool, &id)?;
+        assert_eq!(
+            (
+                reopened.continued_at,
+                reopened.continuation_outcome,
+                reopened.continuation_execution_id
+            ),
+            (None, None, None)
+        );
+        Ok(())
     }
 }

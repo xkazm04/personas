@@ -42,6 +42,7 @@ vi.mock('@/api/agents/lab', () => {
 });
 
 import { useAgentStore } from '../agentStore';
+import * as labApi from '@/api/agents/lab';
 
 describe('labSlice cancel*: per-mode lifecycle (regression for stuck flags)', () => {
   beforeEach(() => {
@@ -108,6 +109,33 @@ describe('labSlice cancel*: per-mode lifecycle (regression for stuck flags)', ()
 
     expect(useAgentStore.getState().isEvalRunning).toBe(false);
     expect(useAgentStore.getState().evalProgress).toBeNull();
+  });
+
+  describe('a failed cancel does not show a live run as stopped', () => {
+    const IPC_REJECTION = { error: 'worker did not answer', kind: 'Internal' };
+
+    it('cancel rejects and the run row is still running: the flag stays true and the error is shown', async () => {
+      await useAgentStore.getState().startArena('p-1', []);
+      vi.mocked(labApi.labCancelArena).mockRejectedValueOnce(IPC_REJECTION);
+      vi.mocked(labApi.labListArenaRuns).mockResolvedValueOnce([{ id: 'arena-run', status: 'running' }] as never);
+
+      await useAgentStore.getState().cancelArena('arena-run');
+
+      expect(labApi.labListArenaRuns).toHaveBeenCalledWith('p-1', expect.any(Number));
+      expect(useAgentStore.getState().isArenaRunning).toBe(true);
+      expect(useAgentStore.getState().error).toBeTruthy();
+    });
+
+    it('cancel rejects but the run row is already terminal: the flag clears (no stuck button)', async () => {
+      await useAgentStore.getState().startArena('p-1', []);
+      vi.mocked(labApi.labCancelArena).mockRejectedValueOnce(IPC_REJECTION);
+      vi.mocked(labApi.labListArenaRuns).mockResolvedValueOnce([{ id: 'arena-run', status: 'completed' }] as never);
+
+      await useAgentStore.getState().cancelArena('arena-run');
+
+      expect(useAgentStore.getState().isArenaRunning).toBe(false);
+      expect(useAgentStore.getState().arenaProgress).toBeNull();
+    });
   });
 
   it('concurrent ab/matrix/eval runs keep independent running flags', async () => {

@@ -143,7 +143,9 @@ pub(super) struct PatchGoalBody {
     pub title: Option<String>,
     #[serde(default)]
     pub description: Option<String>,
-    /// One of the goal statuses `accept_goal_status` knows.
+    /// One of the goal statuses `accept_goal_status` knows, EXCEPT `done` and
+    /// its aliases: closing a goal is the operator's acceptance, so an agent
+    /// sets `awaiting_acceptance` instead (see [`patch_goal`]).
     #[serde(default)]
     pub status: Option<String>,
     /// 0..=100.
@@ -582,11 +584,26 @@ pub(super) fn patch_milestone(
 
 /// Persist what a goal-assist run learned. Only the four fields an agent has
 /// evidence for; links, dates and ownership stay in the Goals hub.
+///
+/// Authority boundary: the caller here is the agent being gated, so it may
+/// move a goal to `awaiting_acceptance` but never to `done` (nor `completed`,
+/// `complete`, `skipped`, which fold to it). `repo::update_goal` accepts `done`
+/// because the operator's accept path in the UI writes it; the refusal lives at
+/// this door, mirroring the App Master write-back door.
 pub(super) fn patch_goal(
     pool: &DbPool,
     goal_id: &str,
     body: &PatchGoalBody,
 ) -> Result<DevGoal, AppError> {
+    if let Some(raw) = body.status.as_deref() {
+        if repo::canonical_goal_status(raw) == Some("done") {
+            return Err(AppError::Validation(
+                "a goal is closed by the operator's acceptance, not through this door; \
+                 set `awaiting_acceptance` when you believe it is met"
+                    .into(),
+            ));
+        }
+    }
     if let Some(p) = body.progress {
         if !(0..=100).contains(&p) {
             return Err(AppError::Validation("`progress` must be 0..=100".into()));
@@ -1008,6 +1025,56 @@ mod tests {
         )
         .expect_err("out of range");
         assert!(matches!(err, AppError::Validation(_)));
+    }
+
+    /// The agent being gated cannot close its own goal: `done` and every alias
+    /// that folds to it is refused, the row is untouched, and the refusal names
+    /// the state the agent may set instead.
+    #[test]
+    fn goal_patch_cannot_close_a_goal() -> Result<(), AppError> {
+        let pool = pool();
+        let p = project(&pool);
+        let g = repo::create_goal(&pool, &p.id, "Close the gap", None, None, None, None, None)?;
+        for status in ["done", "completed", "complete", "skipped", " DONE "] {
+            let err = patch_goal(
+                &pool,
+                &g.id,
+                &PatchGoalBody {
+                    status: Some(status.into()),
+                    progress: Some(100),
+                    ..Default::default()
+                },
+            )
+            .expect_err("closing is the operator's");
+            match err {
+                AppError::Validation(msg) => assert!(
+                    msg.contains("awaiting_acceptance"),
+                    "{status}: the refusal must name the remedy, got {msg}"
+                ),
+                other => panic!("{status}: expected Validation, got {other:?}"),
+            }
+            let row = repo::get_goal_by_id(&pool, &g.id)?;
+            assert_ne!(row.status, "done", "{status}: the row's status changed");
+            assert!(
+                row.completed_at.is_none(),
+                "{status}: completed_at was stamped"
+            );
+            assert_eq!(
+                row.progress, g.progress,
+                "{status}: the refused patch half-applied"
+            );
+        }
+        for status in ["awaiting_acceptance", "in_progress", "blocked", "open"] {
+            patch_goal(
+                &pool,
+                &g.id,
+                &PatchGoalBody {
+                    status: Some(status.into()),
+                    ..Default::default()
+                },
+            )?;
+        }
+        Ok(())
     }
 
     #[test]

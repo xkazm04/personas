@@ -186,9 +186,12 @@ pub(super) const ALLOWED_ACTIONS: &[&str] = &[
     // coding CLI fleet session at the source checkout (frontend → main
     // checkout/HMR, backend → isolated worktree); `dev_merge` is the
     // explicit handshake that applies a backend run's branch to the live
-    // checkout. Both are DELIBERATELY absent from AUTOAPPROVE_ALLOWLIST —
-    // per user policy dev-mode operations never auto-fire, every change is
-    // click-approved, and each run ends in a reflection turn.
+    // checkout. Both are approval-gated here: with autonomous mode OFF every
+    // change is click-approved. AUTOAPPROVE_ALLOWLIST is gone (2026-08-10), so
+    // with autonomous mode ON `approval_autopilot::auto_resolve_if_allowed`
+    // fires them without a click, bounded only by the executors' own gates
+    // (dev mode + a debug build for `dev_improve`). Each run ends in a
+    // reflection turn.
     "dev_improve",
     "dev_merge",
     // Workstream 2 — "Send to Athena". A batch of accept/reject verdicts over

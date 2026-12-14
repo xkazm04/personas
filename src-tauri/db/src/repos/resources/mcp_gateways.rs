@@ -44,7 +44,16 @@ pub struct GatewayMember {
 
 /// Add a credential as a member of a gateway. Idempotent on the
 /// (gateway_credential_id, member_credential_id) UNIQUE constraint: calling it
-/// twice with the same pair is a no-op.
+/// twice with the same pair is a no-op that returns the EXISTING row's id
+/// (it used to return a freshly generated id for a row that was never written).
+///
+/// A display name already used by another member of the same gateway is
+/// rejected, compared trimmed and case-insensitively: gateway tools are exposed
+/// as `"{display_name}::{tool}"` and routed back to the FIRST enabled member
+/// with that name (`engine::mcp_tools`), so two members sharing a name would
+/// export identical tool names and every call would silently land on one
+/// member's credential. Guarded at write time only - existing installs may
+/// already hold duplicates, so a UNIQUE index would fail its migration.
 pub fn add_member(
     pool: &DbPool,
     gateway_credential_id: &str,
@@ -57,10 +66,48 @@ pub fn add_member(
             "A gateway cannot contain itself as a member".into(),
         ));
     }
-    let conn = pool.get()?;
+    let mut conn = pool.get()?;
+    // IMMEDIATE: the read below decides the write, so take the write lock
+    // before reading (a deferred transaction fails BUSY_SNAPSHOT instead of
+    // honouring busy_timeout).
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+
+    let mut stmt = tx.prepare(
+        "SELECT id, member_credential_id, display_name
+         FROM mcp_gateway_members
+         WHERE gateway_credential_id = ?1",
+    )?;
+    let existing: Vec<(String, String, String)> = stmt
+        .query_map(params![gateway_credential_id], |row| {
+            Ok((
+                row.get::<_, String>("id")?,
+                row.get::<_, String>("member_credential_id")?,
+                row.get::<_, String>("display_name")?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, rusqlite::Error>>()?;
+    drop(stmt);
+
+    if let Some((id, _, _)) = existing
+        .iter()
+        .find(|(_, member, _)| member == member_credential_id)
+    {
+        return Ok(id.clone());
+    }
+
+    let wanted = display_name.trim().to_lowercase();
+    if let Some((_, _, taken)) = existing
+        .iter()
+        .find(|(_, _, name)| name.trim().to_lowercase() == wanted)
+    {
+        return Err(AppError::Validation(format!(
+            "Another member of this gateway is already named '{taken}'. Gateway member names must be unique, because each member's tools are exposed as '<name>::<tool>'."
+        )));
+    }
+
     let id = Uuid::new_v4().to_string();
-    conn.execute(
-        "INSERT OR IGNORE INTO mcp_gateway_members
+    tx.execute(
+        "INSERT INTO mcp_gateway_members
             (id, gateway_credential_id, member_credential_id, display_name, enabled, sort_order)
          VALUES (?1, ?2, ?3, ?4, 1, ?5)",
         params![
@@ -71,6 +118,7 @@ pub fn add_member(
             sort_order
         ],
     )?;
+    tx.commit()?;
     Ok(id)
 }
 
@@ -238,6 +286,53 @@ mod tests {
         add_member(&pool, "gw", "mem", "Linear", 0).unwrap();
         add_member(&pool, "gw", "mem", "Linear", 0).unwrap();
         assert_eq!(list_members(&pool, "gw").unwrap().len(), 1);
+    }
+
+    /// Re-adding an existing pair hands back the row that exists, not a
+    /// freshly generated id for a row the ignored INSERT never wrote.
+    #[test]
+    fn re_adding_a_pair_returns_the_existing_row_id() {
+        let pool = init_test_db().unwrap();
+        credential(&pool, "gw", "My Gateway", "mcp_gateway");
+        credential(&pool, "mem", "Linear MCP", "linear");
+
+        let first = add_member(&pool, "gw", "mem", "Linear", 0).unwrap();
+        let second = add_member(&pool, "gw", "mem", "Linear", 0).unwrap();
+        assert_eq!(first, second);
+        assert_eq!(list_members(&pool, "gw").unwrap()[0].id, first);
+    }
+
+    /// Two members sharing a display name export identical `name::tool` tool
+    /// names, and routing picks the first one - the wrong account, silently.
+    #[test]
+    fn a_display_name_taken_in_the_same_gateway_is_rejected() {
+        let pool = init_test_db().unwrap();
+        credential(&pool, "gw", "My Gateway", "mcp_gateway");
+        credential(&pool, "work", "GitHub work", "github");
+        credential(&pool, "personal", "GitHub personal", "github");
+
+        add_member(&pool, "gw", "work", "github", 0).unwrap();
+        let err = add_member(&pool, "gw", "personal", " GitHub ", 1)
+            .expect_err("a duplicate display name must be refused");
+        assert!(matches!(err, AppError::Validation(_)), "got {err:?}");
+        let members = list_members(&pool, "gw").unwrap();
+        assert_eq!(members.len(), 1);
+        assert_eq!(members[0].member_credential_id, "work");
+    }
+
+    /// The same name in a DIFFERENT gateway is a different tool namespace.
+    #[test]
+    fn the_same_display_name_in_another_gateway_is_allowed() {
+        let pool = init_test_db().unwrap();
+        credential(&pool, "gw1", "Gateway one", "mcp_gateway");
+        credential(&pool, "gw2", "Gateway two", "mcp_gateway");
+        credential(&pool, "work", "GitHub work", "github");
+        credential(&pool, "personal", "GitHub personal", "github");
+
+        add_member(&pool, "gw1", "work", "github", 0).unwrap();
+        add_member(&pool, "gw2", "personal", "github", 0)
+            .expect("another gateway may reuse the name");
+        assert_eq!(list_members(&pool, "gw2").unwrap().len(), 1);
     }
 
     /// Deleting a credential must take its membership rows with it — the

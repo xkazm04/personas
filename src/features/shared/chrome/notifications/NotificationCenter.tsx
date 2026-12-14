@@ -84,26 +84,19 @@ function ProcessNotificationItem({ notification }: { notification: PipelineNotif
   const handleRedirect = useCallback(() => {
     markRead(notification.id);
     setHeaderOverlay('none');
+    // Feedback-chat notifications open the report that asked: its feedback
+    // section shows the reply inline. Older builds wrote `personas#chat` here,
+    // a tab that no longer exists, so the process type decides, not the URL.
+    if (processType === 'feedback-chat') {
+      void import('@/features/overview/sub_reports/libs/feedbackReply').then(({ openFeedbackReport }) => {
+        openFeedbackReport(notification.reportId);
+      });
+      return;
+    }
     // Navigate to the target section and tab
     setSidebarSection(redirectSection as Parameters<typeof setSidebarSection>[0]);
     if (redirectTab) {
-      // Feedback-chat notifications land on the personas section with the
-      // chat editor tab + a specific chat session to restore. Route them
-      // through the agentStore instead of the plugins/overview tab setters.
-      if (redirectSection === 'personas' && redirectTab === 'chat' && notification.personaId) {
-        void import('@/stores/agentStore').then(({ useAgentStore }) => {
-          useAgentStore.getState().selectPersona(notification.personaId!);
-          void import('@/stores/systemStore').then(({ useSystemStore }) => {
-            useSystemStore.getState().setEditorTab('chat' as never);
-          });
-          if (notification.chatSessionId) {
-            void useAgentStore.getState().restoreChatSession(
-              notification.personaId!,
-              notification.chatSessionId,
-            );
-          }
-        });
-      } else if (redirectSection === 'plugins') {
+      if (redirectSection === 'plugins') {
         // Plugins section uses devToolsTab
         setPluginTab('dev-tools' as never);
         setDevToolsTab(redirectTab as never);
@@ -120,7 +113,7 @@ function ProcessNotificationItem({ notification }: { notification: PipelineNotif
         });
       }
     }
-  }, [notification, markRead, setHeaderOverlay, setSidebarSection, setPluginTab, setDevToolsTab, redirectSection, redirectTab]);
+  }, [notification, markRead, setHeaderOverlay, setSidebarSection, setPluginTab, setDevToolsTab, redirectSection, redirectTab, processType]);
 
   const handleClick = useCallback(() => {
     // For notifications with a known redirect target (execution, review,

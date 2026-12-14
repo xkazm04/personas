@@ -1611,6 +1611,7 @@ export type Translations = {
     live_event_channel: string;
     orphan_unassigned: string;
     orphan_unknown_persona: string;
+    dc_approval_interrupted: string;
   };
   common: {
     unknown_error: string;
@@ -2746,6 +2747,8 @@ export type Translations = {
     palette_section_navigation: string;
     palette_agent_updated: string;
     palette_update_failed: string;
+    cli_unverified_title: string;
+    cli_unverified_detail: string;
   };
   sidebar: {
     home: string;
@@ -3848,6 +3851,9 @@ export type Translations = {
       what_changed_model: string;
       what_changed_none: string;
       replay_capped: string;
+      log_line_ceiling: string;
+      log_tail_window: string;
+      log_show_earlier: string;
     };
     lab: {
       vr_title: string;
@@ -4254,6 +4260,9 @@ export type Translations = {
       notify_mode_evolve: string;
       notify_mode_versions: string;
       notify_mode_regression: string;
+      vr_load_failed: string;
+      arena_champion_tied: string;
+      arena_champion_tied_record: string;
     };
     design: {
       select_agent: string;
@@ -5203,6 +5212,10 @@ export type Translations = {
       panel_never_run: string;
       panel_summary: string;
       panel_more_issues: string;
+      notification_undetermined_one: string;
+      notification_undetermined_other: string;
+      notification_body_unchecked: string;
+      notification_body_with_undetermined: string;
     };
     health_score: {
       healthy: string;
@@ -6744,6 +6757,9 @@ export type Translations = {
     lcx9_goal_label: string;
     lcx9_no_steps: string;
     lcx9_open_one: string;
+    sweep_outcome_reviewed: string;
+    sweep_outcome_failed: string;
+    sweep_outcome_stopped: string;
   };
   vault: {
     workspace_connect: string;
@@ -7054,6 +7070,7 @@ export type Translations = {
         schema_spec_section: string;
         schema_spec_placeholder: string;
         auto_explore_label: string;
+        subtype_convex_no_healthcheck: string;
       };
     };
     body: {
@@ -7313,6 +7330,10 @@ export type Translations = {
       delete_query_body: string;
       filtered_count: string;
       rename_failed: string;
+      table_count_more: string;
+      key_count_more: string;
+      database_count_more: string;
+      filter_drain_capped: string;
     };
     dependencies: {
       simulate_revocation: string;
@@ -7581,6 +7602,7 @@ export type Translations = {
       extract_export_csv: string;
       extract_export_json: string;
       oauth_context_lost: string;
+      extract_partial_failure: string;
     };
     manager: {
       title: string;
@@ -7761,6 +7783,9 @@ export type Translations = {
       countdown_days_hours: string;
       countdown_hours_minutes: string;
       countdown_minutes: string;
+      auto_rotate_on_anomaly: string;
+      auto_rotate_on_anomaly_hint: string;
+      auto_rotate_on_anomaly_failed: string;
     };
     event_config: {
       event_triggers: string;
@@ -9490,6 +9515,11 @@ export type Translations = {
         trail_handled_total: string;
         trail_most_recent: string;
         trail_sources: string;
+        col_outcome: string;
+        outcome_needs_human: string;
+        outcome_moot: string;
+        outcome_unrecorded: string;
+        open_continuation_run: string;
       };
       kpi_autonomous: string;
     };
@@ -9868,6 +9898,14 @@ export type Translations = {
       backlog_execute_none: string;
       backlog_execute_queued: string;
       view_report: string;
+      delete_all_confirm_body_all_agents: string;
+      delete_all_done: string;
+      reply_hint_attached: string;
+      caught_up_title: string;
+      caught_up_subtitle: string;
+      no_match_title: string;
+      no_match_subtitle: string;
+      clear_filters: string;
     };
     cockpit: {
       title_default: string;
@@ -10163,6 +10201,7 @@ export type Translations = {
       range_yesterday: string;
       range_days_ago: string;
       reports_badge: string;
+      tool_performance_capped: string;
     };
     llm_spend: {
       section_title: string;
@@ -10180,6 +10219,7 @@ export type Translations = {
       source_design: string;
       source_kpi: string;
       source_recipe: string;
+      unpriced_calls: string;
     };
     athena: {
       section_title: string;
@@ -10650,6 +10690,8 @@ export type Translations = {
       try_manually: string;
       retry: string;
       official_page: string;
+      cancel: string;
+      cancelled: string;
     };
     section_card: {
       checking: string;
@@ -11402,6 +11444,11 @@ export type Translations = {
       attachment_missing: string;
       attachment_open: string;
       linked_report_unavailable: string;
+      feedback_reply_heading: string;
+      feedback_reply_running: string;
+      feedback_reply_none_yet: string;
+      feedback_reply_failed: string;
+      feedback_reply_failed_status: string;
     };
     vault_activity: {
       title: string;
@@ -12059,6 +12106,9 @@ export type Translations = {
       view_details: string;
       rebuild: string;
       delete_template: string;
+      delete_confirm_title: string;
+      delete_confirm_title_unnamed: string;
+      delete_confirm_body: string;
     };
     connector_readiness: {
       click_to_add: string;
@@ -13191,6 +13241,7 @@ export type Translations = {
       tpl_desc_app_focus: string;
       tpl_desc_composite: string;
       unknown_persona: string;
+      commit_blocked_duplicate: string;
     };
     subscription_list: {
       active: string;
@@ -13965,6 +14016,22 @@ export type Translations = {
     live_status_skipped: string;
     webhooks_load_failed: string;
     webhooks_load_failed_desc: string;
+    replay_unavailable_not_kept: string;
+    author_gate: {
+      label: string;
+      help: string;
+      mode_owner: string;
+      mode_listed: string;
+      mode_anyone: string;
+      logins_placeholder: string;
+      listed_empty: string;
+      save: string;
+      not_run: string;
+    };
+    test_outcome_waiting: string;
+    test_outcome_ran: string;
+    test_outcome_not_ran: string;
+    test_outcome_none: string;
   };
   remote_approval: {
     title: string;
@@ -14578,6 +14645,9 @@ export type Translations = {
       policy_load_corrupt_fallback: string;
       policy_changed_section: string;
       sparkline_daily: string;
+      audit_load_failed: string;
+      audit_latest_count: string;
+      audit_loading: string;
     };
     admin: {
       title: string;
@@ -15710,6 +15780,7 @@ export type Translations = {
     light_themes: string;
     approve_failed: string;
     execution_ended: string;
+    approve_no_manifest: string;
   };
   system_health: {
     install_all: string;
@@ -16425,6 +16496,8 @@ export type Translations = {
     adopted_params_failed_toast: string;
     _comment_removed_params_failed_toast: string;
     removed_params_failed_toast: string;
+    adopted_charter_failed_toast: string;
+    removed_charter_failed_toast: string;
   };
   explore: {
     adopt_not_found: string;
@@ -16558,6 +16631,8 @@ export type Translations = {
       skipped: string;
       dead_letter: string;
       discarded: string;
+      delivered: string;
+      completed: string;
     };
     automation: {
       pending: string;
@@ -17271,6 +17346,7 @@ export type Translations = {
       tab_sessions: string;
       tab_activity: string;
       tab_settings: string;
+      hooks_check_failed: string;
     };
     title: string;
     subtitle: string;
@@ -18826,6 +18902,7 @@ export type Translations = {
       improve_why_skills_yes: string;
       improve_why_skills_none: string;
       improve_why_selfverify: string;
+      skills_pipeline_coverage_unreadable: string;
     };
     doc_signing: {
       sign_heading: string;
@@ -20199,6 +20276,8 @@ export type Translations = {
       practice_step_count: string;
       practice_team_marks: string;
       practice_ask_athena: string;
+      standards_scan_failed: string;
+      standards_scan_failed_previous: string;
     };
     dev_runner: {
       self_healing: string;
@@ -21942,6 +22021,15 @@ export type Translations = {
         on_card: string;
         your_pick: string;
       };
+      arm_confirm: {
+        title: string;
+        plan: string;
+        proposed: string;
+        all_decided: string;
+        effect: string;
+        nothing: string;
+        confirm: string;
+      };
     };
     tab_setup: string;
     tab_memory: string;
@@ -22598,6 +22686,10 @@ export type Translations = {
     table_card_pending: string;
     table_card_fixed: string;
     table_card_fixed_text: string;
+    approval_interrupted: string;
+    turn_failed: string;
+    turn_interrupted: string;
+    approved_failed_dismiss: string;
   };
   media_studio: {
     title: string;
@@ -26944,6 +27036,8 @@ export type Translations = {
     decompose_brief: string;
     decompose_brief_tooltip: string;
     decompose_brief_no_brief: string;
+    forecast_overdue: string;
+    cover_overdue: string;
   };
   studio: {
     reload_preview: string;
@@ -27462,6 +27556,30 @@ export type Translations = {
       save_failed: string;
       pattern_chip: string;
       remove_body: string;
+      action_report: string;
+      report_title: string;
+      report_close: string;
+      report_failed_reason: string;
+      report_kept_previous: string;
+      report_probe_only: string;
+      report_transport: string;
+      report_transport_native: string;
+      report_transport_polyfill: string;
+      report_transport_none: string;
+      report_operable: string;
+      report_login_form: string;
+      report_login_found: string;
+      report_login_none: string;
+      report_blockers: string;
+      report_blocker_captcha: string;
+      report_blocker_login_wall: string;
+      report_blocker_csp: string;
+      report_notes: string;
+      report_none: string;
+      report_page_tools: string;
+      report_class_read: string;
+      report_class_auto: string;
+      report_class_gated: string;
     };
     servers: {
       title: string;

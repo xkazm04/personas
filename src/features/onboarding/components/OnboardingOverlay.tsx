@@ -66,6 +66,7 @@ export default function OnboardingOverlay() {
     isScanning,
     retryDesktopScan,
     approvedApps,
+    unapprovableApps,
     approvingApp,
     handleApproveApp,
     handleNextFromAppearance,
@@ -148,6 +149,7 @@ export default function OnboardingOverlay() {
                 apps={discoveredApps}
                 scanState={discoveryState}
                 approvedApps={approvedApps}
+                unapprovableApps={unapprovableApps}
                 approvingApp={approvingApp}
                 onApprove={handleApproveApp}
                 onRetry={retryDesktopScan}

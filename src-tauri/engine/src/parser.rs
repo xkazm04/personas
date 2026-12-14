@@ -428,6 +428,10 @@ pub fn parse_stream_line(line: &str) -> (StreamLineType, Option<String>) {
                             StreamLineType::ToolResult {
                                 tool_use_id: str_field(block, "tool_use_id"),
                                 content_preview: preview,
+                                is_error: block
+                                    .get("is_error")
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(false),
                             },
                             Some(display),
                         );
@@ -1722,6 +1726,38 @@ mod tests {
         assert!(disp.starts_with("  Tool result: "));
     }
 
+    /// A failed tool call (`is_error: true` on the `tool_result` block) must
+    /// reach the runner as a failure, not as an indistinguishable success.
+    #[test]
+    fn test_parse_tool_result_carries_is_error() {
+        // Captured CLI bytes, not an invented envelope (model-output-streaming.md
+        // §9.2): one failed call, one explicit success, one success with
+        // `is_error` absent.
+        let lines: Vec<&str> = include_str!("../tests/fixtures/stream_tool_result_lines.jsonl")
+            .lines()
+            .filter(|l| !l.trim_start().starts_with('#') && !l.trim().is_empty())
+            .collect();
+        let expected = [
+            ("toolu_01VHndxqAqm7CWUJKw2Nnrbc", true),
+            ("toolu_017SyhnhzhUqLgJuEuZ6VYGg", false),
+            ("toolu_018dF9xuxgUq8BgBt9hyT6v3", false),
+        ];
+        assert_eq!(lines.len(), expected.len(), "fixture line count");
+        for (line, (want_id, want_error)) in lines.iter().zip(expected) {
+            match parse_stream_line(line).0 {
+                StreamLineType::ToolResult {
+                    tool_use_id,
+                    is_error,
+                    ..
+                } => {
+                    assert_eq!(tool_use_id.as_deref(), Some(want_id));
+                    assert_eq!(is_error, want_error, "is_error for {want_id}");
+                }
+                other => panic!("expected ToolResult, got {other:?}"),
+            }
+        }
+    }
+
     #[test]
     fn test_parse_non_json_line() {
         let line = "This is just regular text output";
@@ -2798,9 +2834,12 @@ mod tool_call_decode_tests {
             StreamLineType::ToolResult {
                 tool_use_id,
                 content_preview,
+                is_error,
             } => {
                 assert_eq!(tool_use_id.as_deref(), Some("toolu_A"));
                 assert_eq!(content_preview, "ok");
+                // The CLI omits `is_error` on success: absent reads as false.
+                assert!(!is_error);
             }
             other => panic!("expected ToolResult, got {other:?}"),
         }

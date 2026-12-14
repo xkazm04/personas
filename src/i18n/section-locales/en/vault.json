@@ -306,7 +306,8 @@
       "field_database_name_help": "Default database to connect to",
       "schema_spec_section": "Data Schema (Optional)",
       "schema_spec_placeholder": "Describe your database schema, paste SQL CREATE statements, or write table documentation...\n\nExample:\n- users: id, email, name, created_at\n- orders: id, user_id (FK), total, status (pending|paid|shipped)",
-      "auto_explore_label": "Auto-explore schema on first use (let AI discover tables and relationships)"
+      "auto_explore_label": "Auto-explore schema on first use (let AI discover tables and relationships)",
+      "subtype_convex_no_healthcheck": "Convex has no deploy-key check we can run without a paid plan. Save the credentials and verify them by running a query."
     }
   },
   "body": {
@@ -565,7 +566,11 @@
     "delete_query_title": "Delete saved query?",
     "delete_query_body": "\"{title}\" and its query text will be removed. This action cannot be undone.",
     "filtered_count": "{matched} of {total}",
-    "rename_failed": "Could not rename credential. The old name is still saved."
+    "rename_failed": "Could not rename credential. The old name is still saved.",
+    "table_count_more": "{count}+ tables",
+    "key_count_more": "{count}+ keys",
+    "database_count_more": "{count}+ databases",
+    "filter_drain_capped": "Searched the first {count} tables only. Refine the filter to narrow it."
   },
   "dependencies": {
     "simulate_revocation": "Simulate Revocation",
@@ -833,7 +838,8 @@
     "extract_filter_all": "All types",
     "extract_export_csv": "Export CSV",
     "extract_export_json": "Export JSON",
-    "oauth_context_lost": "OAuth finished but context was lost. Please retry."
+    "oauth_context_lost": "OAuth finished but context was lost. Please retry.",
+    "extract_partial_failure": "{failed} of {total} documents could not be extracted."
   },
   "manager": {
     "title": "Credentials",
@@ -1013,7 +1019,10 @@
     "countdown_due_now": "Due now",
     "countdown_days_hours": "{days}d {hours}h",
     "countdown_hours_minutes": "{hours}h {minutes}m",
-    "countdown_minutes": "{minutes}m"
+    "countdown_minutes": "{minutes}m",
+    "auto_rotate_on_anomaly": "Rotate automatically on anomalies",
+    "auto_rotate_on_anomaly_hint": "Off: an anomaly only notifies you.",
+    "auto_rotate_on_anomaly_failed": "Could not change automatic rotation: {error}"
   },
   "event_config": {
     "event_triggers": "Event Triggers",

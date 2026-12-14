@@ -1,4 +1,4 @@
-import { useState, useMemo, useCallback } from 'react';
+import { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import { toastCatch } from '@/lib/silentCatch';
 import { getConnectorMeta } from '@/lib/connectors/connectorMeta';
 import { useVaultStore } from "@/stores/vaultStore";
@@ -201,11 +201,31 @@ export function useGalleryActions(
   const [isBackfillingPipeline, setIsBackfillingPipeline] = useState(false);
   const [isBackfillingTools, setIsBackfillingTools] = useState(false);
 
-  // Stable: it is a prop of every memoized gallery row.
-  const handleDeleteReview = useCallback(async (id: string) => {
-    try { await deleteDesignReview(id); refresh(); }
-    catch (err) { toastCatch('gallery:delete_template')(err); }
+  // Stable: it is a prop of every memoized gallery row. Resolves to whether
+  // the row is gone, so a caller can follow through (compare tray) only then.
+  const handleDeleteReview = useCallback(async (id: string): Promise<boolean> => {
+    try { await deleteDesignReview(id); refresh(); return true; }
+    catch (err) { toastCatch('gallery:delete_template')(err); return false; }
   }, [refresh]);
+
+  // A delete is a hard delete with no undo, so every entry point only asks;
+  // the IPC runs from confirmDelete once the user has said yes.
+  const [pendingDelete, setPendingDelete] = useState<{ id: string; name: string | null } | null>(null);
+  const allItemsRef = useRef(allItems);
+  useEffect(() => { allItemsRef.current = allItems; }, [allItems]);
+  const requestDelete = useCallback((id: string, name?: string | null) => {
+    const known = name ?? allItemsRef.current.find((r) => r.id === id)?.test_case_name ?? null;
+    setPendingDelete({ id, name: known });
+  }, []);
+  const cancelDelete = useCallback(() => setPendingDelete(null), []);
+  const confirmDelete = useCallback(async (onDeleted?: (id: string) => void) => {
+    if (!pendingDelete) return;
+    const { id } = pendingDelete;
+    const deleted = await handleDeleteReview(id);
+    // Close either way: a failure toasts, and toasts render under portal modals.
+    setPendingDelete(null);
+    if (deleted) onDeleted?.(id);
+  }, [pendingDelete, handleDeleteReview]);
 
   const handleCleanupDuplicates = async () => {
     setIsCleaningUp(true);
@@ -241,6 +261,10 @@ export function useGalleryActions(
     handleCredentialSave,
     handleAddCredential,
     handleDeleteReview,
+    pendingDelete,
+    requestDelete,
+    cancelDelete,
+    confirmDelete,
     isCleaningUp,
     handleCleanupDuplicates,
     isBackfillingPipeline,

@@ -24,7 +24,7 @@ const sweep = {
   unverifiable: 0,
   completedAt: '2026-11-11T00:00:00Z',
   results: [
-    { credentialId: 'cred-1', credentialName: 'GitHub', success: true, message: 'ok', durationMs: 12 },
+    { credentialId: 'cred-1', credentialName: 'GitHub', success: true, state: 'verified', message: 'ok', durationMs: 12 },
   ],
 };
 
@@ -57,7 +57,7 @@ describe('useBulkHealthcheck: results the server already saved are kept', () => 
       await running;
     });
 
-    expect(setHealthResultStatic).toHaveBeenCalledWith('cred-1', { success: true, message: 'ok' });
+    expect(setHealthResultStatic).toHaveBeenCalledWith('cred-1', { success: true, message: 'ok', state: 'verified' });
     expect(fetchCredentials).toHaveBeenCalledTimes(1);
     // A fresh mount (the user comes back) sees the saved summary.
     const second = renderHook(() => useBulkHealthcheck());
@@ -83,6 +83,31 @@ describe('useBulkHealthcheck: results the server already saved are kept', () => 
     expect(setHealthResultStatic).toHaveBeenCalledTimes(1);
     expect(fetchCredentials).toHaveBeenCalledTimes(1);
     expect(result.current.summary?.total).toBe(1);
+    act(() => result.current.dismiss());
+  });
+});
+
+describe('useBulkHealthcheck: each outcome keeps its typed state in the health cache', () => {
+  beforeEach(() => {
+    healthcheckAllCredentials.mockReset();
+    fetchCredentials.mockReset();
+    setHealthResultStatic.mockReset();
+  });
+
+  // The cache is authoritative for the session: without `state`, a connector
+  // with no probe (success: true) read as a green "verified" banner and one the
+  // sweep could not reach (success: false) as a red "failed" one.
+  it.each([
+    [true, 'unverifiable'],
+    [false, 'unreachable'],
+  ] as const)('a sweep outcome {success: %s, state: %s} is cached with its state', async (success, state) => {
+    healthcheckAllCredentials.mockResolvedValue({
+      ...sweep,
+      results: [{ credentialId: 'cred-1', credentialName: 'Acme', success, state, message: 'm', durationMs: 5 }],
+    });
+    const { result } = renderHook(() => useBulkHealthcheck());
+    await act(async () => { await result.current.run([]); });
+    expect(setHealthResultStatic).toHaveBeenCalledWith('cred-1', { success, message: 'm', state });
     act(() => result.current.dismiss());
   });
 });

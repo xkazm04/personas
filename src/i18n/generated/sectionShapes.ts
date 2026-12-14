@@ -483,7 +483,8 @@ export const SECTION_SHAPES: Readonly<Record<string, Record<string, unknown>>> =
     "arm_state": {},
     "pending_approval": {},
     "build_validation": {},
-    "marketplace": {}
+    "marketplace": {},
+    "author_gate": {}
   },
   "remote_approval": {},
   "settings": {
@@ -646,7 +647,8 @@ export const SECTION_SHAPES: Readonly<Record<string, Record<string, unknown>>> =
         "footer": {},
         "kinds": {}
       },
-      "chat": {}
+      "chat": {},
+      "arm_confirm": {}
     },
     "orchestration": {}
   },

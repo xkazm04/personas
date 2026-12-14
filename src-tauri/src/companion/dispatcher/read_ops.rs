@@ -106,6 +106,25 @@ pub(super) fn note_op_rejection(pool: &UserDbPool, session_id: &str, action: &st
     }
 }
 
+/// Refuse a `propose_action` that never became an approval card: tell Athena
+/// in-band (so her next model call carries the kind and the reason), log it,
+/// and return the dev-facing warning line for `Dispatched.warnings`.
+/// `action` is the proposed kind as she wrote it.
+pub(super) fn refuse_proposal(
+    pool: &UserDbPool,
+    session_id: &str,
+    action: &str,
+    reason: &str,
+) -> String {
+    tracing::warn!(
+        action = action,
+        reason = reason,
+        "companion: propose_action refused, no approval created"
+    );
+    note_op_rejection(pool, session_id, action, reason);
+    format!("rejected {action}: {reason}")
+}
+
 /// Full detail for one persona, resolved by exact id, then exact
 /// (case-insensitive) name, then a substring match on name.
 pub(super) fn describe_persona(sys_db: &crate::db::DbPool, query: &str) -> String {

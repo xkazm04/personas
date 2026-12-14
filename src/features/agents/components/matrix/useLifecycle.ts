@@ -37,6 +37,7 @@ import type { PromoteBuildResult, ToolTestResult } from "@/lib/types/buildTypes"
 // path's import graph free of them.
 import {
   composeManifestSeed,
+  composeModelProfilePatch,
   extractDesignSeed,
   type PersonaCoreLaunchSnapshot,
 } from "@/features/agents/sub_glyph/personaCore/composeCoreProfile";
@@ -379,6 +380,23 @@ export function useLifecycle({
               .then(() => getPersonaManifest(effectivePid))
               .catch(silentCatch("lifecycle:codexManifestSeed"));
           }
+
+          // Model tier + reasoning effort → `model_profile`. The intent line
+          // only asks the build to design for the tier; the build sets
+          // `model_profile` solely from a single use case's `model_override`,
+          // so without this write the pick did not stick. Read after promote
+          // (its solo-use-case seed has landed) so the merge keeps the rest of
+          // that profile; an untouched core writes nothing. Same SwitchModel
+          // op the editor's model picker uses. Best-effort, as above.
+          await getPersona(effectivePid)
+            .then(async (persona) => {
+              const profile = composeModelProfilePatch(coreSnapshot.state, persona.model_profile);
+              if (profile === null) return;
+              await useAgentStore
+                .getState()
+                .applyPersonaOp(effectivePid, { kind: "SwitchModel", model_profile: profile });
+            })
+            .catch(silentCatch("lifecycle:codexModelProfile"));
         }
 
         // Readiness receipt: read the persona's runtime-verified setup columns

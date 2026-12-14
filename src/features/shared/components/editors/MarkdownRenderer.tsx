@@ -72,6 +72,90 @@ interface MarkdownRendererProps {
    * every render would remount every element it covers.
    */
   components?: Components;
+  /**
+   * Opt-in: let `![](…)` images point at loopback, private-range, link-local
+   * and intranet hosts. Off by default because most markdown here is written
+   * by a model (or by a page or document a model read): an image the renderer
+   * emits is a GET the app issues the moment the text renders, and the CSP
+   * admits `http://127.0.0.1:*`. Pass it only where the content is the
+   * operator's own; see `isBlockedImageSrc` for exactly what it unlocks.
+   */
+  allowLocalImages?: boolean;
+}
+
+/** A relative src resolves against this; seeing it back means "same origin". */
+const RELATIVE_BASE_HOST = 'relative-src.invalid';
+
+/**
+ * The two loopback names that are the app itself, not a local service: the
+ * Tauri asset protocol (`convertFileSrc`, CSP-listed) and the app origin on
+ * Windows. A webview serves both without a network request.
+ */
+const APP_LOOPBACK_HOSTS = new Set(['asset.localhost', 'tauri.localhost']);
+
+/** Suffixes that only ever name something on the local network. */
+const INTRANET_SUFFIXES = ['.localhost', '.local', '.internal', '.lan', '.home.arpa', '.intranet', '.corp'];
+
+function isPrivateIPv4(host: string): boolean {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!m) return false;
+  const [a, b] = [Number(m[1]), Number(m[2])];
+  return (
+    a === 0 || // "this network", 0.0.0.0 reaches loopback listeners
+    a === 10 ||
+    a === 127 ||
+    (a === 100 && b >= 64 && b <= 127) || // carrier-grade NAT
+    (a === 169 && b === 254) || // link-local
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 198 && (b === 18 || b === 19)) || // benchmarking, used on LANs
+    a >= 224 // multicast and reserved
+  );
+}
+
+function isPrivateIPv6(bracketed: string): boolean {
+  const h = bracketed.slice(1, -1).toLowerCase();
+  if (h === '::1' || h === '::') return true;
+  // IPv4-mapped: the URL parser writes `::ffff:127.0.0.1` as `::ffff:7f00:1`.
+  const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(h);
+  if (mapped) {
+    const hi = parseInt(mapped[1]!, 16);
+    const lo = parseInt(mapped[2]!, 16);
+    return isPrivateIPv4(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`);
+  }
+  const first = parseInt(h.split(':')[0] || '0', 16);
+  return (
+    (first & 0xfe00) === 0xfc00 || // unique-local fc00::/7
+    (first & 0xffc0) === 0xfe80 // link-local fe80::/10
+  );
+}
+
+/**
+ * Should this image src be dropped? Decided on the host the WHATWG URL parser
+ * produces, which is the host the webview would actually contact: it already
+ * folds decimal (`2130706433`), hex (`0x7f.1`) and octal (`0177.0.0.1`) IPv4
+ * forms to dotted quads, and `\\` / `//` tricks to a host. A relative src
+ * stays on the app's own origin and is kept. Only http(s) and `blob:` can
+ * survive; react-markdown's own URL transform has already emptied every other
+ * scheme (including `data:`), and an empty src is dropped too.
+ */
+export function isBlockedImageSrc(src: string | undefined, allowLocal: boolean): boolean {
+  if (!src) return true;
+  let url: URL;
+  try {
+    url = new URL(src, `https://${RELATIVE_BASE_HOST}/`);
+  } catch {
+    return true;
+  }
+  if (url.protocol === 'blob:') return false;
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return true;
+  const host = url.hostname.toLowerCase().replace(/\.+$/, '');
+  if (host === RELATIVE_BASE_HOST || APP_LOOPBACK_HOSTS.has(host)) return false;
+  if (allowLocal) return false;
+  if (host.startsWith('[')) return isPrivateIPv6(host);
+  if (isPrivateIPv4(host)) return true;
+  if (host === 'localhost' || !host.includes('.')) return true; // single label = intranet name
+  return INTRANET_SUFFIXES.some((s) => host.endsWith(s));
 }
 
 /**
@@ -253,6 +337,7 @@ function buildComponents(
   codeBlockActions: boolean,
   d: MarkdownDensity,
   onLinkClick?: (href: string) => boolean,
+  allowLocalImages = false,
 ): Components {
   return {
   // Every class string below comes from the density spec (markdownVariants.ts)
@@ -347,7 +432,13 @@ function buildComponents(
   },
   hr: () => <hr className={d.hr} />,
   strong: ({ children }) => <strong className={d.strong}>{children}</strong>,
-  img: ({ src, alt }) => <img src={src} alt={alt || ''} className={d.img} />,
+  img: ({ src, alt }) => {
+    // A dropped image shows its alt text and never issues the request.
+    if (isBlockedImageSrc(typeof src === 'string' ? src : undefined, allowLocalImages)) {
+      return alt ? <span className={d.em} data-md-image-dropped="">{alt}</span> : null;
+    }
+    return <img src={src} alt={alt || ''} className={d.img} />;
+  },
   em: ({ children }) => <em className={d.em}>{children}</em>,
   };
 }
@@ -360,12 +451,16 @@ export function MarkdownRenderer({
   onLinkClick,
   remarkPlugins: extraRemark,
   components: extraComponents,
+  allowLocalImages = false,
 }: MarkdownRendererProps) {
   const filtered = useMemo(() => filterMetaContent(content), [content]);
   const density = useMemo(() => markdownDensity(variant), [variant]);
   const components = useMemo(
-    () => ({ ...buildComponents(codeBlockActions, density, onLinkClick), ...extraComponents }),
-    [codeBlockActions, density, onLinkClick, extraComponents],
+    () => ({
+      ...buildComponents(codeBlockActions, density, onLinkClick, allowLocalImages),
+      ...extraComponents,
+    }),
+    [codeBlockActions, density, onLinkClick, allowLocalImages, extraComponents],
   );
   const remarkPlugins = useMemo<PluggableList>(
     () => (extraRemark ? [remarkGfm, ...extraRemark] : [remarkGfm]),

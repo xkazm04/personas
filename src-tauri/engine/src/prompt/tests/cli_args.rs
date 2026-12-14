@@ -440,6 +440,91 @@ fn an_invalid_roster_entry_falls_back_to_the_unbounded_default() {
     );
 }
 
+// -- Persona guardrails: one door for fresh and resumed spawns ----------------
+
+/// The fresh spawn's guardrail flags are exactly `PersonaGuardrails::to_args`,
+/// so the resume path (which appends the same fragment) cannot carry a
+/// different budget, turn cap or roster than the fresh run of that persona.
+#[test]
+fn guardrails_are_the_fresh_spawns_budget_turns_and_roster() {
+    let mut persona = test_persona();
+    persona.max_budget_usd = Some(2.5);
+    persona.max_turns = Some(12);
+    persona.parameters = Some(r#"[{"key":"allowed_tools","value":["Read","Grep"]}]"#.to_string());
+
+    let g = PersonaGuardrails::resolve(&persona);
+    assert_eq!(
+        g.to_args(),
+        vec![
+            "--max-budget-usd",
+            "2.5",
+            "--max-turns",
+            "12",
+            "--allowedTools",
+            "Read,Grep"
+        ]
+    );
+    let fresh = build_cli_args(Some(&persona), None).args;
+    for flag in ["--max-budget-usd", "--max-turns", "--allowedTools"] {
+        assert_eq!(
+            flag_value(&fresh, flag),
+            flag_value(&g.to_args(), flag),
+            "fresh spawn and guardrails disagree on {flag}"
+        );
+    }
+    assert_eq!(g.tool_roster_source(), "cli_allowlist");
+}
+
+/// The record cannot claim what the argv does not carry: for every shape of
+/// persona, `tool_roster_source` names `--allowedTools` exactly when it is
+/// emitted, and a recorded cap is a cap that is emitted.
+#[test]
+fn guardrails_record_matches_emitted_flags() {
+    let cases: [(Option<f64>, Option<i32>, Option<&str>); 4] = [
+        (None, None, None),
+        (Some(0.0), Some(0), None),
+        (
+            Some(-1.0),
+            Some(-3),
+            Some(r#"[{"key":"allowed_tools","value":["Read","--x"]}]"#),
+        ),
+        (
+            Some(1.0),
+            Some(1),
+            Some(r#"[{"key":"allowed_tools","value":["Bash"]}]"#),
+        ),
+    ];
+    for (budget, turns, params) in cases {
+        let mut persona = test_persona();
+        persona.max_budget_usd = budget;
+        persona.max_turns = turns;
+        persona.parameters = params.map(str::to_string);
+        let g = PersonaGuardrails::resolve(&persona);
+        let args = g.to_args();
+        assert_eq!(
+            g.tool_roster_source() == "cli_allowlist",
+            args.contains(&"--allowedTools".to_string())
+        );
+        assert_eq!(
+            g.max_budget_usd.is_some(),
+            args.contains(&"--max-budget-usd".to_string())
+        );
+        assert_eq!(
+            g.max_turns.is_some(),
+            args.contains(&"--max-turns".to_string())
+        );
+    }
+}
+
+/// A persona with no guardrails adds nothing, so its resume stays
+/// byte-identical to the profile-only resume builder.
+#[test]
+fn unguarded_persona_adds_no_resume_flags() {
+    let g = PersonaGuardrails::resolve(&test_persona());
+    assert!(g.to_args().is_empty());
+    assert_eq!(g.tool_roster_source(), "cli_default");
+}
+
 #[test]
 fn superseded_model_in_a_stored_profile_spawns_on_its_successor() {
     // Operator rule 2026-10-08: never Sonnet 4.6, Sonnet is always 5.5. A

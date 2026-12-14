@@ -2,7 +2,7 @@ import { useCallback, useState } from 'react';
 import { useTranslation } from '@/i18n/useTranslation';
 import { createTeamMemory } from '@/api/pipeline/teamMemories';
 import { useToastStore } from '@/stores/toastStore';
-import { silentCatch } from '@/lib/silentCatch';
+import { toastCatch } from '@/lib/silentCatch';
 import type { TeamChannelItem } from '@/lib/bindings/TeamChannelItem';
 import type { CreateTeamMemoryInput } from '@/lib/bindings/CreateTeamMemoryInput';
 
@@ -31,7 +31,8 @@ export function useTeamPin(teamId: string | null) {
           setPinned((p) => new Set(p).add(item.id));
           addToast(t.monitor.conv_pinned, 'success');
         })
-        .catch(silentCatch('conversation:pin'));
+        // A pin is a control the operator pressed: a failure is theirs to see.
+        .catch(toastCatch('conversation:pin'));
     },
     [teamId, addToast, t.monitor.conv_pinned],
   );

@@ -42,6 +42,11 @@ export function Transcript({ engine, onOpenWaiting }: { engine: AthenaChatEngine
   const hasProactive = useAthenaStore((s) => s.proactive.length > 0);
   const { visible, hiddenCount } = view.transcriptWindow;
   const turns = useMemo(() => buildTurns(visible), [visible]);
+  // Retry is offered on the newest operator ask only.
+  const lastAskId = useMemo(() => {
+    for (let i = turns.length - 1; i >= 0; i--) if (turns[i]!.ask) return turns[i]!.id;
+    return null;
+  }, [turns]);
   const latestId = useMemo(() => {
     for (let i = turns.length - 1; i >= 0; i--) if (turns[i]!.replies.length) return turns[i]!.id;
     return null;
@@ -118,6 +123,7 @@ export function Transcript({ engine, onOpenWaiting }: { engine: AthenaChatEngine
               turn={turn}
               index={hiddenCount + i}
               isLatest={turn.id === latestId}
+              canRetry={turn.id === lastAskId}
               streaming={engine.streaming}
               interactive={engine.initialized}
               onSend={engine.send}

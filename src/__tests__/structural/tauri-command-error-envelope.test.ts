@@ -7,8 +7,8 @@
  * `authorization_required`). A command that returns `Result<T, String>` instead
  * rejects with a bare string, so the frontend loses `kind`/`category` and every
  * consumer downstream — `errMsg`, `classifyError`, `toApiError`, the healing
- * engine's `auto_fixable` branch, `PendingAuthModal` — degrades to regex-
- * matching a message. This test is the drift gate: new `String`-returning
+ * engine's `auto_fixable` branch, the error registry's `authorize` action —
+ * degrades to regex-matching a message. This test is the drift gate: new `String`-returning
  * commands fail here rather than being discovered months later.
  *
  * Why a Vitest test and not a Rust test or a clippy lint: the Rust test

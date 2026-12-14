@@ -524,11 +524,16 @@ fn run_reflection_pass(
     )?;
 
     // One open proposal at a time: a second card would ask the same question.
+    // "Open" means pending AND inside the consent-freshness window (24 h): a
+    // row past it is refused at act-time and hidden from the inbox, so it is
+    // not an open question; the boot sweep writes it `expired`, and this
+    // predicate keeps the answer right for a process that ran past the window.
     let pending: bool = user_db.get()?.query_row(
         "SELECT EXISTS(SELECT 1 FROM companion_approval
                         WHERE status = 'pending'
+                          AND created_at >= ?2
                           AND json_extract(payload, '$.action') = ?1)",
-        params![ADJUST_REGISTER_ACTION],
+        params![ADJUST_REGISTER_ACTION, sim_clock::days_ago_sql(1)],
         |r| r.get(0),
     )?;
     if pending {
@@ -957,6 +962,46 @@ mod tests {
         let rows = register_approvals(&user_db)?;
         assert_eq!(rows.len(), 2);
         assert_eq!(rows.iter().filter(|r| r.0 == "pending").count(), 1);
+        Ok(())
+    }
+
+    /// An expired proposal, and one that sat pending past the 24 h window
+    /// before any sweep wrote it, are not an open question: they must not
+    /// block the next reflection from filing.
+    #[test]
+    fn register_reflection_is_not_blocked_by_an_expired_proposal() -> Result<(), AppError> {
+        use crate::db::repos::core::settings;
+        use crate::db::settings_keys as keys;
+        for (status, created) in [
+            ("expired", "datetime('now')"),
+            ("pending", "datetime('now', '-3 days')"),
+        ] {
+            let user_db = pool()?;
+            let sys_db = crate::db::init_test_db()?;
+            seed_read_reports(&user_db)?;
+            let old_payload = serde_json::json!({
+                "action": "adjust_register",
+                "params": {"scope": "default", "sentences": 2, "reason": "earlier"},
+                "rationale": "earlier",
+            })
+            .to_string();
+            user_db.get()?.execute(
+                &format!(
+                    "INSERT INTO companion_approval (id, session_id, kind, payload, status, created_at)
+                     VALUES ('appr_old', 'default', 'op_execute', ?1, ?2, {created})"
+                ),
+                params![old_payload, status],
+            )?;
+            settings::set(
+                &sys_db,
+                keys::COMPANION_REGISTER_REFLECTION_LAST,
+                &days_ago_rfc3339(8),
+            )?;
+            assert!(
+                run_reflection_pass(&user_db, &sys_db)?.is_some(),
+                "a {status} proposal must not block a new one"
+            );
+        }
         Ok(())
     }
 }

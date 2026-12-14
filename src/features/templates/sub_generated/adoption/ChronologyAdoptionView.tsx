@@ -15,7 +15,6 @@ import { createLogger } from "@/lib/log";
 import { useVaultStore } from "@/stores/vaultStore";
 
 const logger = createLogger("template-adoption");
-import { type UseCaseOption } from "./ucPicker";
 import { PersonaLayoutAdoption } from "./persona-layout";
 import { PersonaLayoutBuild } from "./persona-layout/PersonaLayoutBuild";
 import { CompositionXray } from "./CompositionXray";
@@ -40,7 +39,7 @@ import { useTranslation } from '@/i18n/useTranslation';
 import type { Translations } from '@/i18n/generated/types';
 import { QuickAddCredentialModal } from "./QuickAddCredentialModal";
 import { BUILTIN_CONNECTORS, connectorCategoryTags } from "@/lib/credentials/builtinConnectors";
-import { normalizeTriggerType, type TriggerSelection } from "./useCasePickerShared";
+import { normalizeTriggerType, type TriggerSelection, type UseCaseOption } from "./useCasePickerShared";
 import type { EventSubscription } from "@/features/agents/shared/quickConfig/quickConfigTypes";
 import type { ChannelSpecV2 } from "@/lib/bindings/ChannelSpecV2";
 import type { UseCaseErrorPolicy } from "@/lib/types/frontendTypes";

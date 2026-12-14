@@ -442,18 +442,46 @@ pub fn get_step(pool: &DbPool, step_id: &str) -> Result<TeamAssignmentStep, AppE
 // Each operation also writes an audit event in the same transaction.
 // ----------------------------------------------------------------------------
 
+/// Assignment states no transition may leave. `failed` is deliberately absent:
+/// a loop-crash `failed` is still resolvable through the review modal, whose
+/// resume path lists it in its `from` set.
+pub const STICKY_ASSIGNMENT_STATES: &[&str] = &["done", "aborted"];
+
+/// Move an assignment to `status` **only if its current status is one of
+/// `from`**, and say whether the row moved.
+///
+/// The orchestrator's tick loop reads the status at the top of a tick and
+/// writes the exit status later in the same tick; an unguarded write by id
+/// overwrote an Abort or Pause that landed in between (and `awaiting_review`
+/// is resumable, so an aborted mission came back to life). The compare-and-set
+/// lives in the row, like [`claim_step`]. `done` and `aborted` are sticky even
+/// if a caller lists them in `from`.
+///
+/// The `status_<x>` audit event is written in the same transaction, and only
+/// when the row moved, so a refused transition leaves no trace in the feed.
 pub fn update_assignment_status(
     pool: &DbPool,
     id: &str,
     status: &str,
+    from: &[&str],
     error_message: Option<&str>,
-) -> Result<(), AppError> {
+) -> Result<bool, AppError> {
+    let allowed: Vec<&str> = from
+        .iter()
+        .copied()
+        .filter(|s| !STICKY_ASSIGNMENT_STATES.contains(s))
+        .collect();
+    if allowed.is_empty() {
+        return Ok(false);
+    }
+
     let mut conn = pool.get()?;
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
 
     // started_at sets on the first transition to running; completed_at on
     // any terminal transition. These COALESCE clauses make re-entries safe.
-    tx.execute(
+    let placeholders: Vec<String> = (0..allowed.len()).map(|i| format!("?{}", i + 4)).collect();
+    let sql = format!(
         "UPDATE team_assignments
          SET status = ?1,
              error_message = ?2,
@@ -461,9 +489,18 @@ pub fn update_assignment_status(
                                THEN datetime('now') ELSE started_at END,
              completed_at = CASE WHEN ?1 IN ('done','failed','aborted')
                                  THEN datetime('now') ELSE completed_at END
-         WHERE id = ?3",
-        params![status, error_message, id],
-    )?;
+         WHERE id = ?3 AND status IN ({})",
+        placeholders.join(", ")
+    );
+    let mut bound: Vec<&dyn rusqlite::ToSql> = vec![&status, &error_message, &id];
+    for s in &allowed {
+        bound.push(s);
+    }
+    let moved = tx.execute(&sql, bound.as_slice())? == 1;
+    if !moved {
+        tx.commit()?;
+        return Ok(false);
+    }
 
     let event_id = uuid::Uuid::new_v4().to_string();
     tx.execute(
@@ -478,7 +515,7 @@ pub fn update_assignment_status(
     )?;
 
     tx.commit()?;
-    Ok(())
+    Ok(true)
 }
 
 pub fn update_step_status(
@@ -966,5 +1003,70 @@ mod tests {
         assert!(!claim_step(&pool, &step.id).unwrap());
         update_step_status(&pool, &step.id, "pending", None, None).unwrap();
         assert!(claim_step(&pool, &step.id).unwrap());
+    }
+
+    fn status_events(pool: &DbPool, assignment_id: &str) -> Vec<String> {
+        list_events(pool, assignment_id, None)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.kind)
+            .filter(|k| k.starts_with("status_"))
+            .collect()
+    }
+
+    /// Drive one guarded transition; the state names stay at the call site.
+    fn mv(pool: &DbPool, id: &str, to: &str, from: &[&str], err: Option<&str>) -> bool {
+        update_assignment_status(pool, id, to, from, err).unwrap()
+    }
+
+    /// assignment-status-from-guard: an Abort that lands while a tick is
+    /// mid-flight must survive the tick's later `done` write.
+    #[test]
+    fn abort_is_not_overwritten_by_a_stale_tick_write() {
+        let pool = crate::init_test_db().unwrap();
+        let id = one_step_assignment(&pool).assignment_id;
+        assert!(mv(&pool, &id, "running", &["queued"], None));
+        // The user aborts between the tick's read and its write.
+        let abortable = ["queued", "running", "paused", "awaiting_review", "failed"];
+        assert!(mv(&pool, &id, "aborted", &abortable, Some("user abort")));
+
+        // The tick's exit writes, guarded on what it read (`running`).
+        assert!(!mv(&pool, &id, "done", &["running"], None));
+        assert!(!mv(&pool, &id, "awaiting_review", &["running"], None));
+        let after = get_by_id(&pool, &id).unwrap();
+        assert_eq!(after.status, "aborted");
+        assert_eq!(after.error_message.as_deref(), Some("user abort"));
+        let mut events = status_events(&pool, &id);
+        events.sort();
+        assert_eq!(
+            events,
+            vec!["status_aborted".to_string(), "status_running".to_string()],
+            "a refused transition writes no event"
+        );
+    }
+
+    /// `done` and `aborted` are sticky even when a caller lists them in `from`:
+    /// a resume never flips a finished mission back to `running`.
+    #[test]
+    fn terminal_states_are_sticky_even_if_listed_in_from() {
+        let pool = crate::init_test_db().unwrap();
+        let id = one_step_assignment(&pool).assignment_id;
+        assert!(mv(&pool, &id, "running", &["queued"], None));
+        assert!(mv(&pool, &id, "done", &["running"], None));
+        assert!(!mv(
+            &pool,
+            &id,
+            "running",
+            &["done", "aborted", "paused"],
+            None
+        ));
+        assert_eq!(get_by_id(&pool, &id).unwrap().status, "done");
+
+        // `failed` stays resumable when the caller allows it.
+        let pool2 = crate::init_test_db().unwrap();
+        let id2 = one_step_assignment(&pool2).assignment_id;
+        assert!(mv(&pool2, &id2, "failed", &["queued"], Some("crash")));
+        assert!(mv(&pool2, &id2, "running", &["failed"], None));
+        assert_eq!(get_by_id(&pool2, &id2).unwrap().status, "running");
     }
 }

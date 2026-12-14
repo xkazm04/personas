@@ -12,6 +12,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import App from "./App";
 import { initSentry } from "./lib/sentry";
 import { initAnalytics } from "./lib/analytics";
+import { armAnalyticsDestination } from "./lib/analytics/sink";
 import { isTelemetryEnabled } from "./lib/telemetryPreference";
 import { persistCrash } from "./lib/utils/crashPersistence";
 import { createLogger } from "./lib/log";
@@ -344,6 +345,10 @@ if (import.meta.env.DEV) (async () => {
     try {
       initSentry(appVersion);
       sentryReady = true;
+      // Only now is there a real destination: usage analytics (and the
+      // once-per-install activation milestones) stay on the null sink until
+      // here, and stay there for the whole session when telemetry is off.
+      armAnalyticsDestination(isTelemetryEnabled());
     } catch (e) {
       console.warn("[main] Sentry init failed:", e);
     }

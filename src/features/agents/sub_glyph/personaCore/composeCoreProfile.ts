@@ -31,17 +31,23 @@
  *   • each selected trait's directive is appended into `principles` (deduped),
  *     in selection order.
  *   • conflict style, model and effort produce NO seed: the first is carried as
- *     a prose directive in the build intent (`usePersonaCore.launchAugmentation`),
- *     and so are the other two: model and effort reach the build only as
- *     the launchAugmentation line "Model tier: ...; reasoning effort: ...".
- *     Nothing writes them to the persona's model_profile (no reader of
- *     `core.state.model` / `.effort` exists outside this folder).
+ *     a prose directive in the build intent (`usePersonaCore.launchAugmentation`).
+ *     Model and effort ride that intent too (the "Model tier: ...; reasoning
+ *     effort: ..." line, so the build designs for the tier), and are ALSO
+ *     written to the persona's `model_profile` at promote by
+ *     {@link composeModelProfilePatch} - the build only ever sets
+ *     `model_profile` from a single use case's `model_override`, so the prose
+ *     line alone did not make the pick stick.
  *
  *  Returns `null` when the codex authored no prose, so the caller leaves the
  *  promote stamp's own source untouched.
  */
+import { DEFAULT_EFFORT } from "@/lib/models/modelCatalog";
 import { traitById } from "./catalog";
-import type { Archetype, PersonaCoreState } from "./types";
+import type { Archetype, ModelTier, PersonaCoreState } from "./types";
+
+/** The core's untouched model tier. `usePersonaCore`'s default state reads it. */
+export const DEFAULT_CORE_MODEL: ModelTier = "sonnet";
 
 /** What the build layout (Sheet · Cinema) hands up at Launch: the codex state plus the
  *  resolved archetype card, snapshotted before the surface resets. The matrix
@@ -187,4 +193,41 @@ export function composeManifestSeed(
 
   const seed: ManifestSeed = { ...base, principles };
   return hasProse(seed) ? seed : null;
+}
+
+/**
+ * The persona `model_profile` the core's Model tier and Reasoning effort picks
+ * stand for, merged over the profile the promote left on the persona.
+ *
+ * Returns `null` (write nothing, the build's own choice stands) when:
+ *   • the core is untouched on both knobs (default tier and default effort);
+ *   • the existing profile routes to a provider other than Anthropic: the tier
+ *     words name Anthropic models, and forcing one onto an Ollama/LiteLLM
+ *     route would break its execution.
+ *
+ * Otherwise the existing profile's other fields (cache policy and the like)
+ * are kept and `model`, `effort` and `provider: "anthropic"` are set. The tier
+ * id IS the model alias the editor writes (`modelCatalog`: haiku/sonnet/opus),
+ * and `effort` is the field the engine reads off `ModelProfile`.
+ */
+export function composeModelProfilePatch(
+  state: Pick<PersonaCoreState, "model" | "effort">,
+  existingProfile: string | null | undefined,
+): string | null {
+  if (state.model === DEFAULT_CORE_MODEL && state.effort === DEFAULT_EFFORT) return null;
+
+  let existing: Record<string, unknown> = {};
+  if (existingProfile && existingProfile.trim()) {
+    try {
+      existing = rec(JSON.parse(existingProfile)) ?? {};
+    } catch {
+      // An unparseable stored profile is replaced: the engine would read it as
+      // no profile at all, so the operator's pick is strictly more information.
+      existing = {};
+    }
+  }
+  const provider = str(existing.provider);
+  if (provider && provider !== "anthropic") return null;
+
+  return JSON.stringify({ ...existing, model: state.model, provider: "anthropic", effort: state.effort });
 }

@@ -47,15 +47,6 @@ pub struct GitHubRepo {
     pub default_branch: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export)]
-#[serde(rename_all = "camelCase")]
-pub struct GitHubPermissions {
-    pub has_repo: bool,
-    pub has_workflow: bool,
-    pub scopes: Vec<String>,
-}
-
 /// Raw GitHub API repo response (subset of fields).
 #[derive(Debug, Deserialize)]
 struct GhRepoRaw {
@@ -153,47 +144,6 @@ impl GitHubClient {
                 default_branch: r.default_branch,
             })
             .collect())
-    }
-
-    /// Check PAT permissions by inspecting the X-OAuth-Scopes header.
-    pub async fn check_permissions(&self) -> Result<GitHubPermissions, AppError> {
-        let resp = self
-            .http
-            .get("https://api.github.com/user")
-            .headers(self.headers())
-            .send()
-            .await
-            .map_err(|e| AppError::Execution(format!("GitHub API request failed: {e}")))?;
-
-        if !resp.status().is_success() {
-            let status = resp.status().as_u16();
-            let body = resp.text().await.unwrap_or_default();
-            return Err(AppError::Execution(format!(
-                "GitHub API returned HTTP {status}: {body}"
-            )));
-        }
-
-        let scopes_header = resp
-            .headers()
-            .get("x-oauth-scopes")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .to_string();
-
-        let scopes: Vec<String> = scopes_header
-            .split(',')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
-
-        let has_repo = scopes.iter().any(|s| s == "repo");
-        let has_workflow = scopes.iter().any(|s| s == "workflow");
-
-        Ok(GitHubPermissions {
-            has_repo,
-            has_workflow,
-            scopes,
-        })
     }
 
     /// Trigger a repository dispatch event.

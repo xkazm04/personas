@@ -31,7 +31,7 @@ export function PersonaSelectorModal({
   defaultOpen = false,
   onExternalClose,
 }: PersonaSelectorModalProps) {
-  const { t } = useTranslation();
+  const { t, tx } = useTranslation();
   const placeholder = placeholderProp ?? t.shared.persona_select;
   const [open, setOpen] = useState(defaultOpen);
   const [search, setSearch] = useState('');
@@ -152,7 +152,7 @@ export function PersonaSelectorModal({
           </div>
 
           {filtered.length === 0 && search && (
-            <div className="py-6 text-center typo-body text-ink-1">{t.shared.persona_no_match.replace('{query}', search)}</div>
+            <div className="py-6 text-center typo-body text-ink-1">{tx(t.shared.persona_no_match, { query: search })}</div>
           )}
         </div>
       </BaseModal>

@@ -54,6 +54,7 @@ describe('parseTriggerConfig — raw config coercion', () => {
       type: 'webhook',
       webhook_secret: undefined,
       event_type: undefined,
+      author_policy: { mode: 'owner' },
     });
   });
 

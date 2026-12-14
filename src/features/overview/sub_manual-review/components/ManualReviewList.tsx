@@ -1,7 +1,7 @@
 import { useEffect, useState, useMemo, useCallback } from 'react';
 import Button from '@/features/shared/components/buttons/Button';
 import { motion, AnimatePresence } from 'framer-motion';
-import { ClipboardCheck, Plus, BookOpen, Trash2 } from 'lucide-react';
+import { ClipboardCheck, Plus, BookOpen, Trash2, CheckCircle2, FilterX } from 'lucide-react';
 import { useTranslation } from '@/i18n/useTranslation';
 import { IllustrationEmptyState } from '@/features/overview/shared/emptyStatePrototype';
 import { useOverviewStore } from "@/stores/overviewStore";
@@ -15,10 +15,10 @@ import { FilterBar } from '@/features/shared/components/overlays/FilterBar';
 import type { ManualReviewStatus } from '@/lib/bindings/ManualReviewStatus';
 import type { PersonaManualReview } from '@/lib/bindings/PersonaManualReview';
 import type { ManualReviewItem } from '@/lib/types/types';
-import { seedMockManualReview, gcStaleManualReviews, deleteAllManualReviews } from '@/api/overview/reviews';
+import { seedMockManualReview, gcStaleManualReviews, deleteAllManualReviews, getManualReviewCounts } from '@/api/overview/reviews';
 import { isDecisionConflict, resolveReviewRow } from '@/lib/decisions/rowWrites';
 import { ConfirmDialog } from '@/features/shared/components/feedback/ConfirmDialog';
-import { toastCatch } from '@/lib/silentCatch';
+import { silentCatch, toastCatch } from '@/lib/silentCatch';
 import { reviewStatusLabel, resolveReviewQueueView, shouldAutoOpenFirstReview, type FilterStatus, type SourceFilter } from '../libs/reviewHelpers';
 import { InlineErrorBanner } from '@/features/shared/components/feedback/InlineErrorBanner';
 import { useManualReviewQueue } from '../hooks/useManualReviewQueue';
@@ -121,6 +121,21 @@ export default function ManualReviewList() {
   // per-render `reviewQueue` object (which would defeat their memoization).
   const reloadQueue = reviewQueue.reload;
 
+  // `delete_all_manual_reviews` takes no persona argument: it deletes every
+  // agent's reviews. The queue's L0 counts are persona-scoped, so with an agent
+  // picked they understated the delete. Without a persona filter the scoped
+  // total IS the unscoped one; with one, read the unscoped count separately.
+  const scopedTotal = reviewQueue.counts?.total;
+  const [unscopedTotalRead, setUnscopedTotalRead] = useState<number | null>(null);
+  useEffect(() => {
+    if (!selectedPersonaId) return;
+    getManualReviewCounts()
+      .then((c) => setUnscopedTotalRead(c.total))
+      .catch(silentCatch('ManualReviewList:unscopedTotal'));
+  }, [selectedPersonaId, scopedTotal]);
+  const unscopedTotal = selectedPersonaId ? (unscopedTotalRead ?? 0) : (scopedTotal ?? 0);
+  const [deleteAllCount, setDeleteAllCount] = useState(0);
+
   const localReviews = useMemo(
     () => reviewQueue.rows.map(shapeReview),
     [reviewQueue.rows],
@@ -171,11 +186,22 @@ export default function ManualReviewList() {
 
   // Ghost / error / empty / list — the one place that decides which body the
   // queue paints, so a failed fetch can never be spelled as inbox-zero.
+  // Empty splits by cause: never-had-any (first-run hero) vs caught-up vs
+  // no-match, decided from the unscoped total rather than the filtered rows.
+  const narrowed = selectedPersonaId !== '' || sourceFilter !== 'all';
   const queueView = resolveReviewQueueView({
     loading: reviewQueue.loading,
     error: reviewQueue.error,
     visibleCount: filteredReviews.length,
+    total: unscopedTotal + enrichedCloudReviews.length,
+    status: filter,
+    narrowed,
   });
+  const clearFilters = useCallback(() => {
+    setFilter('all');
+    setSelectedPersonaId('');
+    setSourceFilter('all');
+  }, []);
 
   const activeReview = useMemo(() => filteredReviews.find((r) => r.id === activeReviewId) ?? null, [filteredReviews, activeReviewId]);
   useEffect(() => {
@@ -320,11 +346,26 @@ export default function ManualReviewList() {
 
   // Hard-delete ALL local manual reviews (confirm-gated). Distinct from the
   // "Clear stale" sweep above, which only auto-resolves old pending rows.
+  // The dialog states the UNSCOPED total, read fresh when it opens, because the
+  // delete spans every agent whatever the persona filter shows.
+  const openDeleteAll = useCallback(async () => {
+    try {
+      const counts = await getManualReviewCounts();
+      setDeleteAllCount(counts.total);
+      setConfirmingDeleteAll(true);
+    } catch (err) {
+      toastCatch('ManualReviewList:deleteAllCount')(err);
+    }
+  }, []);
+
   const handleDeleteAll = useCallback(async () => {
     if (isDeletingAll) return;
     setIsDeletingAll(true);
     try {
-      await deleteAllManualReviews();
+      // The backend keeps pending gates of held team assignments, so the
+      // dialog count can exceed what was removed: report the real number.
+      const deleted = await deleteAllManualReviews();
+      useToastStore.getState().addToast(tx(t.overview.review.delete_all_done, { count: deleted }), 'success', 2400);
       reloadQueue();
     } catch (err) {
       toastCatch('ManualReviewList:deleteAll', 'Failed to delete all reviews')(err);
@@ -332,7 +373,7 @@ export default function ManualReviewList() {
       setIsDeletingAll(false);
       setConfirmingDeleteAll(false);
     }
-  }, [isDeletingAll, reloadQueue]);
+  }, [isDeletingAll, reloadQueue, tx, t]);
 
   // Per-mode shell. The GC / delete-all / seed actions and the reviews
   // subtitle describe the persona-review queue ONLY — showing them over the
@@ -360,8 +401,8 @@ export default function ManualReviewList() {
 {isGcing ? t.overview.review.gc_clearing : t.overview.review.gc_clear_stale}
 </Button>
             )}
-            {(reviewQueue.counts?.total ?? 0) > 0 && (
-              <Button variant="danger" size="icon-sm" onClick={() => setConfirmingDeleteAll(true)} tooltip={t.overview.review.delete_all} aria-label={t.overview.review.delete_all}>
+            {unscopedTotal > 0 && (
+              <Button variant="danger" size="icon-sm" onClick={() => void openDeleteAll()} tooltip={t.overview.review.delete_all} aria-label={t.overview.review.delete_all}>
                 <Trash2 className="w-3.5 h-3.5" />
               </Button>
             )}
@@ -390,7 +431,7 @@ export default function ManualReviewList() {
       ) : (
       <>
       <FilterBar<FilterStatus>
-        options={(['all', 'pending', 'approved', 'rejected'] as FilterStatus[]).map((id) => ({
+        options={(['all', 'pending', 'approved', 'rejected', 'resolved'] as FilterStatus[]).map((id) => ({
           id, label: reviewStatusLabel(t, id), badge: statusCounts[id] ?? 0,
         }))}
         value={filter} onChange={setFilter} badgeStyle="paren" layoutIdPrefix="review-filter"
@@ -435,9 +476,10 @@ export default function ManualReviewList() {
               onRetry={reloadQueue}
             />
           </motion.div>
-        ) : queueView === 'empty' ? (
+        ) : queueView === 'empty' || queueView === 'caught-up' || queueView === 'no-match' ? (
           <motion.div
-            key="empty"
+            key={queueView}
+            data-testid={`review-queue-${queueView}`}
             className="flex-1 flex items-center justify-center p-6"
             variants={shouldAnimate ? dashboardItem : undefined}
             initial={shouldAnimate ? "hidden" : false}
@@ -446,7 +488,16 @@ export default function ManualReviewList() {
           >
             <IllustrationEmptyState
               motif="approval"
-              content={{
+              content={queueView === 'caught-up' ? {
+                icon: CheckCircle2,
+                title: t.overview.review.caught_up_title,
+                subtitle: t.overview.review.caught_up_subtitle,
+              } : queueView === 'no-match' ? {
+                icon: FilterX,
+                title: tx(t.overview.review.no_match_title, { filter: reviewStatusLabel(t, filter) }),
+                subtitle: t.overview.review.no_match_subtitle,
+                action: { label: t.overview.review.clear_filters, onClick: clearFilters, icon: FilterX },
+              } : {
                 icon: ClipboardCheck,
                 title: t.overview.review.empty_title,
                 subtitle: t.overview.review.empty_subtitle,
@@ -519,7 +570,7 @@ export default function ManualReviewList() {
         <ConfirmDialog
           danger
           title={t.overview.review.delete_all_confirm_title}
-          body={tx(t.overview.review.delete_all_confirm_body, { count: reviewQueue.counts?.total ?? 0 })}
+          body={tx(t.overview.review.delete_all_confirm_body_all_agents, { count: deleteAllCount })}
           confirmLabel={t.overview.review.delete_all_confirm_cta}
           onConfirm={handleDeleteAll}
           onCancel={() => setConfirmingDeleteAll(false)}

@@ -78,6 +78,12 @@ static EXEC_REVIEW_DEBOUNCER: OnceLock<()> = OnceLock::new();
 /// site note; the sweep's registry liveness check is the second guard).
 static DEV_OP_RECOVERY: OnceLock<()> = OnceLock::new();
 
+/// One-shot guard for the boot sweep that marks operator turns the previous
+/// process died under (user message, no reply, no ledger row). Once per
+/// process: `companion_init` re-runs on panel mounts, and the sweep's age floor
+/// is the only thing separating "cut off" from "still running".
+static CUT_OFF_TURN_SWEEP: OnceLock<Option<tauri::async_runtime::JoinHandle<()>>> = OnceLock::new();
+
 /// How often the background scheduler wakes to evaluate triggers. Five
 /// minutes is a sweet spot — short enough that a goal hitting its 24h
 /// window fires within minutes of the threshold, long enough that the
@@ -264,6 +270,17 @@ pub fn companion_init(state: State<'_, Arc<AppState>>, app: AppHandle) -> Result
         tauri::async_runtime::spawn(async move {
             let _ = crate::companion::dev_mode::recover_interrupted_dev_ops(&pool, &app_handle);
         });
+    });
+
+    // The handle is kept in the once-cell (not dropped), and the closure
+    // reports its own failure: a sweep that dies costs only the markers.
+    let sweep_pool = state.user_db.clone();
+    CUT_OFF_TURN_SWEEP.get_or_init(move || {
+        Some(tauri::async_runtime::spawn_blocking(move || {
+            if let Err(e) = crate::companion::turn_ledger::mark_cut_off_turns(&sweep_pool) {
+                tracing::warn!(error = %e, "companion: cut-off turn sweep failed");
+            }
+        }))
     });
 
     Ok(root.display().to_string())

@@ -113,8 +113,10 @@ export function useConversation(teamId: string | null, focusItemId?: string | nu
     }
     // Queued prompts are the newest thing in the conversation by definition —
     // they have not been sent yet — so they sit at the very bottom, after the
-    // proposals, in the order they were typed.
+    // proposals, in the order they were typed. Only THIS team's, for the same
+    // reason as the proposals: the outbox outlives a project switch.
     for (const p of queue) {
+      if (p.teamId !== teamId) continue;
       base.push({ kind: 'queued', key: `queued:${p.id}`, at: '', prompt: p });
     }
     // One arriving message used to replace EVERY row object, so every visible
@@ -164,15 +166,20 @@ export function useConversation(teamId: string | null, focusItemId?: string | nu
    * ------------------------------------------------------------------------ */
 
   /** Accept a prompt. Returns the row key so the caller can pose against it. */
-  const enqueue = useCallback((text: string, goal: boolean, onPosted?: () => void): string | null => {
-    const body = text.trim();
-    if (!body) return null;
-    const id = `q-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-    setQueue((q) => [...q, { id, text: body, goal, phase: 'queued', onPosted }]);
-    const key = `queued:${id}`;
-    setPinKey(key);
-    return key;
-  }, []);
+  const enqueue = useCallback(
+    (text: string, goal: boolean, onPosted?: () => void): string | null => {
+      const body = text.trim();
+      if (!body || !teamId) return null;
+      const id = `q-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      // Stamped with the team it was typed in, so a project switch neither
+      // drops it nor redirects it.
+      setQueue((q) => [...q, { id, teamId, text: body, goal, phase: 'queued', onPosted }]);
+      const key = `queued:${id}`;
+      setPinKey(key);
+      return key;
+    },
+    [teamId],
+  );
 
   /** A failed row is the operator's to retry or to drop; nothing retries itself
    *  behind them, because a directive posted twice is not a recoverable error. */
@@ -183,22 +190,25 @@ export function useConversation(teamId: string | null, focusItemId?: string | nu
   );
   const dropPrompt = useCallback((id: string) => setQueue((q) => q.filter((p) => p.id !== id)), []);
 
-  // Switching projects abandons the outbox: a directive is addressed to ONE
-  // team, and draining it into whichever channel is open next would post it to
-  // the wrong one.
+  // Switching projects resets only the page-flip pin. The outbox used to be
+  // cleared here too, which silently discarded every prompt the operator had
+  // already been told was accepted (the draft is cleared at Enter, so the text
+  // existed nowhere else) and erased the `failed` rows they owned. Each prompt
+  // now carries its team, drains to it, and renders only in its own thread.
   useEffect(() => {
-    setQueue([]);
     setPinKey(null);
   }, [teamId]);
 
-  // One batch in flight at a time. The ref is not redundant with the `sending`
-  // phase: StrictMode re-invokes this effect before the phase write has been
-  // committed, and a directive posted twice is not something a refetch undoes.
+  // One batch in flight at a time, across every team. The ref is not redundant
+  // with the `sending` phase: StrictMode re-invokes this effect before the
+  // phase write has been committed, and a directive posted twice is not
+  // something a refetch undoes.
   const draining = useRef<string | null>(null);
   useEffect(() => {
-    if (!teamId) return;
     const batch = nextPromptBatch(queue);
     if (!batch) return;
+    // The prompt's own team, never the open one.
+    const target = batch.teamId;
     const token = batch.ids.join(',');
     if (draining.current === token) return;
     draining.current = token;
@@ -216,11 +226,11 @@ export function useConversation(teamId: string | null, focusItemId?: string | nu
     };
 
     const run = batch.goal
-      ? decomposeTeamAssignmentGoal(teamId, batch.body).then((steps) => {
+      ? decomposeTeamAssignmentGoal(target, batch.body).then((steps) => {
           addProposal({
             // The team the batch was drained for, not the one open when the
             // decomposition comes back.
-            teamId,
+            teamId: target,
             goal: batch.body,
             steps: steps.map((s) => ({
               title: s.title,
@@ -230,7 +240,7 @@ export function useConversation(teamId: string | null, focusItemId?: string | nu
             status: 'pending',
           });
         })
-      : sendChannelDirective(teamId, batch.body);
+      : sendChannelDirective(target, batch.body);
 
     run.then(
       () => {
@@ -246,7 +256,7 @@ export function useConversation(teamId: string | null, focusItemId?: string | nu
         toastCatch(batch.goal ? 'conversation:decompose' : 'conversation:send')(e);
       },
     );
-  }, [queue, teamId, sendChannelDirective, addProposal]);
+  }, [queue, sendChannelDirective, addProposal]);
 
   const dropProposal = useCallback(
     (goal: string) => setProposals((ps) => ps.filter((p) => p.teamId !== teamId || p.goal !== goal)),

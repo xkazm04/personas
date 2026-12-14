@@ -54,6 +54,7 @@ export function DesktopDiscoveryStep({
   apps,
   scanState,
   approvedApps,
+  unapprovableApps,
   approvingApp,
   onApprove,
   onRetry,
@@ -61,6 +62,8 @@ export function DesktopDiscoveryStep({
   apps: DiscoveredApp[];
   scanState: DiscoveryScanState;
   approvedApps: Set<string>;
+  /** Apps whose Approve found no connector manifest, so nothing was granted. */
+  unapprovableApps?: Set<string>;
   approvingApp: string | null;
   onApprove: (connectorName: string) => void;
   onRetry: () => void;
@@ -133,6 +136,7 @@ export function DesktopDiscoveryStep({
       <div className="grid grid-cols-1 gap-2.5">
         {installed.map((app) => {
           const isApproved = approvedApps.has(app.connector_name);
+          const noManifest = !isApproved && (unapprovableApps?.has(app.connector_name) ?? false);
           const isApproving = approvingApp === app.connector_name;
           const hasHighRisk = HIGH_RISK_APPS.has(app.connector_name);
 
@@ -164,9 +168,14 @@ export function DesktopDiscoveryStep({
                   )}
                   {riskBadge(hasHighRisk, riskLabels)}
                 </div>
+                {noManifest && (
+                  <p className="typo-caption text-status-warning mt-1" data-testid={`desktop-approve-no-manifest-${app.connector_name}`}>
+                    {t.onboarding.approve_no_manifest}
+                  </p>
+                )}
               </div>
 
-              <Button variant="accent" tone={isApproved ? 'success' : 'agent'} size="sm" onClick={() => onApprove(app.connector_name)} disabled={isApproved || isApproving} className="flex-shrink-0">
+              <Button variant="accent" tone={isApproved ? 'success' : 'agent'} size="sm" onClick={() => onApprove(app.connector_name)} disabled={isApproved || isApproving || noManifest} className="flex-shrink-0">
                 {isApproved ? (
                   <>
                     <Check className="w-3.5 h-3.5" />

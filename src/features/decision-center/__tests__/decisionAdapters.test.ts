@@ -125,4 +125,13 @@ describe('approvalToDecision', () => {
     expect(d.evidence).toContain('"fact": "tz=CET"');
     expect(approvalToDecision(approvalRow(), 'elevated', copy).tags).toEqual([]);
   });
+
+  it('says an approval interrupted mid-execution may already have run, never low risk', () => {
+    const d = approvalToDecision(
+      approvalRow({ interruptedAt: '2026-12-08 09:00:00' }),
+      'low',
+      copy,
+    );
+    expect(d.tags).toEqual([{ id: 'interrupted', label: copy.interrupted, tone: 'warning' }]);
+  });
 });

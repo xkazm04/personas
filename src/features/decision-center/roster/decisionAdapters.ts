@@ -373,8 +373,13 @@ export function approvalToDecision(
 ): DecisionItem {
   const c = copy.triage;
   const label = copy.actionLabel(approval.action);
-  const tags: TriageTag[] =
-    risk === 'low' ? [{ id: 'risk', label: copy.lowRisk, tone: 'success' }] : [];
+  // An approval the app stopped mid-execution may already have run: it says
+  // so first, and is never tagged low risk (approving it is a re-run).
+  const tags: TriageTag[] = approval.interruptedAt
+    ? [{ id: 'interrupted', label: copy.interrupted, tone: 'warning' }]
+    : risk === 'low'
+      ? [{ id: 'risk', label: copy.lowRisk, tone: 'success' }]
+      : [];
 
   return {
     id: `approval:${approval.id}`,

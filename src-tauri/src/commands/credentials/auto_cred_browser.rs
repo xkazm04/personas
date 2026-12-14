@@ -783,6 +783,11 @@ pub async fn start_auto_cred_browser(
     // Keep the MCP config file alive for the entire function scope -- dropping
     // the NamedTempFile auto-deletes it, so it must outlive spawn_claude_and_collect.
     let mut _mcp_config_file: Option<tempfile::NamedTempFile> = None;
+    // This session's own browser profile. Its unique directory name is the
+    // only thing the end-of-session orphan sweep may match; it is reaped (and
+    // the directory deleted) after the CLI exits. On an early return it drops,
+    // which deletes the directory too.
+    let mut browser_profile: Option<SessionBrowserProfile> = None;
 
     // Universal mode: service_url is set → use discovery prompts
     let is_universal = request.service_url.is_some();
@@ -793,7 +798,10 @@ pub async fn start_auto_cred_browser(
             // `build_playwright_mcp_config` stays `Result<_, String>` -- it's
             // also called from companion/session.rs (out of scope here) --
             // so bridge its error into the AppError this command now returns.
-            let mcp_file = build_playwright_mcp_config().map_err(AppError::External)?;
+            let profile = SessionBrowserProfile::create().map_err(AppError::External)?;
+            let mcp_file = build_playwright_mcp_config_with_profile(Some(profile.path()))
+                .map_err(AppError::External)?;
+            browser_profile = Some(profile);
             cli_args.args.push("--mcp-config".to_string());
             cli_args
                 .args
@@ -1131,10 +1139,12 @@ pub async fn start_auto_cred_browser(
     // Snapshot the accumulated session context
     let session_ctx = ctx_acc.lock().ok().map(|g| g.clone());
 
-    // Clean up any orphaned browser processes spawned by the Playwright MCP
+    // Clean up THIS session's browser processes spawned by the Playwright MCP
     // server.  The CLI itself is already reaped by spawn_claude_and_collect,
-    // but Chromium children may linger.
-    cleanup_orphaned_browsers();
+    // but Chromium children may linger. Guided mode launched no browser.
+    if let Some(profile) = browser_profile.take() {
+        profile.reap();
+    }
 
     // Check if the tool invocation limit was reached
     let hit_tool_limit = session_ctx
@@ -1398,18 +1408,20 @@ pub async fn get_playwright_procedure(
 ///
 /// `pub(crate)`: also used by companion browser-test turns (companion/session.rs).
 pub(crate) fn build_playwright_mcp_config() -> Result<tempfile::NamedTempFile, String> {
+    build_playwright_mcp_config_with_profile(None)
+}
+
+/// [`build_playwright_mcp_config`] with an optional browser profile directory,
+/// passed to the server as `--user-data-dir <dir>` (flag checked against
+/// `@playwright/mcp@0.0.83 --help`). The auto-credential session gives its
+/// browser a fresh, uniquely named profile so the end-of-session sweep can
+/// find exactly that browser and nothing else on the machine.
+fn build_playwright_mcp_config_with_profile(
+    profile_dir: Option<&std::path::Path>,
+) -> Result<tempfile::NamedTempFile, String> {
     use std::io::Write;
 
-    // Same pinned version as the build-turn connectors (supply-chain policy,
-    // see webbuild::mcp::PLAYWRIGHT_MCP_VERSION).
-    let pkg = format!(
-        "@playwright/mcp@{}",
-        crate::webbuild::mcp::PLAYWRIGHT_MCP_VERSION
-    );
-    let config = personas_core::mcp_config::mcp_config_json([(
-        "playwright",
-        personas_core::mcp_config::McpServer::stdio("npx", [pkg.as_str()]),
-    )]);
+    let config = playwright_mcp_config_json(profile_dir);
 
     let mut tmp = tempfile::Builder::new()
         .prefix("personas_mcp_")
@@ -1428,6 +1440,110 @@ pub(crate) fn build_playwright_mcp_config() -> Result<tempfile::NamedTempFile, S
         .map_err(|e| format!("Failed to flush temp MCP config: {e}"))?;
 
     Ok(tmp)
+}
+
+/// The MCP config document for the Playwright server. Pure, so the args it
+/// hands the server can be asserted without touching the filesystem.
+fn playwright_mcp_config_json(profile_dir: Option<&std::path::Path>) -> serde_json::Value {
+    // Same pinned version as the build-turn connectors (supply-chain policy,
+    // see webbuild::mcp::PLAYWRIGHT_MCP_VERSION).
+    let pkg = format!(
+        "@playwright/mcp@{}",
+        crate::webbuild::mcp::PLAYWRIGHT_MCP_VERSION
+    );
+    let mut args = vec![pkg];
+    if let Some(dir) = profile_dir {
+        args.push("--user-data-dir".to_string());
+        args.push(dir.to_string_lossy().to_string());
+    }
+    personas_core::mcp_config::mcp_config_json([(
+        "playwright",
+        personas_core::mcp_config::McpServer::stdio("npx", args),
+    )])
+}
+
+/// Leaf-name prefix of the per-session browser profile directory. The full
+/// leaf (prefix + a fresh UUID + tempfile's random suffix) is the identity
+/// token the orphan sweep matches on.
+const AUTOCRED_PROFILE_PREFIX: &str = "personas_autocred_profile_";
+
+/// A per-session Playwright browser profile: a temp directory whose unique
+/// leaf name is the only thing the orphan sweep is allowed to match.
+/// Dropping it removes the directory (and the provider cookies in it).
+struct SessionBrowserProfile {
+    dir: tempfile::TempDir,
+    marker: String,
+}
+
+impl SessionBrowserProfile {
+    fn create() -> Result<Self, String> {
+        let dir = tempfile::Builder::new()
+            .prefix(&format!(
+                "{AUTOCRED_PROFILE_PREFIX}{}_",
+                uuid::Uuid::new_v4().simple()
+            ))
+            .tempdir()
+            .map_err(|e| format!("Failed to create browser profile dir: {e}"))?;
+        let marker = dir
+            .path()
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .ok_or_else(|| "Browser profile dir has no name".to_string())?;
+        if !is_safe_sweep_marker(&marker) {
+            return Err(format!(
+                "Browser profile dir name is not sweepable: {marker}"
+            ));
+        }
+        Ok(Self { dir, marker })
+    }
+
+    fn path(&self) -> &std::path::Path {
+        self.dir.path()
+    }
+
+    /// Kill this session's browser (and the MCP server that carries the same
+    /// profile path in its argv), then delete the profile directory.
+    fn reap(self) {
+        cleanup_orphaned_browsers(&self.marker);
+        let path = self.dir.path().to_path_buf();
+        if let Err(e) = self.dir.close() {
+            // Chromium can hold file locks for a moment after it is killed;
+            // the directory is in the OS temp dir either way.
+            tracing::warn!(path = %path.display(), error = %e, "Could not remove auto-cred browser profile dir");
+        }
+    }
+}
+
+/// A sweep marker is interpolated into a PowerShell `-like` pattern and a
+/// `pkill -f` regex, so it must carry no wildcard, regex or quote characters,
+/// and must be long enough that it cannot match anything but our own profile.
+fn is_safe_sweep_marker(marker: &str) -> bool {
+    marker.starts_with(AUTOCRED_PROFILE_PREFIX)
+        && marker.len() >= AUTOCRED_PROFILE_PREFIX.len() + 32
+        && marker
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// The process-kill command for the orphan sweep: program and argv. Matches
+/// only command lines containing `marker` (this session's unique profile dir
+/// name) and never the sweeping process itself.
+fn orphan_sweep_command(marker: &str) -> (&'static str, Vec<String>) {
+    if cfg!(windows) {
+        (
+            "powershell",
+            vec![
+                "-NoProfile".to_string(),
+                "-NonInteractive".to_string(),
+                "-Command".to_string(),
+                format!(
+                    "Get-CimInstance Win32_Process | Where-Object {{ $_.ProcessId -ne $PID -and $_.CommandLine -like '*{marker}*' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}"
+                ),
+            ],
+        )
+    } else {
+        ("pkill", vec!["-f".to_string(), marker.to_string()])
+    }
 }
 
 /// Remove stale `personas_mcp_*.json` temp files left behind by crashed or
@@ -1455,34 +1571,31 @@ fn cleanup_stale_mcp_temp_files() {
 /// crash), the MCP server's Chromium child may remain running and consume
 /// 200-500 MB of memory per instance.
 ///
-/// This is a best-effort sweep: we look for Chromium processes whose
-/// command-line contains the Playwright user-data-dir marker.  On Windows we
-/// use WMIC; on Unix we use `pkill`.
-fn cleanup_orphaned_browsers() {
+/// This is a best-effort sweep BY IDENTITY: it kills only processes whose
+/// command line contains `marker`, the unique leaf name of the profile
+/// directory this session passed as `--user-data-dir` (see
+/// [`SessionBrowserProfile`]). It used to match the bare words `playwright` +
+/// `chromium`, which killed every Playwright browser on the machine - other
+/// terminals' MCP sessions and Personas' own concurrent browser users.
+/// Windows uses PowerShell Get-CimInstance (WMIC is absent on many ARM64
+/// installs); Unix uses `pkill -f`.
+fn cleanup_orphaned_browsers(marker: &str) {
+    if !is_safe_sweep_marker(marker) {
+        tracing::warn!("Refusing an orphan-browser sweep with a non-unique marker");
+        return;
+    }
+    let (program, args) = orphan_sweep_command(marker);
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(&args)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
     #[cfg(windows)]
     {
-        // Kill Chromium instances launched by Playwright.
-        // Use PowerShell Get-CimInstance (works on both x64 and ARM64 Windows).
-        // WMIC is deprecated and absent on many ARM64 installs.
         #[allow(unused_imports)]
         use std::os::windows::process::CommandExt;
-        let _ = std::process::Command::new("powershell")
-            .args([
-                "-NoProfile", "-NonInteractive", "-Command",
-                "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*playwright*' -and $_.CommandLine -like '*chromium*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }",
-            ])
-            .creation_flags(0x08000000) // CREATE_NO_WINDOW
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .output();
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
-    #[cfg(not(windows))]
-    {
-        // On macOS/Linux, pkill with a pattern matching Playwright-launched Chromium
-        let _ = std::process::Command::new("pkill")
-            .args(["-f", "chromium.*playwright"])
-            .output();
-    }
+    let _ = cmd.output();
 }
 
 /// Cached result of the Playwright probe (answer rarely changes in-session).
@@ -1753,6 +1866,103 @@ fn extract_browser_result(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // -- Orphan-browser sweep: identity, not pattern -------------------------
+    // These tests build commands and never run them: no real process is killed.
+
+    fn fake_marker() -> String {
+        format!(
+            "{AUTOCRED_PROFILE_PREFIX}{}_abc123",
+            uuid::Uuid::new_v4().simple()
+        )
+    }
+
+    #[test]
+    fn sweep_command_matches_only_the_session_marker() {
+        let marker = fake_marker();
+        let (_, args) = orphan_sweep_command(&marker);
+        let joined = args.join(" ");
+        assert!(
+            joined.contains(&marker),
+            "sweep must match the session marker: {joined}"
+        );
+        assert!(
+            !joined.contains("*playwright*") && !joined.contains("*chromium*"),
+            "sweep must not match the bare playwright/chromium words: {joined}"
+        );
+        assert!(!joined.contains("chromium.*playwright"), "{joined}");
+        if cfg!(windows) {
+            assert!(
+                joined.contains("-ne $PID"),
+                "sweep must exclude itself: {joined}"
+            );
+        }
+    }
+
+    #[test]
+    fn sweep_markers_are_unique_per_session() {
+        let a = SessionBrowserProfile::create().expect("profile a");
+        let b = SessionBrowserProfile::create().expect("profile b");
+        assert_ne!(a.marker, b.marker);
+        assert_ne!(
+            orphan_sweep_command(&a.marker).1,
+            orphan_sweep_command(&b.marker).1
+        );
+        assert!(is_safe_sweep_marker(&a.marker));
+        assert!(a.path().is_dir());
+    }
+
+    #[test]
+    fn dropping_a_profile_deletes_its_directory() {
+        let profile = SessionBrowserProfile::create().expect("profile");
+        let path = profile.path().to_path_buf();
+        assert!(path.is_dir());
+        drop(profile);
+        assert!(
+            !path.exists(),
+            "profile dir (provider cookies) must not outlive the session"
+        );
+    }
+
+    #[test]
+    fn unsafe_or_generic_markers_are_refused() {
+        assert!(!is_safe_sweep_marker("playwright"));
+        assert!(!is_safe_sweep_marker("chromium"));
+        assert!(!is_safe_sweep_marker(AUTOCRED_PROFILE_PREFIX));
+        let wildcard = format!("{AUTOCRED_PROFILE_PREFIX}{}*", "a".repeat(40));
+        assert!(!is_safe_sweep_marker(&wildcard));
+        let quoted = format!("{AUTOCRED_PROFILE_PREFIX}{}'", "a".repeat(40));
+        assert!(!is_safe_sweep_marker(&quoted));
+        assert!(is_safe_sweep_marker(&fake_marker()));
+    }
+
+    #[test]
+    fn playwright_config_passes_the_profile_as_user_data_dir() {
+        let dir = std::path::Path::new("/tmp/personas_autocred_profile_x");
+        let cfg = playwright_mcp_config_json(Some(dir));
+        let args: Vec<String> = cfg["mcpServers"]["playwright"]["args"]
+            .as_array()
+            .expect("args array")
+            .iter()
+            .map(|v| v.as_str().unwrap_or_default().to_string())
+            .collect();
+        let pos = args
+            .iter()
+            .position(|a| a == "--user-data-dir")
+            .expect("--user-data-dir passed");
+        assert_eq!(args[pos + 1], dir.to_string_lossy());
+        assert!(args[0].starts_with("@playwright/mcp@"));
+    }
+
+    #[test]
+    fn shared_playwright_config_is_unchanged_without_a_profile() {
+        // browser_bridge / companion callers keep their exact behaviour.
+        let cfg = playwright_mcp_config_json(None);
+        let args = cfg["mcpServers"]["playwright"]["args"]
+            .as_array()
+            .expect("args array");
+        assert_eq!(args.len(), 1);
+    }
 
     #[test]
     fn test_dedup_first_text_emits_all() {

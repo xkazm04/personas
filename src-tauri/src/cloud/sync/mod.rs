@@ -550,6 +550,14 @@ async fn collect_pass(
     // Kept out of the displayed grid (it has no upsert cursor of its own row),
     // but its outcome still influences is_clean()/last_error.
     tables.push(process_tombstones(pool, client).await);
+    // And single memory deletions (a persona delete already took its
+    // memories above). It runs after the memories upsert: a row the upsert
+    // pushed just before its local delete is tombstoned after that push, so a
+    // later pass (the settle horizon) removes it.
+    tables.push(
+        process_memory_tombstones(pool, &PostgrestMemoryDeletes { client }, chrono::Utc::now())
+            .await,
+    );
 
     // "Rows synced" counts upserted data rows — not the heartbeat or deletes.
     let total = tables
@@ -898,6 +906,109 @@ async fn process_tombstones(pool: &DbPool, client: &SyncClient) -> LastTable {
         Ok(()) => None,
         Err(e) => {
             tracing::warn!(error = %e, "cloud sync: tombstone cursor not saved");
+            Some(e.to_string())
+        }
+    };
+    LastTable {
+        remote: "deletes".into(),
+        rows: deleted,
+        error,
+    }
+}
+
+/// Cursor key of the memory-delete pass.
+const MEMORY_TOMBSTONES_CURSOR: &str = "memory_tombstones";
+
+/// Ids per cloud delete request (`id=in.(...)`): a `delete_all` of thousands
+/// of memories is a bounded number of requests, each URL a few KB.
+const MEMORY_DELETE_BATCH: usize = 100;
+
+/// The cloud side of the memory-delete pass. A trait so the pass is tested
+/// without a network, the way `persona_chat::PersonaChatCloud` is.
+#[async_trait::async_trait]
+trait MemoryDeleteCloud: Send + Sync {
+    /// Delete these memory ids from `synced_memories` (RLS scopes it to the
+    /// user). Idempotent: an id that is not there deletes nothing.
+    async fn delete_memories(&self, ids: &[String]) -> Result<(), AppError>;
+}
+
+struct PostgrestMemoryDeletes<'a> {
+    client: &'a SyncClient,
+}
+
+#[async_trait::async_trait]
+impl MemoryDeleteCloud for PostgrestMemoryDeletes<'_> {
+    async fn delete_memories(&self, ids: &[String]) -> Result<(), AppError> {
+        self.client.delete(&memory_delete_path(ids)).await
+    }
+}
+
+/// `synced_memories?id=in.(a,b)`. Every id is checked by
+/// [`is_safe_memory_id`] before it reaches here, so no value can widen the
+/// PostgREST filter.
+fn memory_delete_path(ids: &[String]) -> String {
+    format!("synced_memories?id=in.({})", ids.join(","))
+}
+
+/// A memory id that is safe to interpolate into a PostgREST filter: the
+/// minted alphabet (UUIDs and slug-like ids), nothing that could close the
+/// `in.(...)` list or add a clause.
+fn is_safe_memory_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Propagate local memory deletions to `synced_memories`: read the tombstones
+/// in `(cursor, horizon]`, delete them from the cloud in batches, and advance
+/// the cursor to the horizon only when every batch succeeded, so a failure is
+/// retried next pass (deletes are idempotent). Same contract as
+/// [`process_tombstones`]. Without this a memory the user deleted stayed
+/// readable in the cloud mirror, title and content included. Rows deleted
+/// before the tombstone table existed are not reached by this pass.
+async fn process_memory_tombstones(
+    pool: &DbPool,
+    cloud: &dyn MemoryDeleteCloud,
+    now: chrono::DateTime<chrono::Utc>,
+) -> LastTable {
+    let fail = |rows: u64, e: String| LastTable {
+        remote: "deletes".into(),
+        rows,
+        error: Some(e),
+    };
+    let cursor_prev = cursor::get_cursor(pool, MEMORY_TOMBSTONES_CURSOR, false);
+    let horizon = tombstone_horizon(now);
+    let tombstones = match rows::fetch_memory_tombstones(pool, &cursor_prev, &horizon) {
+        Ok(t) => t,
+        Err(e) => return fail(0, e.to_string()),
+    };
+    let ids: Vec<String> = tombstones
+        .into_iter()
+        .filter_map(|t| {
+            if is_safe_memory_id(&t.memory_id) {
+                Some(t.memory_id)
+            } else {
+                tracing::warn!(memory_id = %t.memory_id, "cloud sync: memory id outside the minted alphabet, not deleted");
+                None
+            }
+        })
+        .collect();
+
+    let mut deleted: u64 = 0;
+    for batch in ids.chunks(MEMORY_DELETE_BATCH) {
+        if let Err(e) = cloud.delete_memories(batch).await {
+            tracing::warn!(error = %e, "cloud sync: memory delete propagation failed");
+            return fail(deleted, e.to_string());
+        }
+        deleted += batch.len() as u64;
+    }
+
+    let error = match cursor::set_cursor(pool, MEMORY_TOMBSTONES_CURSOR, &horizon) {
+        Ok(()) => None,
+        Err(e) => {
+            tracing::warn!(error = %e, "cloud sync: memory tombstone cursor not saved");
             Some(e.to_string())
         }
     };
@@ -1273,5 +1384,132 @@ mod tests {
             !resync,
             "a resync window is meaningless for a full-set replace"
         );
+    }
+}
+
+/// A memory deleted on the desktop leaves the cloud mirror: the pass reads its
+/// tombstone and issues the delete, keeps its cursor on a failure and retries.
+#[cfg(test)]
+mod memory_delete_tests {
+    use super::*;
+    use std::sync::Mutex as StdMutex;
+
+    /// Records every delete request path; fails while `fail` is set.
+    #[derive(Default)]
+    struct RecordingCloud {
+        paths: StdMutex<Vec<String>>,
+        fail: std::sync::atomic::AtomicBool,
+    }
+
+    impl RecordingCloud {
+        fn paths(&self) -> Vec<String> {
+            self.paths.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl MemoryDeleteCloud for RecordingCloud {
+        async fn delete_memories(&self, ids: &[String]) -> Result<(), AppError> {
+            if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(AppError::Internal("cloud unreachable".into()));
+            }
+            self.paths
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(memory_delete_path(ids));
+            Ok(())
+        }
+    }
+
+    fn tombstone(pool: &DbPool, memory_id: &str, deleted_at: &str) -> Result<(), AppError> {
+        let conn = pool.get()?;
+        let n = conn.execute(
+            "INSERT INTO memory_tombstones (memory_id, persona_id, deleted_at) VALUES (?1, 'p-1', ?2)",
+            rusqlite::params![memory_id, deleted_at],
+        )?;
+        assert_eq!(n, 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_deleted_memory_is_deleted_from_the_cloud_mirror() -> Result<(), AppError> {
+        let pool = crate::db::init_test_db()?;
+        let now = chrono::Utc::now();
+        let deleted_at = (now - chrono::Duration::minutes(5))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        tombstone(&pool, "6f1c2a9e-0b7d-4c1e-9a55-2d8f00c0ffee", &deleted_at)?;
+
+        let cloud = RecordingCloud::default();
+        let out = process_memory_tombstones(&pool, &cloud, now).await;
+        assert_eq!(out.error, None);
+        assert_eq!(out.rows, 1);
+        assert_eq!(
+            cloud.paths(),
+            vec!["synced_memories?id=in.(6f1c2a9e-0b7d-4c1e-9a55-2d8f00c0ffee)".to_string()]
+        );
+
+        // Processed once: the cursor moved past it.
+        let again = process_memory_tombstones(&pool, &cloud, now).await;
+        assert_eq!(again.rows, 0);
+        assert_eq!(cloud.paths().len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_failed_cloud_delete_keeps_the_cursor_and_is_retried() -> Result<(), AppError> {
+        let pool = crate::db::init_test_db()?;
+        let now = chrono::Utc::now();
+        let deleted_at = (now - chrono::Duration::minutes(5))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        tombstone(&pool, "m-retry", &deleted_at)?;
+
+        let cloud = RecordingCloud::default();
+        cloud.fail.store(true, std::sync::atomic::Ordering::SeqCst);
+        let failed = process_memory_tombstones(&pool, &cloud, now).await;
+        assert!(failed.error.is_some(), "the failure is reported");
+        assert_eq!(cursor::peek_cursor(&pool, MEMORY_TOMBSTONES_CURSOR), None);
+
+        cloud.fail.store(false, std::sync::atomic::Ordering::SeqCst);
+        let retried = process_memory_tombstones(&pool, &cloud, now).await;
+        assert_eq!(retried.error, None);
+        assert_eq!(
+            cloud.paths(),
+            vec!["synced_memories?id=in.(m-retry)".to_string()]
+        );
+        Ok(())
+    }
+
+    /// A tombstone newer than the settle horizon waits for the next pass.
+    #[tokio::test]
+    async fn a_tombstone_inside_the_settle_window_waits() -> Result<(), AppError> {
+        let pool = crate::db::init_test_db()?;
+        let now = chrono::Utc::now();
+        tombstone(
+            &pool,
+            "m-fresh",
+            &now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        )?;
+        let cloud = RecordingCloud::default();
+        assert_eq!(process_memory_tombstones(&pool, &cloud, now).await.rows, 0);
+        let later = now + TOMBSTONE_SETTLE + chrono::Duration::seconds(1);
+        assert_eq!(
+            process_memory_tombstones(&pool, &cloud, later).await.rows,
+            1
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn deletes_are_batched_and_only_safe_ids_are_interpolated() {
+        let ids: Vec<String> = (0..250).map(|i| format!("m-{i}")).collect();
+        assert_eq!(ids.chunks(MEMORY_DELETE_BATCH).count(), 3);
+        assert_eq!(
+            memory_delete_path(&["a".into(), "b".into()]),
+            "synced_memories?id=in.(a,b)"
+        );
+        assert!(is_safe_memory_id("6f1c2a9e-0b7d-4c1e-9a55-2d8f00c0ffee"));
+        assert!(!is_safe_memory_id("a),or=(id.neq.x"));
+        assert!(!is_safe_memory_id("a&persona_id=eq.x"));
+        assert!(!is_safe_memory_id(""));
     }
 }

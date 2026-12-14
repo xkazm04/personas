@@ -215,12 +215,6 @@ export const EventName = {
   TASK_EXEC_OUTPUT: 'task-exec-output',
   TASK_EXEC_COMPLETE: 'task-exec-complete',
 
-  // Twin Training Studio (background batch question/answer generation)
-  TWIN_STUDIO_STATUS: 'twin-studio-status',
-  TWIN_STUDIO_OUTPUT: 'twin-studio-output',
-  TWIN_STUDIO_PROGRESS: 'twin-studio-progress',
-  TWIN_STUDIO_COMPLETE: 'twin-studio-complete',
-
   // Twin setup plan (background planner / reconciler changed the session)
   TWIN_SETUP_UPDATED: 'twin-setup-updated',
 
@@ -840,6 +834,8 @@ export interface BuildOneShotTerminalPayload {
   phase: string;
   success: boolean;
   errorMessage: string | null;
+  /** Promoted builds only: which tools/capabilities the auto-fix removed to pass. Absent when none. */
+  fixNote?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -1076,12 +1072,6 @@ export interface EventPayloadMap {
   [EventName.TASK_EXEC_STATUS]: { job_id: string; status: string; error?: string };
   [EventName.TASK_EXEC_OUTPUT]: { job_id: string; line: string };
   [EventName.TASK_EXEC_COMPLETE]: { task_id: string; output_lines: number; context_warnings?: string[] };
-
-  // Twin Training Studio (BackgroundJob pattern)
-  [EventName.TWIN_STUDIO_STATUS]: { job_id: string; status: string; error?: string };
-  [EventName.TWIN_STUDIO_OUTPUT]: { job_id: string; line: string };
-  [EventName.TWIN_STUDIO_PROGRESS]: { batch_id: string; phase: string; completed: number; total: number };
-  [EventName.TWIN_STUDIO_COMPLETE]: { batch_id: string; status: string; phase: string; item_count: number };
 
   // Twin setup plan: refetch the snapshot (twinSetup.setupGet) on receipt
   [EventName.TWIN_SETUP_UPDATED]: SetupUpdatedEvent;
@@ -1331,7 +1321,9 @@ export interface EventPayloadMap {
   // means the backend could not measure her, NOT that she is idle, and the
   // client re-reads rather than being handed a zero.
   [EventName.CURATOR_PULSE]: CuratorPulsePayload;
-  [EventName.STANDARDS_SCAN_STATUS]: { project_id?: string; status?: string };
+  // `standards_scan.rs` emits `error` (the message) on a failed or panicked
+  // scan, and `count` (rules written) on a completed one.
+  [EventName.STANDARDS_SCAN_STATUS]: { project_id?: string; status?: string; error?: string | null; count?: number };
   [EventName.RADIO_STATE]: RadioState;
   [EventName.KB_EXTRACTION_PROGRESS]: KbExtractionProgress;
   [EventName.COMPANION_APPROVALS]: import('@/api/companion').CreatedApproval[];

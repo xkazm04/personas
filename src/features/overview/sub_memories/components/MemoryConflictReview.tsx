@@ -43,14 +43,14 @@ export function MemoryConflictReview({ onConflictsResolved, loading }: MemoryCon
   const { t, tx } = useTranslation();
   const mc = t.overview.memory_conflict;
   const {
-    memories, memoriesTotal, memoriesError, setMemoryTier, mergeMemories: mergeMemoriesAction, fetchMemories,
+    memories, memoriesTotal, memoriesError, setMemoryTier, mergeMemories: mergeMemoriesAction, refetchMemories,
   } = useOverviewStore(useShallow((s) => ({
     memories: s.memories,
     memoriesError: s.memoriesError,
     memoriesTotal: s.memoriesTotal,
     setMemoryTier: s.setMemoryTier,
     mergeMemories: s.mergeMemories,
-    fetchMemories: s.fetchMemories,
+    refetchMemories: s.refetchMemories,
   })));
   const personas = useAgentStore((s) => s.personas);
 
@@ -181,7 +181,9 @@ export function MemoryConflictReview({ onConflictsResolved, loading }: MemoryCon
       markConflictResolved(conflict.id);
       setResolvedIds(new Set(resolvedConflictIds()));
       if (activeConflictId === conflict.id) setActiveConflictId(null);
-      if (resolution !== 'dismiss') await fetchMemories();
+      // Replays the filters the Memories table is showing; a bare
+      // argument-less fetch reloaded the default page under the filter chips.
+      if (resolution !== 'dismiss') await refetchMemories();
       useToastStore.getState().addToast(
         resolution === 'dismiss' ? mc.dismissed_toast : mc.resolved_toast,
         'success',
@@ -198,7 +200,7 @@ export function MemoryConflictReview({ onConflictsResolved, loading }: MemoryCon
     } finally {
       setProcessing(null);
     }
-  }, [setMemoryTier, mergeMemoriesAction, fetchMemories, activeConflictId, onConflictsResolved, mc]);
+  }, [setMemoryTier, mergeMemoriesAction, refetchMemories, activeConflictId, onConflictsResolved, mc]);
 
   // Nothing has arrived yet, so there is no verdict to give: a calm, delayed
   // ghost of the banner in its own geometry (§C — invisible for 120ms, so a

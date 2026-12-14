@@ -33,6 +33,21 @@ export interface ShipForecast {
   targetDate: string | null;
   /** The forecast lands after the declared target. Worth saying, quietly. */
   late: boolean;
+  /** The projected day is already behind today: the milestone has outrun the
+   *  project's usual cycle, and `date` is no longer a prediction. Surfaces
+   *  render `overdueDays` instead of the date. Never true for `basis: 'today'`. */
+  overdue: boolean;
+  /** Whole days past the projected day; 0 when not overdue. */
+  overdueDays: number;
+}
+
+/** A ship day projected from a cut stamp and a median cycle. */
+export interface ProjectedShipDay {
+  basis: 'cut' | 'today';
+  /** `yyyy-mm-dd`. */
+  date: string;
+  overdue: boolean;
+  overdueDays: number;
 }
 
 export interface ShipVelocity {
@@ -57,6 +72,26 @@ export const isoDay = (ms: number): string => new Date(ms).toISOString().slice(0
 
 /** Epoch ms for an ISO stamp, or null when it is absent or unparseable. */
 export const cycleMs = (iso: string | null): number | null => parseMs(iso);
+
+/**
+ * `cut + medianDays`, and whether that day has already gone by.
+ *
+ * The one place a ship day is projected, so the plan pane, the cover and the
+ * desk cannot disagree on it. "Today" is `isoDay(now)`, the same UTC day
+ * convention as the projected date, so a milestone does not flip overdue a few
+ * hours early or late by timezone. An uncut milestone counts from today and so
+ * can never be overdue.
+ */
+export function projectShipDay(cutAt: string | null, medianDays: number, now: Date): ProjectedShipDay {
+  const cut = parseMs(cutAt);
+  const basis: ProjectedShipDay['basis'] = cut === null ? 'today' : 'cut';
+  const date = isoDay((cut ?? now.getTime()) + medianDays * MS_PER_DAY);
+  const today = isoDay(now.getTime());
+  // Both sides are yyyy-mm-dd, so a lexicographic compare is a date compare.
+  const overdue = basis === 'cut' && date < today;
+  const overdueDays = overdue ? Math.round((Date.parse(today) - Date.parse(date)) / MS_PER_DAY) : 0;
+  return { basis, date, overdue, overdueDays };
+}
 
 /** Middle value; the average of the two middles for an even sample. */
 export function median(values: number[]): number {
@@ -125,10 +160,7 @@ export function deriveShipVelocity(rows: DevMilestone[], now: Date = new Date())
   let forecast: ShipForecast | null = null;
 
   if (target) {
-    const cut = parseMs(target.cutAt);
-    const basis: ShipForecast['basis'] = cut === null ? 'today' : 'cut';
-    const from = cut ?? now.getTime();
-    const date = isoDay(from + medianDays * MS_PER_DAY);
+    const { basis, date, overdue, overdueDays } = projectShipDay(target.cutAt, medianDays, now);
     forecast = {
       milestoneId: target.id,
       milestoneName: target.name,
@@ -137,6 +169,8 @@ export function deriveShipVelocity(rows: DevMilestone[], now: Date = new Date())
       targetDate: target.targetDate,
       // Both sides are yyyy-mm-dd, so a lexicographic compare is a date compare.
       late: Boolean(target.targetDate) && date > (target.targetDate as string),
+      overdue,
+      overdueDays,
     };
   }
 

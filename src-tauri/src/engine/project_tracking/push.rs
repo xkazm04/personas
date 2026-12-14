@@ -15,9 +15,10 @@
 //! page IS a remote actor with same-origin access to 127.0.0.1, and 127.0.0.1
 //! is machine-scoped rather than user-scoped, so any other local principal
 //! qualifies too. It mattered here specifically because `title`/`summary` are
-//! interpolated into a prompt piped to a CLI spawned with
-//! `--dangerously-skip-permissions` (see `consolidator::build_prompt`, which
-//! now delimits and caps them).
+//! interpolated into a prompt piped to a CLI (see `consolidator::build_prompt`,
+//! which now delimits and caps them). Until 2026-12-08 that CLI ran with
+//! `--dangerously-skip-permissions` and every tool; it now runs tool-less
+//! (`consolidator::consolidator_argv`).
 
 use std::collections::HashMap;
 use std::path::PathBuf;

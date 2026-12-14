@@ -141,10 +141,22 @@ executions (`db::model_routing`).
 If the call site's **own** parser or validator rejects the output
 (`AttemptError::BadOutput`) and the row names an `escalate_to`, it retries **once**
 on that route. A second `BadOutput`, or any `Fatal` (spawn failure, timeout, IO),
-is the error: those belong to failover, not escalation. Every escalation is logged
-under the `model_routing` target, and call sites that book `dev_llm_spend` book the
-escalated leg with `trigger_kind = "escalation"`, so the escalation rate is
-measurable from real runs. A class whose escalation rate climbs is a row to re-tune.
+is the error: those belong to failover, not escalation.
+
+Every finished call records one INFO event under the `model_routing` target,
+`routed call finished`, with `class`, `from` (the first model), `to` (only when it
+escalated) and `outcome`: `held`, `escalated_accepted`, `rejected` (the row names no
+escalation), `rejected_twice`, `fatal_first` or `fatal_escalated`. For a class that
+can escalate, the hold rate is `held / (held + escalated_accepted + rejected_twice +
+fatal_escalated)`; `fatal_first` is left out because no answer was judged. Held means
+the site's validator accepted the answer, not that the answer was right. The default
+filter keeps the event in release builds, in the app's `personas.<date>.jsonl` files,
+of which the newest 7 are kept ([devlog](../../development/devlog.md)). A cancelled
+call (its future dropped) records no outcome. A class whose hold rate falls is a row
+to re-tune.
+
+Each escalation also logs a warning with the rejection reason, and the two call sites
+that book `dev_llm_spend` book the escalated leg with `trigger_kind = "escalation"`.
 
 Census rule `model-literal-outside-class-table` counts the call sites that still
 declare their own `const *_MODEL: &str` (25 at `5defd894d4`), ratcheting down.

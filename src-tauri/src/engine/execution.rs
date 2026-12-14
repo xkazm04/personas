@@ -2552,7 +2552,18 @@ async fn handle_execution_result(
     // downgrade could be factored in. Log + emit here so downstream consumers
     // (Execution Detail assertion tab, notification center) see the result.
     if let Some(ref summary) = assertion_summary {
-        if summary.total > 0 {
+        if let Some(reason) = summary.not_evaluated.as_deref() {
+            // The assertions could not be loaded (even after a retry). The run
+            // keeps its status, since a transient read must not fail it, but
+            // the event carries `notEvaluated` so no consumer reads the zero
+            // summary as "checked and clean".
+            tracing::warn!(
+                execution_id = %exec_id,
+                persona_id,
+                reason,
+                "Output assertions NOT evaluated for this run"
+            );
+        } else if summary.total > 0 {
             tracing::info!(
                 execution_id = %exec_id,
                 persona_id,
@@ -2562,6 +2573,8 @@ async fn handle_execution_result(
                 critical_failures = summary.critical_failures,
                 "Output assertions evaluated"
             );
+        }
+        if summary.total > 0 || summary.not_evaluated.is_some() {
             let _ = app.emit(event_name::ASSERTION_RESULTS, summary);
         }
     }

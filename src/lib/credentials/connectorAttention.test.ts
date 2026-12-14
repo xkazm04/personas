@@ -38,6 +38,19 @@ describe('deriveConnectorAttention', () => {
     ]);
   });
 
+  it('carries the bound account of a revoked grant, and only of a revoked grant', () => {
+    const items = deriveConnectorAttention([
+      cred({ id: 'bound', name: 'A', metadata: JSON.stringify({ needs_reauth: true, account_email: 'ops@acme.com' }) }),
+      cred({ id: 'unbound', name: 'B', metadata: JSON.stringify({ needs_reauth: true, account_email: '  ' }) }),
+      cred({ id: 'cli', name: 'C', metadata: JSON.stringify({ needs_reauth: true, source: 'cli', account_email: 'x@y.z' }) }),
+    ]);
+    expect(items.map((i) => [i.credentialId, i.accountEmail])).toEqual([
+      ['bound', 'ops@acme.com'],
+      ['unbound', null],
+      ['cli', null],
+    ]);
+  });
+
   it('reports a revoked credential once, as reauth, even when its probe also failed', () => {
     const items = deriveConnectorAttention([
       cred({ metadata: JSON.stringify({ needs_reauth: true }), healthcheck_last_success: false }),
