@@ -135,7 +135,6 @@ impl rusqlite::types::ToSql for AutomationFallbackMode {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
-#[ts(export)]
 #[serde(rename_all = "snake_case")]
 pub enum AutomationRunStatus {
     Pending,
@@ -249,7 +248,6 @@ pub struct CreateAutomationInput {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateAutomationInput {
     pub name: Option<String>,
@@ -284,7 +282,6 @@ pub struct UpdateAutomationInput {
 // ============================================================================
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export)]
 #[serde(rename_all = "camelCase")]
 pub struct AutomationRun {
     pub id: String,

@@ -51,6 +51,8 @@ import type { HealthStage } from '@/lib/bindings/HealthStage';
 import type { StageStatus } from '@/lib/bindings/StageStatus';
 import type { CycleSummary } from '@/lib/bindings/CycleSummary';
 import type { CyclePhase } from '@/lib/bindings/CyclePhase';
+import type { QuarantineReport } from '@/lib/bindings/QuarantineReport';
+import type { IdentitySeedReport } from '@/lib/bindings/IdentitySeedReport';
 
 export type {
   BrainHealth,
@@ -73,6 +75,26 @@ export async function companionListCycleReports(limit?: number): Promise<CycleSu
  */
 export async function companionBrainHealth(): Promise<BrainHealth> {
   return invoke<BrainHealth>('companion_brain_health', undefined, { timeoutMs: 60_000 });
+}
+
+/**
+ * Quarantine the brain's known test-fixture residue. `dryRun = true` only
+ * reports what would move; `false` moves the files into
+ * `<brain>/_quarantine-<date>/` with a manifest and drops their index rows.
+ * Operator-initiated, so it gets the longer timeout the health report has.
+ */
+export async function companionQuarantineBrainResidue(dryRun: boolean): Promise<QuarantineReport> {
+  return invoke<QuarantineReport>('companion_quarantine_brain_residue', { dryRun }, { timeoutMs: 60_000 });
+}
+
+/**
+ * Draft an identity update from the facts Athena stored about the operator and
+ * file it as one pending `update_identity` approval. On demand only; it writes
+ * nothing to identity.md until the approval is accepted. The report says what
+ * the pass did (`outcome`) and carries one sentence for the operator.
+ */
+export async function companionSeedIdentity(): Promise<IdentitySeedReport> {
+  return invoke<IdentitySeedReport>('companion_seed_identity', undefined, { timeoutMs: 120_000 });
 }
 
 /**

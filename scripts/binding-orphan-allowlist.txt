@@ -57,4 +57,3 @@ StepHelpResult  # no Rust type of this name; 1 app ref(s), invoke<StepHelpResult
 WorkflowJob  # Rust type still exists (src-tauri/src/commands/infrastructure/workflows.rs) but no longer derives TS; 1 app ref(s), not invoke-typed
 WorkflowsOverview  # Rust type still exists (src-tauri/src/commands/infrastructure/workflows.rs) but no longer derives TS; 1 app ref(s), invoke<WorkflowsOverview> for "get_workflows_overview"
 ZapierStep  # no Rust type of this name; 2 app ref(s), not invoke-typed
-ZapierWebhookResult  # no Rust type of this name; 2 app ref(s), invoke<ZapierWebhookResult> for "zapier_trigger_webhook"
