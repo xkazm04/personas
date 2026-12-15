@@ -11,7 +11,11 @@ use crate::AppState;
 pub fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let menu = build_tray_menu(app)?;
 
-    TrayIconBuilder::with_id("main")
+    let mut builder = TrayIconBuilder::with_id("main");
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+    builder
         .tooltip("Personas Desktop")
         .menu(&menu)
         .on_menu_event(|app, event| {
@@ -24,11 +28,7 @@ pub fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                 ..
             } = event
             {
-                if let Some(win) = tray.app_handle().get_webview_window("main") {
-                    let _ = win.show();
-                    let _ = win.unminimize();
-                    let _ = win.set_focus();
-                }
+                show_main(tray.app_handle());
             }
         })
         .build(app)?;
@@ -132,17 +132,59 @@ fn build_tray_menu(
 // Menu event handler
 // ---------------------------------------------------------------------------
 
+/// WebView2 construction must happen outside the synchronous window callback.
+/// Serialize double clicks and recheck after waiting for the first creation.
+pub(crate) fn show_main(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            open_main(&app);
+        })) {
+            tracing::error!(reason = %crate::utils::extract_panic_message(panic), "Opening main window panicked");
+        }
+    });
+}
+
+fn open_main(app: &AppHandle) {
+    static OPEN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+    let win = match app.get_webview_window("main") {
+        Some(win) => win,
+        None if crate::eco::PROFILE.tray_only => {
+            let Some(config) = app.config().app.windows.iter().find(|c| c.label == "main") else {
+                tracing::error!("Missing main window configuration");
+                return;
+            };
+            match tauri::WebviewWindowBuilder::from_config(app, config)
+                .and_then(|builder| builder.build())
+            {
+                Ok(win) => {
+                    crate::browser_bridge::webview::follow_main(app);
+                    win
+                }
+                Err(error) => {
+                    tracing::error!(%error, "Cannot open the main window from the tray");
+                    return;
+                }
+            }
+        }
+        None => return,
+    };
+    let _ = win.show();
+    let _ = win.unminimize();
+    let _ = win.set_focus();
+}
+
 fn handle_menu_event(app: &AppHandle, id: &str) {
     match id {
         "show_hide" => {
-            if let Some(win) = app.get_webview_window("main") {
-                if win.is_visible().unwrap_or(false) {
-                    let _ = win.hide();
-                } else {
-                    let _ = win.show();
-                    let _ = win.unminimize();
-                    let _ = win.set_focus();
-                }
+            if let Some(win) = app
+                .get_webview_window("main")
+                .filter(|w| w.is_visible().unwrap_or(false))
+            {
+                let _ = win.hide();
+            } else {
+                show_main(app);
             }
         }
         "toggle_scheduler" => {
@@ -202,7 +244,7 @@ fn recent_execution_labels(state: &AppState, limit: usize) -> Vec<String> {
     };
 
     // Look up persona names
-    let personas = crate::db::repos::core::personas::get_all(&state.db).unwrap_or_default();
+    let personas = crate::db::repos::core::personas::get_all_lean(&state.db).unwrap_or_default();
     let name_for = |pid: &str| -> &str {
         personas
             .iter()

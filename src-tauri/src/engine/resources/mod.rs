@@ -183,6 +183,21 @@ pub fn end_run(kind: RunKind, run_id: &str) {
     }
 }
 
+/// Sum the last fresh tree readings without another process scan. Don't hold
+/// either admission queue closed on a missed tick, clock change or dead probe.
+pub(super) fn live_ram_share() -> f64 {
+    let now = now_ms();
+    let max_age = 3.0 * SAMPLE_INTERVAL.as_millis() as f64;
+    lock_runs()
+        .runs
+        .values()
+        .filter(|run| run.ended_at_ms.is_none())
+        .filter_map(|run| run.latest.as_ref())
+        .filter(|sample| (0.0..=max_age).contains(&(now - sample.at_ms)))
+        .map(|sample| sample.ram_share)
+        .sum()
+}
+
 /// The latest sample of every live run - what the last
 /// `fleet-resource-sample` event carried.
 pub fn live_samples() -> Vec<LiveResourceSample> {

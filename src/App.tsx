@@ -28,11 +28,15 @@ import { useTranslation } from '@/i18n/useTranslation';
 import { initPseudoLocale } from '@/i18n/pseudoLocale';
 import { useI18nStore } from '@/stores/i18nStore';
 import { useSystemStore } from '@/stores/systemStore';
+import { useTourStore } from '@/stores/tourStore';
+import { useAgentStore } from '@/stores/agentStore';
 import { useToastStore } from '@/stores/toastStore';
 import { useMotion } from '@/hooks/utility/interaction/useMotion';
 import { useDocumentVisibility } from '@/hooks/utility/useDocumentVisibility';
 import { createLogger } from "@/lib/log";
 import { idlePrefetch } from "@/lib/idlePrefetch";
+import { isEcoMode } from "@/lib/ecoMode";
+import { useCommandPaletteStore } from "@/stores/commandPaletteStore";
 import { AppKeyboardProvider, useAppKeyboard } from "@/lib/keyboard/AppKeyboardProvider";
 import ShortcutCheatSheet from "@/lib/keyboard/ShortcutCheatSheet";
 import WorkspaceShortcuts from "@/lib/keyboard/WorkspaceShortcuts";
@@ -204,6 +208,40 @@ const LAZY_OVERLAY_IMPORTS = [
   () => import("@/features/companions/athena/orb/AthenaGuideLayer"),
 ] as const;
 
+const COMMAND_PALETTE_PRIORITY = 90;
+
+// Keep subscriptions local to this host. These overlays render from stored
+// state. Event consumers (Fleet, alert delivery, share links) stay mounted.
+function OptionalOverlays() {
+  const eco = isEcoMode();
+  const tour = useTourStore((s) => !eco || s.tourActive);
+  const onboarding = useSystemStore((s) => !eco || s.onboardingActive);
+  const handoff = useSystemStore((s) => !eco || s.tourHandoffVisible);
+  const player = useAgentStore((s) => !eco || s.miniPlayerPinned);
+  return (
+    <>
+      {tour && <OverlayIsland name="guided-tour"><GuidedTour /></OverlayIsland>}
+      {tour && <OverlayIsland name="tour-spotlight"><TourSpotlight /></OverlayIsland>}
+      {onboarding && <OverlayIsland name="onboarding"><OnboardingOverlay /></OverlayIsland>}
+      {handoff && <OverlayIsland name="tour-handoff"><TourHandoffOffer /></OverlayIsland>}
+      {player && <OverlayIsland name="execution-mini-player"><ExecutionMiniPlayer /></OverlayIsland>}
+    </>
+  );
+}
+
+// The shortcut and external open requests work before the palette chunk
+// arrives. Closing the Eco palette releases its search indexes and results.
+function CommandPaletteHost() {
+  const open = useCommandPaletteStore((s) => s.open);
+  useAppKeyboard((e) => {
+    if (!((e.metaKey || e.ctrlKey) && e.key === 'k')) return false;
+    e.preventDefault();
+    useCommandPaletteStore.getState().togglePalette('all');
+    return true;
+  }, { priority: COMMAND_PALETTE_PRIORITY });
+  return open || !isEcoMode() ? <CommandPalette /> : null;
+}
+
 function DevMobilePreviewShortcut() {
   useAppKeyboard((e) => {
     if (!import.meta.env.DEV || !(e.ctrlKey && e.shiftKey && e.key === 'M')) return false;
@@ -294,7 +332,7 @@ export default function App() {
     // where it surfaced as main-thread freezes. By the time the user presses
     // Cmd+K, the lazy() boundary resolves synchronously instead of paying
     // ~80–200 ms of chunk fetch + parse + evaluate on first open.
-    const cancelPrefetch = idlePrefetch(LAZY_OVERLAY_IMPORTS, { initialDelayMs: 2000 });
+    const cancelPrefetch = idlePrefetch(LAZY_OVERLAY_IMPORTS, { initialDelayMs: 2000, speculative: true });
 
     return () => {
       clearTimeout(bgTimer);
@@ -441,13 +479,11 @@ export default function App() {
                   <OverlayIsland name="healing-toast"><HealingToast /></OverlayIsland>
                   <OverlayIsland name="spend-alerts"><SpendAlertWatcher /></OverlayIsland>
                   <OverlayIsland name="alert-toasts"><AlertToastContainer /></OverlayIsland>
-                  <OverlayIsland name="guided-tour"><GuidedTour /></OverlayIsland>
-                  <OverlayIsland name="tour-spotlight"><TourSpotlight /></OverlayIsland>
-                  <OverlayIsland name="onboarding"><OnboardingOverlay /></OverlayIsland>
-                  <OverlayIsland name="tour-handoff"><TourHandoffOffer /></OverlayIsland>
-                  <OverlayIsland name="execution-mini-player"><ExecutionMiniPlayer /></OverlayIsland>
-                  <OverlayIsland name="command-palette"><CommandPalette /></OverlayIsland>
-                  <OverlayIsland name="notification-center"><NotificationCenter /></OverlayIsland>
+                  <OptionalOverlays />
+                  <OverlayIsland name="command-palette"><CommandPaletteHost /></OverlayIsland>
+                  {(!isEcoMode() || headerOverlay === 'notifications') && (
+                    <OverlayIsland name="notification-center"><NotificationCenter /></OverlayIsland>
+                  )}
                   <OverlayIsland name="decision-deck"><DecisionDeckHost /></OverlayIsland>
                   <OverlayIsland name="share-link"><ShareLinkHandler /></OverlayIsland>
                   {/* Athena's three overlays live and die with her switch.

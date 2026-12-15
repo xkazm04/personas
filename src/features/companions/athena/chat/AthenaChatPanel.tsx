@@ -76,7 +76,7 @@ export default function AthenaChatPanel() {
   const mount = useChatMount(isOpen, motionProps.settleMs);
   // TODO(prototype, 2026-09-22): consolidate the Athena chat switcher.
   const variant = useChatVariantStore((s) => s.variant);
-  useEffect(() => idlePrefetch([loadVariantHost, loadHeader, loadBody]), []);
+  useEffect(() => idlePrefetch([loadVariantHost, loadHeader, loadBody], { speculative: true }), []);
 
   return (
     <>

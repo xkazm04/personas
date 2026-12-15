@@ -36,6 +36,7 @@ pub mod daemon;
 // resolves unchanged — the split moved 84k LOC out of this crate without
 // touching a single call site.
 pub use personas_db as db;
+mod eco;
 mod engine;
 pub use commands::eval_runs;
 pub use engine::provider::EngineKind;
@@ -146,6 +147,17 @@ pub fn run() {
     // them baked in at compile time.
     dotenvy::dotenv().ok();
 
+    // Keep Wry's platform defaults and the same arguments on all WebViews
+    // sharing this data directory. An operator-provided value always wins.
+    // Only the opt-in profile trades more frequent GC for lower idle memory.
+    #[cfg(windows)]
+    if eco::PROFILE.enabled && std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_none() {
+        std::env::set_var(
+            "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+            "--js-flags=--optimize-for-size",
+        );
+    }
+
     logging::init();
 
     tracing::info!("Starting Personas Desktop v{}", env!("CARGO_PKG_VERSION"));
@@ -168,7 +180,10 @@ pub fn run() {
         // can run side by side on the same machine.
         #[cfg(not(debug_assertions))]
         {
-            builder = builder.plugin(tauri_plugin_single_instance::init(|_app, argv, _cwd| {
+            builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+                if eco::PROFILE.tray_only && !argv.iter().any(|arg| arg == "--eco-tray") {
+                    tray::show_main(app);
+                }
                 tracing::info!("Single-instance callback fired, argv: {:?}", argv);
             }));
         }
@@ -208,6 +223,13 @@ pub fn run() {
             .js_init_script(ipc_auth_script)
             .build(),
     );
+    if eco::PROFILE.enabled {
+        final_builder = final_builder.plugin(
+            tauri::plugin::Builder::<tauri::Wry, ()>::new("eco-mode")
+                .js_init_script(String::from("window.__PERSONAS_ECO__ = true;"))
+                .build(),
+        );
+    }
     if bridge_open {
         final_builder = final_builder.plugin(
             tauri::plugin::Builder::<tauri::Wry, ()>::new("test-mode-flag")
@@ -226,10 +248,31 @@ pub fn run() {
             .register_asynchronous_uri_scheme_protocol("stream-test", stream_harness::handle);
     }
 
+    #[cfg(windows)]
+    if eco::PROFILE.enabled {
+        final_builder = final_builder.on_window_event(|window, event| {
+            if let tauri::WindowEvent::Focused(focused) = event {
+                if window.label() == "main" {
+                    if let Some(main) = window.get_webview_window("main") {
+                        eco::set_window_activity(&main, *focused);
+                    }
+                }
+            }
+        });
+    }
+
+    let mut context = tauri::generate_context!();
+    if eco::PROFILE.tray_only {
+        for window in &mut context.config_mut().app.windows {
+            if window.label == "main" {
+                window.create = false;
+            }
+        }
+    }
     final_builder
         .setup(boot::setup)
         .invoke_handler(ipc_auth::wrap_invoke_handler(ipc_shards::handler()))
-        .build(tauri::generate_context!())
+        .build(context)
         .unwrap_or_else(|e| {
             // Deliberately NOT `tracing::error!`: the next statement is
             // `process::exit(1)`, which runs no destructors, so a buffered

@@ -72,9 +72,6 @@ const MCP_WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30
 /// Idle timeout for pooled MCP stdio sessions before they are reaped.
 const STDIO_POOL_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
 
-/// Maximum number of concurrent sessions in the pool.
-const STDIO_POOL_MAX_SESSIONS: usize = 32;
-
 /// Pool utilization threshold (75%) above which saturation warnings are logged.
 const POOL_SATURATION_WARN_THRESHOLD: f64 = 0.75;
 
@@ -134,7 +131,8 @@ pub async fn snapshot_pool_metrics() -> StdioPoolMetrics {
     let evictions = m.pool_evictions.load(Ordering::Relaxed);
     let full_drops = m.pool_full_drops.load(Ordering::Relaxed);
     let total_spawn = m.total_spawn_us.load(Ordering::Relaxed);
-    let utilization = (active as f64 / STDIO_POOL_MAX_SESSIONS as f64) * 100.0;
+    let limit = crate::eco::PROFILE.mcp_limit();
+    let utilization = (active as f64 / limit as f64) * 100.0;
     let avg_spawn_ms = if misses > 0 {
         (total_spawn as f64 / misses as f64) / 1000.0
     } else {
@@ -147,7 +145,7 @@ pub async fn snapshot_pool_metrics() -> StdioPoolMetrics {
         pool_evictions: evictions,
         pool_full_drops: full_drops,
         active_sessions: active,
-        max_sessions: STDIO_POOL_MAX_SESSIONS as u64,
+        max_sessions: limit as u64,
         utilization_pct: utilization,
         avg_spawn_latency_ms: avg_spawn_ms,
     }
@@ -240,18 +238,30 @@ fn stdio_session_pool() -> &'static tokio::sync::Mutex<HashMap<String, PooledStd
     POOL.get_or_init(|| tokio::sync::Mutex::new(HashMap::new()))
 }
 
-/// Take a live session from the pool if one exists and is still alive.
-async fn take_pooled_session(credential_id: &str) -> Option<PooledStdioSession> {
-    let m = pool_metrics();
-    let mut pool = stdio_session_pool().lock().await;
-    // Evict expired sessions opportunistically and count evictions
+/// Checked-out children are absent from this map. Evicting a parked child
+/// drops its kill_on_drop handle, even if the user never makes another call.
+fn expire_idle(pool: &mut HashMap<String, PooledStdioSession>) {
     let before = pool.len();
     pool.retain(|_, s| s.last_used.elapsed() < STDIO_POOL_IDLE_TIMEOUT);
     let evicted = before - pool.len();
     if evicted > 0 {
-        m.pool_evictions
+        pool_metrics()
+            .pool_evictions
             .fetch_add(evicted as u64, Ordering::Relaxed);
     }
+}
+
+pub(super) fn reap_idle_stdio() {
+    if let Ok(mut pool) = stdio_session_pool().try_lock() {
+        expire_idle(&mut pool);
+    }
+}
+
+/// Take a live session from the pool if one exists and is still alive.
+async fn take_pooled_session(credential_id: &str) -> Option<PooledStdioSession> {
+    let m = pool_metrics();
+    let mut pool = stdio_session_pool().lock().await;
+    expire_idle(&mut pool);
     let mut session = pool.remove(credential_id)?;
     // Verify the process hasn't exited while idle
     match session.child.try_wait() {
@@ -272,29 +282,24 @@ async fn return_pooled_session(credential_id: &str, mut session: PooledStdioSess
     let m = pool_metrics();
     session.last_used = Instant::now();
     let mut pool = stdio_session_pool().lock().await;
-    let before = pool.len();
-    pool.retain(|_, s| s.last_used.elapsed() < STDIO_POOL_IDLE_TIMEOUT);
-    let evicted = before - pool.len();
-    if evicted > 0 {
-        m.pool_evictions
-            .fetch_add(evicted as u64, Ordering::Relaxed);
-    }
-    if pool.len() >= STDIO_POOL_MAX_SESSIONS {
+    expire_idle(&mut pool);
+    let limit = crate::eco::PROFILE.mcp_limit();
+    if pool.len() >= limit {
         m.pool_full_drops.fetch_add(1, Ordering::Relaxed);
         tracing::warn!(
             pool_size = pool.len(),
-            max = STDIO_POOL_MAX_SESSIONS,
+            max = limit,
             credential_id = %credential_id,
             "MCP stdio pool full — session dropped"
         );
         return;
     }
     // Log saturation warning when utilization exceeds threshold
-    let util = pool.len() as f64 / STDIO_POOL_MAX_SESSIONS as f64;
+    let util = pool.len() as f64 / limit as f64;
     if util >= POOL_SATURATION_WARN_THRESHOLD {
         tracing::warn!(
             pool_size = pool.len(),
-            max = STDIO_POOL_MAX_SESSIONS,
+            max = limit,
             utilization_pct = format!("{:.0}", util * 100.0),
             "MCP stdio pool utilization above 75%"
         );
@@ -3029,7 +3034,7 @@ mod credential_eviction_tests {
     /// chokepoint (which pipes both and sets kill_on_drop).
     fn idle_child() -> tokio::process::Child {
         #[cfg(windows)]
-        let (command, args) = ("cmd", vec!["/C", "ping -n 60 127.0.0.1 >nul"]);
+        let (command, args) = ("ping", vec!["-n", "60", "127.0.0.1"]);
         #[cfg(not(windows))]
         let (command, args) = ("sleep", vec!["60"]);
         let cli = crate::engine::types::CliArgs {
@@ -3041,6 +3046,32 @@ mod credential_eviction_tests {
         };
         crate::engine::cli_process::CliProcessDriver::spawn_child(&cli, &std::env::temp_dir())
             .expect("spawn idle child")
+    }
+
+    #[tokio::test]
+    async fn eco_idle_sweep_reaps_without_another_request() {
+        let mut pool = HashMap::new();
+        for (id, age) in [
+            ("expired", STDIO_POOL_IDLE_TIMEOUT),
+            ("fresh", std::time::Duration::ZERO),
+        ] {
+            let mut child = idle_child();
+            let stdin = child.stdin.take().unwrap();
+            let reader = tokio::io::BufReader::new(child.stdout.take().unwrap());
+            pool.insert(
+                id.to_owned(),
+                PooledStdioSession {
+                    child,
+                    stdin,
+                    reader,
+                    last_used: Instant::now() - age,
+                    next_id: 1,
+                },
+            );
+        }
+        expire_idle(&mut pool);
+        assert!(!pool.contains_key("expired"));
+        assert!(pool.contains_key("fresh"));
     }
 
     /// A credential edit/delete must drop both the cached tool list and the warm

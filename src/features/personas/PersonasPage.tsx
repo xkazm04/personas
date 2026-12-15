@@ -1,4 +1,5 @@
 import { idlePrefetch } from "@/lib/idlePrefetch";
+import { isEcoMode } from "@/lib/ecoMode";
 import { useEffect, useState, useCallback, useRef, Suspense } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { m, AnimatePresence } from 'framer-motion';
@@ -173,7 +174,9 @@ export default function PersonasPage() {
     const prewarm: ReadonlyArray<readonly [string, Promise<unknown>]> = [
       ['tools', fetchToolDefinitions()],
       ['credentials', import("@/stores/vaultStore").then(m => m.useVaultStore.getState().fetchCredentials())],
-      ['recipes', import("@/stores/pipelineStore").then(m => m.usePipelineStore.getState().fetchRecipes())],
+      // The Eco palette requests its own search data on demand. Leave the
+      // paginated recipe browser in charge of the global list in that mode.
+      ...(isEcoMode() ? [] : [['recipes', import("@/stores/pipelineStore").then(m => m.usePipelineStore.getState().fetchRecipes())] as const]),
       ['teams', import("@/stores/pipelineStore").then(m => m.usePipelineStore.getState().fetchTeams())],
     ];
     // Subscribe in THIS turn: the await below suspends, and a prewarm that
@@ -248,6 +251,7 @@ export default function PersonasPage() {
   // Both timers are now anchored to mount, which is what their comments
   // always claimed.
   useEffect(() => {
+    if (isEcoMode()) return;
     const cancelPrefetch = idlePrefetch([
       () => prefetchSection('personas') ?? Promise.resolve(),
       () => import('@/features/agents/sub_editor'),

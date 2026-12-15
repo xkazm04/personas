@@ -186,7 +186,7 @@ export function credentialItem(
 }
 
 export function templateItem(
-  r: RecipeDefinition,
+  r: Pick<RecipeDefinition, 'id' | 'name' | 'category'>,
   setSidebarSection: (s: SidebarSection) => void,
   icon: React.ReactNode,
 ): PaletteItem {

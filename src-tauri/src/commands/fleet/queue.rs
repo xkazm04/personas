@@ -573,6 +573,7 @@ pub fn cap(pool: &DbPool) -> u32 {
                 )
             })
             .unwrap_or(settings_keys::FLEET_MAX_PARALLEL_SESSIONS_DEFAULT);
+    let cap = crate::eco::PROFILE.limit(cap as usize) as u32;
     super::stale::note_live_slot_cap(cap);
     cap
 }
@@ -755,7 +756,11 @@ impl BudgetLive {
             governor_stop: fresh && self.governor_stop,
             memory_slots: self.memory_slots.filter(|_| fresh),
             ram_pct: self.ram_pct,
-            ram_gate: self.ram_gate,
+            ram_gate: if crate::engine::resource_governor::worker_pressure() {
+                RamGate::Closed
+            } else {
+                self.ram_gate
+            },
         }
     }
 

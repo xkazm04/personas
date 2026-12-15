@@ -15,6 +15,7 @@
  * retry the import on actual mount and surface any real error there.
  */
 import { silentCatch } from "./silentCatch";
+import { isEcoMode } from "./ecoMode";
 
 type ImportFn = () => Promise<unknown>;
 
@@ -55,6 +56,8 @@ function scheduleIdle(cb: () => void, timeoutMs: number): void {
 }
 
 interface IdlePrefetchOptions {
+  /** Only opt in if first use also loads the resource. Some callers defer required work. */
+  speculative?: boolean;
   /**
    * Delay (ms) before the first chunk is scheduled. Keeps speculative
    * prefetch out of the most contended startup window — the seconds right
@@ -95,6 +98,7 @@ export function idlePrefetch(
   imports: readonly ImportFn[],
   opts: IdlePrefetchOptions = {},
 ): () => void {
+  if (opts.speculative && isEcoMode()) return () => {};
   let cancelled = false;
   let startTimer: ReturnType<typeof setTimeout> | null = null;
   const queue = [...imports];

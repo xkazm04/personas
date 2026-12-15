@@ -209,7 +209,8 @@ fn hash_str(s: &str) -> u64 {
 /// a Claude MAIN tier, a user-initiated turn, no browser tools. Build turns
 /// never reach this (they have their own entry).
 pub(super) fn warm_eligible(origin: &TurnOrigin, tier: &ResolvedTier, browser_tools: bool) -> bool {
-    matches!(origin, TurnOrigin::User)
+    !crate::eco::PROFILE.enabled
+        && matches!(origin, TurnOrigin::User)
         && tier.engine == AthenaEngine::Claude
         && tier.class == TurnTierClass::Main
         && !browser_tools

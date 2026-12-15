@@ -162,6 +162,12 @@ pub fn init(app: &AppHandle) {
     // `AppHandle` to ask, so it lives in a module static beside the extension
     // relay's, which is there for the same reason.
 
+    follow_main(app);
+    super::backend::register_backend(Arc::new(WebviewBackend { app: app.clone() }));
+}
+
+/// Attach once per main window, including a window created later from the tray.
+pub(crate) fn follow_main(app: &AppHandle) {
     // The host window is a separate OS window in SCREEN coordinates, so it does
     // not follow `main` for free: moving or resizing the app window has to move
     // it too, or the page detaches from the slot it is supposed to be sitting
@@ -188,8 +194,6 @@ pub fn init(app: &AppHandle) {
             }
         });
     }
-
-    super::backend::register_backend(Arc::new(WebviewBackend { app: app.clone() }));
 }
 
 // ---------------------------------------------------------------------------

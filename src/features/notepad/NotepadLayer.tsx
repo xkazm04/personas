@@ -53,7 +53,7 @@ export default function NotepadLayer() {
     // Deliberately after the startup window: the pad is a "some time today"
     // surface, not a first-paint one, and a chunk evaluated during boot steals
     // main-thread time from the screen the operator IS looking at.
-    return idlePrefetch([notepadHostImport], { initialDelayMs: 4000 });
+    return idlePrefetch([notepadHostImport], { initialDelayMs: 4000, speculative: true });
   }, []);
 
   // FREEZE THE BACKGROUND while the pad is up.

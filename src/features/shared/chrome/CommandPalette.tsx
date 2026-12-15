@@ -26,7 +26,10 @@ import { systemHealthCheck } from '@/api/system/system';
 import { CommandPaletteResults } from '@/features/shared/chrome/CommandPaletteResults';
 import { QuickEditPanel } from '@/features/agents/components/QuickEditPanel';
 import type { Persona } from '@/lib/bindings/Persona';
-import { useAppKeyboard } from '@/lib/keyboard/AppKeyboardProvider';
+import { isEcoMode } from '@/lib/ecoMode';
+import { silentCatch } from '@/lib/silentCatch';
+import { listRecipes } from '@/api/recipes/recipes';
+import type { RecipeDefinition } from '@/lib/bindings/RecipeDefinition';
 import { useCommandPaletteStore } from '@/stores/commandPaletteStore';
 import { useSettingsSearchEntries } from '@/features/settings/search/useSettingsSearchEntries';
 
@@ -35,7 +38,6 @@ export default function CommandPalette() {
   const searchT = t.settings.search;
   const open = useCommandPaletteStore((s) => s.open);
   const scope = useCommandPaletteStore((s) => s.scope);
-  const togglePalette = useCommandPaletteStore((s) => s.togglePalette);
   const closePalette = useCommandPaletteStore((s) => s.closePalette);
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -46,7 +48,9 @@ export default function CommandPalette() {
 
   const personas = useAgentStore((s) => s.personas);
   const teams = usePipelineStore((s) => s.teams);
-  const recipes = usePipelineStore((s) => s.recipes);
+  const storedRecipes = usePipelineStore((s) => s.recipes);
+  const [summaries, setSummaries] = useState<Pick<RecipeDefinition, 'id' | 'name' | 'category'>[]>([]);
+  const recipes = isEcoMode() ? summaries : storedRecipes;
   const credentials = useVaultStore((s) => s.credentials);
   const setSidebarSection = useSystemStore((s) => s.setSidebarSection);
   const setHeaderOverlay = useSystemStore((s) => s.setHeaderOverlay);
@@ -58,12 +62,14 @@ export default function CommandPalette() {
   const storeFetchPersonas = useAgentStore((s) => s.fetchPersonas);
   const addToast = useToastStore((s) => s.addToast);
 
-  useAppKeyboard((e) => {
-    if (!((e.metaKey || e.ctrlKey) && e.key === 'k')) return false;
-    e.preventDefault();
-    togglePalette('all');
-    return true;
-  }, { priority: 90 });
+  useEffect(() => {
+    if (!open || !isEcoMode()) return;
+    let active = true;
+    void listRecipes().then(rows => {
+      if (active) setSummaries(rows.map(({ id, name, category }) => ({ id, name, category })));
+    }).catch(silentCatch('CommandPalette:recipes'));
+    return () => { active = false; };
+  }, [open]);
 
   useEffect(() => {
     if (open) {

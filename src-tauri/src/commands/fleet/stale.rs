@@ -166,7 +166,7 @@ pub(super) fn note_live_slot_cap(cap: u32) {
 
 /// The configured live-slot cap, from the last setting read (never 0).
 pub fn live_slot_cap() -> u64 {
-    LIVE_SLOT_CAP_CACHE.load(Ordering::Relaxed)
+    crate::eco::PROFILE.limit(LIVE_SLOT_CAP_CACHE.load(Ordering::Relaxed) as usize) as u64
 }
 
 // ---------------------------------------------------------------------------

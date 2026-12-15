@@ -343,7 +343,7 @@ impl ExecutionEngine {
                     .contains(&n)
             })
             .unwrap_or(crate::db::settings_keys::MAX_PARALLEL_EXECUTIONS_DEFAULT);
-            tracker.set_global_max_concurrent(configured);
+            tracker.set_global_max_concurrent(crate::eco::PROFILE.limit(configured));
 
             // Seed the per-persona skill-scratchpad enable state from its
             // registered setting (default ON). Read once here; the env var
@@ -421,6 +421,7 @@ impl ExecutionEngine {
     /// capacity is exhausted). Progress is detected by the global queued count
     /// strictly decreasing.
     pub async fn set_global_max_concurrent(&self, app: AppHandle, pool: DbPool, max: usize) {
+        let max = crate::eco::PROFILE.limit(max);
         let raised = {
             let mut t = self.tracker.lock().await;
             let prev = t.global_max_concurrent();

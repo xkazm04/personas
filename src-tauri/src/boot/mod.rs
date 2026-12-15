@@ -332,6 +332,10 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(feature = "desktop")]
     if let Err(e) = tray::setup_tray(app.handle()) {
         tracing::warn!("Failed to set up system tray: {}", e);
+        // A tray-only launch must never leave the user with no way back in.
+        if crate::eco::PROFILE.tray_only {
+            tray::show_main(app.handle());
+        }
     }
 
     deep_link::register_deep_link_handler(app);

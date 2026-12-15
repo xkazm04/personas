@@ -14,7 +14,25 @@ function installRic(): ReturnType<typeof vi.fn<Ric>> {
 
 describe('idlePrefetch', () => {
   afterEach(() => {
+    vi.unstubAllGlobals();
     delete (globalThis as unknown as { requestIdleCallback?: Ric }).requestIdleCallback;
+  });
+
+  it('skips only speculative imports in Eco mode and still runs required deferred work', () => {
+    vi.stubGlobal('__PERSONAS_ECO__', true);
+    const ric = installRic();
+    const load = vi.fn(async () => {});
+    idlePrefetch([load], { speculative: true })();
+    expect(ric).not.toHaveBeenCalled();
+    idlePrefetch([load]);
+    expect(load).toHaveBeenCalledOnce();
+  });
+
+  it('retains the standard speculative warm-up without the native launch flag', () => {
+    installRic();
+    const load = vi.fn(async () => {});
+    idlePrefetch([load], { speculative: true });
+    expect(load).toHaveBeenCalledOnce();
   });
 
   it('waits up to 5s for an idle slice by default', () => {
